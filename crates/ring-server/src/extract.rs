@@ -1,5 +1,7 @@
 //! Request extractors: JSON and query bodies with contract-shaped errors, and the signed-in
-//! session (Bearer token or `ring_session` cookie with the CSRF header).
+//! session (Bearer token or `ring_session` cookie with the CSRF header). The Bearer token is a
+//! Ring session token, or the access token Silicon Accounts issued for Ring to a Silicon
+//! Interface (see `interface`).
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -152,7 +154,7 @@ impl FromRequestParts<AppState> for Auth {
         if via_cookie && is_mutation(&parts.method) && !parts.headers.contains_key(CLIENT_HEADER) {
             return Err(ApiError::csrf());
         }
-        authenticate(app, &token, via_cookie)
+        authenticate_any(app, &token, via_cookie).await
     }
 }
 
@@ -163,6 +165,20 @@ pub fn is_mutation(method: &Method) -> bool {
     )
 }
 
+/// The caller behind a Ring session token, or behind an Accounts access token for Ring sent as a
+/// Bearer token.
+pub async fn authenticate_any(
+    app: &AppState,
+    token: &str,
+    via_cookie: bool,
+) -> Result<Auth, ApiError> {
+    if !via_cookie && crate::interface::looks_like_access_token(token) {
+        return crate::interface::authenticate(app, token).await;
+    }
+    authenticate(app, token, via_cookie)
+}
+
+/// The caller behind a Ring session token.
 pub fn authenticate(app: &AppState, token: &str, via_cookie: bool) -> Result<Auth, ApiError> {
     if !looks_like_session_token(token) {
         return Err(ApiError::unauthenticated());

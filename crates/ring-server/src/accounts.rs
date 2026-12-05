@@ -47,6 +47,13 @@ impl Accounts {
         &self.app_id
     }
 
+    /// The keys Accounts signs access tokens with.
+    pub async fn jwks(
+        &self,
+    ) -> Result<silicon_accounts_client::Jwks, silicon_accounts_client::Error> {
+        self.client.jwks().await
+    }
+
     pub fn authorize_url(
         &self,
         redirect_uri: &str,

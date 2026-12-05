@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, watch};
 use crate::accounts::{self, Liveness};
 use crate::app::AppState;
 use crate::error::ApiError;
-use crate::extract::{authenticate, session_token};
+use crate::extract::{authenticate_any, session_token};
 
 const CHANNEL_CAPACITY: usize = 512;
 const PING_EVERY: Duration = Duration::from_secs(20);
@@ -185,7 +185,7 @@ pub async fn ws(
     let Some((token, via_cookie)) = session_token(&headers) else {
         return ApiError::unauthenticated().into_response();
     };
-    let auth = match authenticate(&app, &token, via_cookie) {
+    let auth = match authenticate_any(&app, &token, via_cookie).await {
         Ok(auth) => auth,
         Err(e) => return e.into_response(),
     };
@@ -279,7 +279,7 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
                 break;
             },
             _ = introspect.tick() => {
-                if !check_live(&app, &device_id, &uuid).await {
+                if !check_live(&app, &device_id, &uuid).await || crate::interface::lapsed(&app, &device_id, &uuid) {
                     let revoked = frame(&Event::SessionRevoked {});
                     let _ = sink.send(Message::Text(revoked.as_ref().into())).await;
                     let _ = sink.send(Message::Close(Some(CloseFrame { code: 4401, reason: "session revoked".into() }))).await;

@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::app::AppState;
 use crate::error::ApiError;
-use crate::extract::{authenticate, session_token};
+use crate::extract::{authenticate_any, session_token};
 use crate::util::{now_ms, sha256_hex};
 
 /// (request hash, stored status, stored body)
@@ -38,9 +38,10 @@ pub async fn layer(State(app): State<AppState>, request: Request, next: Next) ->
             .into_response();
     };
     // Unauthenticated requests go straight to the handler, which rejects them.
-    let Some(auth) = session_token(request.headers())
-        .and_then(|(token, cookie)| authenticate(&app, &token, cookie).ok())
-    else {
+    let Some((token, cookie)) = session_token(request.headers()) else {
+        return next.run(request).await;
+    };
+    let Ok(auth) = authenticate_any(&app, &token, cookie).await else {
         return next.run(request).await;
     };
     let (parts, body) = request.into_parts();

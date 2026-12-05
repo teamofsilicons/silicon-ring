@@ -11,6 +11,7 @@ mod error;
 mod extract;
 mod hooks;
 mod idempotency;
+mod interface;
 mod livekit;
 mod media;
 mod push;
@@ -102,6 +103,7 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sy
         call_locks: app::KeyedLocks::default(),
         timers: app::Timers::default(),
         limiter: ratelimit::RateLimiter::default(),
+        interfaces: interface::InterfaceTokens::default(),
         accounts,
         push,
         s3,
