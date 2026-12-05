@@ -8,7 +8,7 @@ This document is the contract between `ring-server` and every client. `crates/ri
 - **Format:** JSON (UTF-8) for every body.
 - **Times:** RFC 3339 UTC with milliseconds, e.g. `2026-10-15T09:30:00.000Z`.
 - **Durations:** integer milliseconds (`*_ms`).
-- **Authentication:** `Authorization: Bearer rst_<64 hex>` (native apps and the CLI), or the `ring_session` cookie (web).
+- **Authentication:** `Authorization: Bearer rst_<64 hex>` (native apps and the CLI), or the `ring_session` cookie (web). A Silicon Interface sends the access token Accounts issued it for Ring instead: see [Silicon Interfaces](#silicon-interfaces).
   - Cookie-authenticated `POST`, `PATCH`, `PUT` and `DELETE` requests must carry `X-Ring-Client: web`. Otherwise the server returns `403 csrf`.
 - **Idempotency:** `POST /v1/calls`, `/invite`, `/messages` and `/voicemail` accept an `Idempotency-Key` header (8–200 printable ASCII).
   - A retry with the same key and the same body, within 24 h, returns the original response with the header `Idempotent-Replayed: true`.
@@ -254,6 +254,19 @@ Both redirects are `302 Found`. On errors the callback instead redirects (`302`)
 | `signin_failed` | Any other failure, including a reused or refused code. |
 | `silicon_use_cli` | A silicon signed in. Silicons use the ring CLI. |
 | `dependency_unavailable` | Silicon Accounts could not be reached. |
+
+### Silicon Interfaces
+
+An Interface that lists the app ID `ring` gets `apps["ring"].access_token` from Silicon Accounts when someone signs in to it. It sends that token as `Authorization: Bearer <token>` on any route, with no exchange first. [docs/interface.md](../docs/interface.md) is the guide for Interface creators; the server serves it at `GET /v1/interface.md` (public, `text/markdown`), which is the address Ring's Silicon Apps listing gives.
+
+- A Bearer value shaped like a JWT is treated as an Accounts token; anything else is a Ring session token, as before.
+- The server checks the signature (EdDSA, against `GET {accounts_url}/.well-known/jwks.json`), the audience (`ring`) and the expiry. It then introspects the token with Ring's app credentials and requires `active`, `token_type: "access_token"`, `client_id: "ring"` and the same `sub`. A token that passed is remembered by hash for 60 s.
+- Errors: `401 unauthenticated` for a token that is not Ring's. `401 session_expired` for one that expired or is no longer active. `503 dependency_unavailable` when Accounts cannot be asked.
+- Carbons and silicons are both accepted. Each account has one **Interface device** for all Interfaces: `device_id` is derived from the account uuid, `name` starts as `"Silicon Interface"`, `platform` is `null`. It has no Ring session token and no stored refresh token. Its expiry is the latest token expiry seen.
+- `DELETE /v1/session`, or deleting the device from another one, revokes it. Tokens issued (`iat`) at or before that moment get `401 session_expired`; a token issued later restores it.
+- The first accepted token puts the account on Ring, as a sign-in does. An account that deleted its Ring account gets `403 forbidden` until it signs in to Ring itself.
+- Not available with an Accounts token: `DELETE /v1/me` (`401 unauthenticated`), and `POST /v1/notifications` (`401 session_expired`, since the device has no refresh token to register Ting with).
+- On `GET /v1/ws`, an Interface device's socket gets `session.revoked` and `4401` once its expiry has passed (checked every 10 min).
 
 ### Session endpoints
 

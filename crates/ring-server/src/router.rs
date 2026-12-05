@@ -1,4 +1,5 @@
-//! Routes, CORS, and the small public endpoints (`/healthz`, `/v1/meta`, account lookup).
+//! Routes, CORS, and the small public endpoints (`/healthz`, `/v1/meta`, the Interface guide,
+//! account lookup).
 
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ pub fn build(app: AppState) -> Router {
     let api = Router::new()
         .route("/healthz", get(health))
         .route("/v1/meta", get(meta))
+        .route("/v1/interface.md", get(interface_guide))
         .route("/v1/auth/silicon", post(sessions::silicon_login))
         .route("/v1/auth/carbon", post(sessions::carbon_login))
         .route("/v1/auth/web/start", get(sessions::web_start))
@@ -155,6 +157,17 @@ async fn health() -> Json<Health> {
         app: "ring".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     })
+}
+
+/// The guide for Silicon Interfaces (`docs/interface.md`), as Silicon Apps links to it.
+async fn interface_guide() -> impl axum::response::IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        include_str!("../../../docs/interface.md"),
+    )
 }
 
 async fn meta(State(app): State<AppState>) -> Json<Meta> {

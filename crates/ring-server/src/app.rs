@@ -10,6 +10,7 @@ use tokio::task::AbortHandle;
 use crate::accounts::Accounts;
 use crate::config::Config;
 use crate::db::Db;
+use crate::interface::InterfaceTokens;
 use crate::livekit::LiveKit;
 use crate::media::MediaLink;
 use crate::push::Push;
@@ -35,6 +36,7 @@ pub struct App {
     pub call_locks: KeyedLocks,
     pub timers: Timers,
     pub limiter: RateLimiter,
+    pub interfaces: InterfaceTokens,
 }
 
 /// One async mutex per key (call id, session id), created on demand and dropped when unused.
