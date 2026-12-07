@@ -266,6 +266,7 @@ headless machines, give way to Ring installed for everyone, and `RING_NO_DESKTOP
 
 ```sh
 scripts/build-cli.sh TARGET...       # one run builds every target to package (it clears other archives)
+gh workflow run cli-windows.yml      # ring.exe built and checked on Windows; zip its artifact into dist/cli
 scripts/package-apps.py              # six Apps targets → dist/apps/ (validate + pack, local; the desktop
                                      # builds come from dist/desktop: the GitHub release's assets + SHA256SUMS)
 scripts/publish-apps.py plan         # the exact command sequence; changes nothing
@@ -279,8 +280,10 @@ The CLI has its own version (`crates/ring-cli/Cargo.toml`). Linux packages are c
 runners. Windows and macOS have none: Apps takes the uploader's word (`--confirm-platform-checks`),
 so `publish-apps.py` uploads them only with evidence: `package-apps.py` runs the three commands on an
 Apple silicon Mac for macos-aarch64, and Windows needs `--confirmed windows-x86_64=<binary sha256>`
-after running that exact `ring.exe` on Windows (the apps-install check does). Every release must
-include linux-x86_64, windows-x86_64 and macos-aarch64.
+after running that exact `ring.exe` on Windows: `.github/workflows/cli-windows.yml` builds it on
+Windows, runs the three commands signed out and prints its SHA-256 (its header has the steps), and
+the apps-install check later runs the installed one. Every release must include linux-x86_64,
+windows-x86_64 and macos-aarch64.
 
 Each mutation keeps its idempotency key, request and result under
 `secrets/platform/apps-<version>-<step>-*`, so a step that ended uncertainly is retried with the
@@ -289,8 +292,10 @@ production versions are separate: production 1.0.1 was promoted from development
 apps-install check found a Windows path bug in development 1.0.1, and production 1.0.2 (from
 development 1.0.3) only swapped in the build 10 Mac app, and production 1.0.3 (from development 1.0.4,
 2026-11-24) repacked linux-x86_64, linux-aarch64, windows-x86_64 and macos-aarch64 with the 1.0.1
-desktop apps (recording notice); every one carries the ring 1.0.1 CLI. To change one target, release
-the other targets' production package ids again with the new package.
+desktop apps (recording notice); each of those carries the ring 1.0.1 CLI. Production 1.0.4 (from
+development 1.0.5, 2026-12-07) carries the ring 1.0.2 CLI, whose help and `ring docs` name the Ting
+0.4.0 types, with the same desktop apps. To change one target, release the other targets'
+production package ids again with the new package.
 
 Release the development channel first, run the apps-install check against `ring>dev`, then promote.
 
@@ -304,7 +309,9 @@ The website links fixed asset names on the latest release (`Ring-macOS-1.0.0.dmg
 `Ring-android-1.0.0.apk`, `Ring-windows-x64.msi`), and `scripts/package-apps.py` looks for
 `Ring-<workspace version>-<arch>.AppImage`. The 1.0.1 apps (Mac 1.0.1 (11), Android 1.0.1
 (1000005), Windows and Linux 1.0.1) therefore replaced the v1.0.0 release's assets under their
-1.0.0 names, with `SHA256SUMS` updated, rather than going out as a v1.0.1 release.
+1.0.0 names, with `SHA256SUMS` updated, rather than going out as a v1.0.1 release. Its CLI
+archives (`ring-*.tar.gz`, `ring-*.zip`) are still the ring 1.0.0 CLI of 2026-10-16, so Intel Macs and
+Windows on ARM get an older CLI than Silicon Apps until a release replaces them.
 
 ## Changing the stack
 
