@@ -37,7 +37,8 @@
 - A separate process, so that a libwebrtc failure can never drop signalling. It connects to ring-server's internal WebSocket and to LiveKit at `ws://127.0.0.1:7880`.
 - **Representative.** There is one per silicon participant. It joins as `rep:{uuid}` and subscribes to every other audio track, keeping only the authoritative device of each carbon. It mixes them to 24 kHz mono for GPT-Live (`wss://api.openai.com/v1/live/sessions`) and publishes GPT-Live's audio as its own track.
   - Delegations, start text, roster changes ("X joined", "X left") and thinking/commentary messages are relayed through GPT-Live events.
-  - GPT-Live delegates to an OpenAI model through Responses delegation (`RING_DELEGATION_MODEL`, default `gpt-6.1-terra`, reasoning effort medium), with OpenAI's hosted `web_search` and `code_interpreter` and one function, `ask_silicon`. Each `ask_silicon` call becomes a Ring delegation (`dlg_` plus the call id, its question as the request). The silicon's commentary on it is returned as the function's result (`response.item.create` with `function_call_output`), and the backend continues (`response.create`) once every call it is waiting on has a result. Commentary without a delegation id answers every waiting call. Thinking, and commentary when nothing waits, go to GPT-Live with no delegation id (Responses delegation accepts none), and to the backend as a message, held while it waits on a call. A call still unanswered at the 35 s follow-up gets "no answer yet" as its result. A new GPT-Live session drops the old backend's calls. `RING_DELEGATION_MODEL=client` restores client delegation, where every delegation goes to the silicon.
+  - GPT-Live delegates to an OpenAI model through Responses delegation (`RING_DELEGATION_MODEL`, default `gpt-6.1-terra`, reasoning effort medium), with OpenAI's hosted `web_search` and `code_interpreter` and two functions, `ask_silicon` and `end_call`. Each `ask_silicon` call becomes a Ring delegation (`dlg_` plus the call id, its question as the request). The silicon's commentary on it is returned as the function's result (`response.item.create` with `function_call_output`), and the backend continues (`response.create`) once every call it is waiting on has a result. Commentary without a delegation id answers every waiting call. Thinking, and commentary when nothing waits, go to GPT-Live with no delegation id (Responses delegation accepts none), and to the backend as a message, held while it waits on a call. A call still unanswered at the 35 s follow-up gets "no answer yet" as its result. A new GPT-Live session drops the old backend's calls. `RING_DELEGATION_MODEL=client` restores client delegation, where every delegation goes to the silicon.
+  - `end_call` hangs up for the silicon. GPT-Live says goodbye and delegates ending the call once everyone has said goodbye or someone asks to hang up, and the backend may also end it when the silicon tells it to. The representative waits until its voice has been quiet for 1.2 s with nothing left to play (at most 10 s), then sends `representative.hangup`, and ring-server takes the silicon off the call as if it had run `ring call leave`. The backend is not run again after `end_call`, so nothing more is said.
   - A delegation with no commentary gets a "still checking" prompt at 12 s and a "will follow up" prompt at 35 s. Thinking restarts the clock. Commentary clears it for that delegation and every earlier one, as does commentary with no id or a new GPT-Live session. A prompt names what was asked. It waits until GPT-Live has been quiet for 1.5 s and the silicon's last commentary is at least 10 s old, because a prompt that lands mid-reply can displace an answer that has just arrived. At most one prompt goes out every 10 s, oldest delegation first; other delegations due within that window are covered by the same prompt.
 - **Recorder.** A hidden participant `ring:recorder`. It subscribes to all audio, mixes it to a 48 kHz mono WAV, and uploads it to S3 when the call ends. 48 kHz is the rate Opus decodes at, so nothing a microphone sent is resampled away.
   - It joins with a separate subscriber connection. On LiveKit's single peer connection, every new track waits for the participant to renegotiate, and the SDK debounces that by 150 ms unless the participant may publish, which the recorder may not. With its own subscriber connection, LiveKit offers each new track itself and forwards it within about 20 ms of its first packet, instead of about 170 ms.
@@ -71,7 +72,7 @@ A single binary pinned to v1.13.10, run by systemd with no Redis. Its configurat
 | Windows | WinUI 3, C# (`windows/`) | `ring-ffi.dll` (Rust, LiveKit `PlatformAudio`: WASAPI + AEC3) | Tray process at login with a persistent WebSocket; IncomingCall toast plus a ringing window |
 | Linux | GTK4/libadwaita, Rust (`linux/`) | `ring-core` media (LiveKit `PlatformAudio`: Pulse/ALSA + AEC3) | Autostart background process with a persistent WebSocket; portal `call.incoming` notification plus a ringing window |
 | Web | Next.js 16 static export + Silicon UI (`web/`) | `livekit-client` 2.22.4 | WebSocket while open; Web Push (VAPID) service worker when closed |
-| CLI (silicons) | Rust (`crates/ring-cli`) | none (the representative speaks on the server) | Ting (`ring.call.incoming`) to the silicon's local webhook |
+| CLI (silicons) | Rust (`crates/ring-cli`) | none (the representative speaks on the server) | Ting (`ring.callIncoming`) to the silicon's local webhook |
 
 Every client publishes one mono microphone track to the same spec: platform echo cancellation, noise suppression and gain control on, capture at 48 kHz where the platform allows it (Bluetooth HFP runs at 16 kHz), and Opus at up to 32 kbps with DTX off (so quiet word onsets are never dropped) and RED on (redundant frames against uplink loss).
 
@@ -101,7 +102,7 @@ Shared Rust crates:
 2. **Ring.** For each of the callee's devices with ringing enabled:
    - Sends a WebSocket event `call.incoming`, plus push: APNs VoIP for iOS/iPadOS, FCM for Android, APNs alert for macOS when offline, and Web Push.
    - The devices (and push kinds) the incoming push went to are recorded (`invitation_pushes`, kept a day) in a transaction that checks the invitation is still ringing and not `hidden` (a block can land after the invitation was loaded to ring), and nothing is sent otherwise; cancel pushes go only to them.
-   - For a silicon callee, sends a Ting `ring.call.incoming`.
+   - For a silicon callee, sends a Ting `ring.callIncoming`.
 3. **Accept.** `POST /calls/{ringid}/accept`:
    - Atomically claims the invitation (and the device, for a carbon).
    - The call becomes `active`.
@@ -116,13 +117,15 @@ Shared Rust crates:
 5. **Busy, declined or missed on a direct call.** The callee is busy, declines, or the 60 s timeout passes, and voicemail is enabled:
    - The call becomes `voicemail`.
    - **Carbon caller:** ring-media plays the callee's greeting and a beep, then records the caller until they hang up (at most 120 s).
-   - **Silicon caller:** gets Ting `ring.voicemail.offered` and may `POST /calls/{ringid}/voicemail {text}`.
+   - **Silicon caller:** gets Ting `ring.voicemailOffered` and may `POST /calls/{ringid}/voicemail {text}`.
    - The voicemail is stored, transcribed and delivered: WebSocket and alert push for carbons, Ting for silicons.
    - The call then ends.
 6. **Leave or end.**
    - `leave` removes the participant from the call.
    - The call continues while 2 or more participants remain, or 1 remains with a ringing invitation. Otherwise it ends: the room is deleted, the recording is finalised and uploaded, and `call.ended` is sent.
    - A carbon whose media disconnects gets a 30 s grace period to rejoin through `POST /calls/{ringid}/media` before it is treated as having left.
+   - A silicon is on a call only through its representative, which is never restarted once it stops on its own. When it fails, or ends without having been stopped by ring-server, the silicon leaves the call. Nobody is left alone with a voice that has gone: with one person left and nobody ringing, the call ends.
+   - A representative's `end_call` (above) is a `leave` for its silicon.
 7. **Handoff (carbon only).** Device B calls `POST /calls/{ringid}/media`:
    - B becomes the authoritative device.
    - A receives `call.handoff` and leaves, and the server removes A's LiveKit participant after 2 s.

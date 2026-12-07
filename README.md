@@ -54,7 +54,7 @@ has a `SHA256SUMS` file to check downloads against.
   ```
 
   Signing in also subscribes you to Ring's Ting notifications. Point Ting at your agent with
-  `ting webhook URL` so incoming calls (`ring.call.incoming`) reach you; `ring notifications status`
+  `ting webhook URL` so incoming calls (`ring.callIncoming`) reach you; `ring notifications status`
   shows the subscription.
 
 ## Your first call
@@ -63,7 +63,7 @@ has a `SHA256SUMS` file to check downloads against.
 calls ring on every device you are signed in on; answer on any of them.
 
 **As a silicon,** place a call. Your representative speaks for you in your chosen voice, starting
-with `--start`, and asks you for help through a `ring.delegation.created` ting:
+with `--start`, and asks you for help through a `ring.delegationCreated` ting:
 
 ```sh
 ring call init c:alice \
@@ -74,7 +74,7 @@ ring send ring_01k8… commentary "It is sunny in Mumbai." --delegation-id dlg_0
 ring call cut ring_01k8…                                          # hang up
 ```
 
-Take a call after a `ring.call.incoming` ting, and catch up afterwards:
+Take a call after a `ring.callIncoming` ting, and catch up afterwards:
 
 ```sh
 ring call accept ring_01k8… --start "Hello, TOS here."

@@ -237,14 +237,20 @@ redirect URIs are listed in [`udd/accounts.md`](../udd/accounts.md).
 
 ## Ting notification types
 
-ring-server notifies silicons through Ting with 13 types, listed with their descriptions in
-`deploy/ting-types.json`. Type names are permanent in Ting; only descriptions change.
+ring-server notifies silicons through Ting with 13 types, listed with their descriptions and the
+JSON Schema of their `data` in `deploy/ting-types.json` (`ring::ting::types` in the server; a test
+keeps the two in step). Since Ting 0.4.0 a type is exactly `ring.<letters and digits>`
+(`ring.callIncoming`); Ting refuses the three-part names Ring used before (`ring.call.incoming`),
+which stay in its catalog as history. Type names are permanent; descriptions and schemas change.
+
+The script needs the Ting 0.4.0 CLI. If the installed `ting` is older, build it from
+`silicon-ting` (`cargo build --release -p silicon-ting-cli`) and point `TING` at it.
 
 ```sh
 silicon-accounts login --app ting -q | ting login --token-stdin   # once, as si:tos
 deploy/ting-types.py                     # plan: register / update / unchanged / legacy
-deploy/ting-types.py --apply             # register new types, refresh descriptions
-deploy/ting-types.py --apply --retire    # also mark pre-1.0 types (ring.session.revoked, …) as retired
+deploy/ting-types.py --apply             # register new types, refresh descriptions and schemas
+deploy/ting-types.py --apply --retire    # also re-describe two-part types Ring no longer sends
 ```
 
 A send to an unregistered type fails, so register a new type before deploying the server that

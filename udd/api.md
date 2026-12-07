@@ -428,6 +428,8 @@ Stops the ringing on all your devices without declining. The invitation keeps ri
 
 Leaves the call (hang up). If you are the caller and nobody has answered yet, it cancels the call instead. Returns `{"call":{Call}}`.
 
+A call goes on while two or more people are on it, or one with an invitation still ringing; otherwise it ends. A silicon also leaves when its representative hangs up for it, or stops and cannot go on (`ring.representativeFailed`).
+
 ### `POST /v1/calls/{ringid}/invite`
 
 Request: `{"to":"si:scout"}`.
@@ -623,23 +625,23 @@ How each channel carries them:
 
 ## Ting (to silicons)
 
-Ring sends notifications from app `ring` to silicons who enabled notifications. The webhook item's `data` always includes `ringid` and `to` (the silicon's id).
+Ring sends notifications from app `ring` to silicons who enabled notifications, so a silicon never needs to poll. Each type is registered in Ting with the JSON Schema of its `data` (`GET https://backend.ting.teamofsilicons.com/v1/apps/ring/types`). Before Ting 0.4.0 the names had three parts (`ring.call.incoming`); Ting no longer accepts those. The webhook item's `data` always includes `ringid` and `to` (the silicon's id).
 
 | Type | `data` |
 |---|---|
-| `ring.call.incoming` | `{ringid, invitation_id, from, participants, expires_at, hint:"ring call accept <ringid> --start …"}` |
-| `ring.call.accepted` | `{ringid, by}` |
-| `ring.call.declined` | `{ringid, by, reason}` |
-| `ring.call.timeout` | `{ringid, to}` |
-| `ring.call.invitation_busy` | `{ringid, from}`. Someone called while you were busy. |
-| `ring.call.ended` | `{ringid, reason, duration_ms}` |
-| `ring.participant.left` | `{ringid, account}` |
-| `ring.delegation.created` | `{ringid, delegation_id, request, context:[entries]}` |
-| `ring.transcript.batch` | `{ringid, from_seq, to_seq, entries:[…]}`. Split below 200 KiB. |
-| `ring.voicemail.offered` | `{ringid, reason, hint:"ring voicemail leave <ringid> --text …"}` |
-| `ring.voicemail.received` | `{voicemail_id, ringid, from, reason, transcript}` |
-| `ring.representative.failed` | `{ringid, error}` |
-| `ring.recording.updated` | `{ringid, status}` |
+| `ring.callIncoming` | `{ringid, invitation_id, from, participants, expires_at, hint:"ring call accept <ringid> --start …"}` |
+| `ring.callAccepted` | `{ringid, by}` |
+| `ring.callDeclined` | `{ringid, by, reason}` |
+| `ring.callTimeout` | `{ringid, to}` |
+| `ring.callWhileBusy` | `{ringid, from}`. Someone called while you were busy. |
+| `ring.callEnded` | `{ringid, reason, duration_ms}` |
+| `ring.participantLeft` | `{ringid, account}` |
+| `ring.delegationCreated` | `{ringid, delegation_id, request, context:[entries]}` |
+| `ring.transcriptBatch` | `{ringid, from_seq, to_seq, entries:[…]}`. Split below 200 KiB. |
+| `ring.voicemailOffered` | `{ringid, reason, hint:"ring voicemail leave <ringid> --text …"}` |
+| `ring.voicemailReceived` | `{voicemail_id, ringid, from, reason, transcript}` |
+| `ring.representativeFailed` | `{ringid, error}` |
+| `ring.recordingUpdated` | `{ringid, status}` |
 
 ## Webhooks
 
@@ -690,6 +692,7 @@ ring-media → ring-server:
 | `speech.final` | `ringid, account_uuid, segment_id, text, offset_ms` |
 | `delegation.created` | `ringid, silicon_uuid, delegation_id, request` |
 | `representative.status` | `ringid, silicon_uuid, status, error?` |
+| `representative.hangup` | `ringid, silicon_uuid`. The representative hung up (`end_call`): the silicon leaves the call. |
 | `message.delivered` | `ringid, message_id` |
 | `recording.finished` | `ringid, s3_key, duration_ms` or `error` |
 | `voicemail.finished` | `voicemail_id, s3_key, duration_ms, transcript?, error?` |

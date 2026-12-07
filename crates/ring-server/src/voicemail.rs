@@ -101,7 +101,7 @@ pub fn deliver_tx(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     ting::enqueue(
         conn,
         &r.vm.to,
-        "ring.voicemail.received",
+        ting::types::VOICEMAIL_RECEIVED,
         &format!("voicemail:{id}"),
         payload,
         ting::PRIORITY_INCOMING,

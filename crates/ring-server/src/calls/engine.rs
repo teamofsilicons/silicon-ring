@@ -155,7 +155,7 @@ fn ting_incoming(
     fx.ting |= ting::enqueue(
         tx,
         &recipient,
-        "ring.call.incoming",
+        ting::types::CALL_INCOMING,
         &format!("incoming:{}", inv.invitation_id),
         payload,
         ting::PRIORITY_INCOMING,
@@ -174,7 +174,7 @@ fn ting_busy(
     fx.ting |= ting::enqueue(
         tx,
         &recipient,
-        "ring.call.invitation_busy",
+        ting::types::CALL_WHILE_BUSY,
         &format!("busy:{}", inv.invitation_id),
         payload,
         ting::PRIORITY_INCOMING,
@@ -375,7 +375,7 @@ pub fn end_call_tx(
         fx.ting |= ting::enqueue(
             tx,
             &recipient,
-            "ring.call.ended",
+            ting::types::CALL_ENDED,
             &format!("ended:{ringid}:{uuid}"),
             payload,
             ting::PRIORITY_NORMAL,
@@ -441,7 +441,7 @@ fn enter_voicemail(
         fx.ting |= ting::enqueue(
             tx,
             &caller,
-            "ring.voicemail.offered",
+            ting::types::VOICEMAIL_OFFERED,
             &format!("vm-offer:{ringid}"),
             payload,
             ting::PRIORITY_INCOMING,
@@ -908,7 +908,7 @@ pub async fn accept(
             fx.media.push(ToMedia::RosterChanged { ringid: ringid.to_string(), roster: after.roster(), joined: Some(account.clone()), left: None });
         }
         start_representatives(app, tx, ringid, &to_start, &mut fx)?;
-        ting_to_silicons(tx, &after, Some(&account.uuid), "ring.call.accepted", &format!("accepted:{}", inv.invitation_id), json!({"ringid": ringid, "by": account}), &mut fx)?;
+        ting_to_silicons(tx, &after, Some(&account.uuid), ting::types::CALL_ACCEPTED, &format!("accepted:{}", inv.invitation_id), json!({"ringid": ringid, "by": account}), &mut fx)?;
         fx.stop(&inv, RingingStoppedReason::AcceptedElsewhere, Some(&device_id));
         fx.call_updated = true;
         Ok(())
@@ -978,7 +978,7 @@ pub async fn decline(
             tx,
             &data,
             Some(&account.uuid),
-            "ring.call.declined",
+            ting::types::CALL_DECLINED,
             &format!("declined:{}", inv.invitation_id),
             json!({"ringid": ringid, "by": account, "reason": reason}),
             &mut fx,
@@ -1118,7 +1118,7 @@ fn leave_tx(
                 tx,
                 &after,
                 None,
-                "ring.participant.left",
+                ting::types::PARTICIPANT_LEFT,
                 &format!("left:{ringid}:{uuid}:{now}"),
                 json!({"ringid": ringid, "account": account}),
                 fx,
@@ -1398,7 +1398,7 @@ pub async fn expire_invitation(app: &AppState, ringid: &str, invitation_id: &str
                 fx.ting |= ting::enqueue(
                     tx,
                     &recipient,
-                    "ring.call.timeout",
+                    ting::types::CALL_TIMEOUT,
                     &format!("timeout:{}:{uuid}", inv.invitation_id),
                     payload.clone(),
                     ting::PRIORITY_NORMAL,
@@ -1528,6 +1528,11 @@ async fn media_lost(
 }
 
 /// A representative changed status in ring-media.
+///
+/// A silicon is on a call only through its representative, and a representative is never
+/// restarted once it has stopped on its own (failed, or ended without being told to). The
+/// silicon then leaves the call, so nobody is left on a call with a voice that has gone: with
+/// one person left and nobody ringing, the call ends.
 pub async fn representative_status(
     app: &AppState,
     ringid: &str,
@@ -1537,7 +1542,7 @@ pub async fn representative_status(
 ) {
     let _guard = app.call_locks.lock(ringid).await;
     let mut fx = Effects::default();
-    let result = app.db.tx(|tx| -> rusqlite::Result<()> {
+    let result = app.db.tx(|tx| -> ApiResult<()> {
         let Some(data) = load(tx, ringid)? else { return Ok(()) };
         let Some(p) = data.participant(silicon_uuid) else { return Ok(()) };
         if data.call.state == CallState::Ended || !p.joined() || p.rep_status == Some(status) {
@@ -1549,6 +1554,7 @@ pub async fn representative_status(
         {
             return Ok(());
         }
+        let was_running = rep_running(p);
         tx.execute(
             "UPDATE participants SET rep_status = ?3 WHERE ringid = ?1 AND account_uuid = ?2",
             params![ringid, silicon_uuid, enum_str(&status)],
@@ -1556,13 +1562,46 @@ pub async fn representative_status(
         if status == RepresentativeStatus::Failed {
             let silicon = data.account(silicon_uuid);
             let payload = json!({"ringid": ringid, "error": error.clone().unwrap_or_else(|| "The representative stopped.".into())});
-            fx.ting |= ting::enqueue(tx, &silicon, "ring.representative.failed", &format!("rep-failed:{ringid}:{silicon_uuid}:{}", now_ms()), payload, ting::PRIORITY_INCOMING)?;
+            fx.ting |= ting::enqueue(tx, &silicon, ting::types::REPRESENTATIVE_FAILED, &format!("rep-failed:{ringid}:{silicon_uuid}:{}", now_ms()), payload, ting::PRIORITY_INCOMING)?;
         }
         fx.call_updated = true;
+        let gone = matches!(status, RepresentativeStatus::Failed | RepresentativeStatus::Ended);
+        if gone
+            && was_running
+            && matches!(data.call.state, CallState::Ringing | CallState::Active)
+        {
+            tracing::info!(ringid, status = enum_str(&status), "the representative stopped; its silicon leaves the call");
+            let after = load(tx, ringid)?.ok_or_else(ApiError::internal)?;
+            leave_tx(app, tx, &after, silicon_uuid, &mut fx)?;
+        }
         Ok(())
     });
     if let Err(error) = result {
-        tracing::error!(%error, "could not store representative status");
+        tracing::error!(error = %error.message, "could not store representative status");
+        return;
+    }
+    drop(_guard);
+    fx.apply(app, ringid).await;
+}
+
+/// The representative hung up for its silicon (its delegation backend's `end_call`): the
+/// silicon leaves the call. With one person left and nobody ringing, the call ends.
+pub async fn representative_hangup(app: &AppState, ringid: &str, silicon_uuid: &str) {
+    let _guard = app.call_locks.lock(ringid).await;
+    let Ok(Some(data)) = app.db.with(|c| load(c, ringid)) else {
+        return;
+    };
+    let joined = data.participant(silicon_uuid).is_some_and(|p| p.joined());
+    if data.call.state == CallState::Ended || !joined {
+        return;
+    }
+    tracing::info!(ringid, "the representative hung up for its silicon");
+    let mut fx = Effects::default();
+    if let Err(error) = app
+        .db
+        .tx(|tx| leave_tx(app, tx, &data, silicon_uuid, &mut fx))
+    {
+        tracing::error!(error = %error.message, "could not hang up for the representative");
         return;
     }
     drop(_guard);

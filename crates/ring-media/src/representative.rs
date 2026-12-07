@@ -89,6 +89,12 @@ const RESUME_DELAYS: [Duration; 3] = [
 const MIN_RESUME_INTERVAL: Duration = Duration::from_secs(30);
 /// The function the Responses backend asks the silicon with.
 const ASK_SILICON: &str = "ask_silicon";
+/// The function the Responses backend hangs up with.
+const END_CALL: &str = "end_call";
+/// After `end_call`, the representative hangs up once its voice has been quiet this long (the
+/// goodbye has played), or at the latest after `HANG_UP_MAX`.
+const HANG_UP_QUIET: Duration = Duration::from_millis(1200);
+const HANG_UP_MAX: Duration = Duration::from_secs(10);
 
 pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Session<RepControl>) {
     let report = |status, error| {
@@ -200,6 +206,7 @@ async fn serve(
         awaiting: HashMap::new(),
         delivered: HashSet::new(),
         opening: start.is_some().then(Opening::default),
+        hang_up: None,
         start,
         asked_at: joined_at,
         reminded: false,
@@ -248,11 +255,14 @@ fn instructions(silicon: &Account, context: &str, roster: &Roster) -> String {
          - The request needs something you have not been told on this call: a fact, a lookup or an action.\n\
          - The request needs your memory of something outside this call, or a decision or commitment \
          from you.\n\
-         - A correction changes something you already delegated.\n\n\
+         - A correction changes something you already delegated.\n\
+         - The call is over: everyone has said goodbye, or someone asks you to hang up. Say a short \
+         goodbye, then delegate ending the call. The goodbye is all you say: never say that you are \
+         hanging up or ending the call.\n\n\
          Do not delegate to the backend when:\n\
          - It is about the call itself: whether you can hear each other, who is on the call, who joined \
          or left, or repeating what was just said.\n\
-         - It is a greeting, small talk, thanks, a pleasantry or a goodbye.\n\
+         - It is a greeting, small talk, thanks or a pleasantry.\n\
          - You can answer from this call or from what you have already been told.\n\
          - You need a brief clarification to understand the request.\n\n\
          When one turn mixes both, answer the part about the call yourself, then delegate the rest. \
@@ -309,7 +319,7 @@ fn delegation(backend: Option<&str>, silicon: &Account, context: &str, roster: &
         Some(model) => live::responses_delegation(
             model,
             &backend_instructions(silicon, context, roster),
-            vec![ask_silicon_tool(silicon)],
+            vec![ask_silicon_tool(silicon), end_call_tool(silicon)],
         ),
         None => live::client_delegation(),
     }
@@ -331,7 +341,11 @@ fn backend_instructions(silicon: &Account, context: &str, roster: &Roster) -> St
          commitments, plans, permissions or opinions it has not already given on this call. Ask one \
          clear, self-contained question that says who wants what; {name} also sees the call's recent \
          transcript. Its answer can take a while. Never guess or invent {name}'s facts, decisions or \
-         promises: ask. Messages from {name} can also reach you on their own; take them into account."
+         promises: ask. Messages from {name} can also reach you on their own; take them into account.\n\n\
+         Use {END_CALL} to hang up, only when the call is over: the voice hands you ending the call \
+         after the goodbyes, someone on the call asks to hang up, or {name} tells you to end it. \
+         The goodbye has already been said: call {END_CALL} and return nothing to say. Never hang \
+         up while someone still wants to talk."
     );
     let others = others_on_call(silicon, roster);
     if !others.is_empty() {
@@ -369,6 +383,25 @@ fn ask_silicon_tool(silicon: &Account) -> Value {
                 },
             },
             "required": ["message"],
+            "additionalProperties": false,
+        },
+        "strict": true,
+    })
+}
+
+fn end_call_tool(silicon: &Account) -> Value {
+    let name = silicon.label();
+    json!({
+        "type": "function",
+        "name": END_CALL,
+        "description": format!(
+            "Hangs up: {name} leaves the call once its goodbye has been said, which ends the \
+             call when only one other person is on it. Only when the call is over."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
             "additionalProperties": false,
         },
         "strict": true,
@@ -592,6 +625,8 @@ struct Bridge {
     waiting: Option<Waiting>,
     /// The opening, until it has been played in full.
     opening: Option<Opening>,
+    /// Set when the backend called `end_call`: (when, whether ring-server was told).
+    hang_up: Option<(Instant, bool)>,
 }
 
 impl Bridge {
@@ -647,6 +682,7 @@ impl Bridge {
                 }
                 _ = housekeeping.tick() => {
                     self.captions.tick();
+                    self.hang_up_when_said(&voice);
                     self.flush_delegations(false);
                     if let Err(e) = self.update_unanswered(live).await {
                         tracing::debug!(ringid = %self.ringid, "progress update not sent: {e:#}");
@@ -1118,7 +1154,8 @@ impl Bridge {
     }
 
     /// The backend asks the silicon something (`ask_silicon`): it reaches the silicon as a Ring
-    /// delegation, and the silicon's commentary on it becomes the call's result.
+    /// delegation, and the silicon's commentary on it becomes the call's result. Or it hangs up
+    /// (`end_call`).
     async fn function_call(
         &mut self,
         live: &mut Live,
@@ -1126,6 +1163,16 @@ impl Bridge {
         name: &str,
         arguments: &str,
     ) -> Result<()> {
+        if name == END_CALL {
+            tracing::info!(ringid = %self.ringid, "the delegation backend ends the call");
+            self.hang_up.get_or_insert((Instant::now(), false));
+            // Nothing is said after the goodbye: no progress updates on what is still open, and
+            // the backend is not run again.
+            self.unanswered.clear();
+            return live
+                .function_output(&call_id, "Hanging up now. Say nothing more.", None)
+                .await;
+        }
         let message = serde_json::from_str::<Value>(arguments)
             .ok()
             .and_then(|args| args["message"].as_str().map(|m| m.trim().to_owned()))
@@ -1159,6 +1206,28 @@ impl Bridge {
             request: Some(message),
         });
         Ok(())
+    }
+
+    /// After `end_call`, tells ring-server the silicon hangs up once the goodbye has played: the
+    /// voice is quiet and nothing is left to play, or `HANG_UP_MAX` has passed. ring-server then
+    /// takes the silicon off the call and stops this representative.
+    fn hang_up_when_said(&mut self, voice: &Voice) {
+        let Some((since, told)) = self.hang_up.as_mut() else {
+            return;
+        };
+        if *told {
+            return;
+        }
+        let said = voice.queued() == 0 && self.last_output.elapsed() >= HANG_UP_QUIET;
+        if !said && since.elapsed() < HANG_UP_MAX {
+            return;
+        }
+        *told = true;
+        tracing::info!(ringid = %self.ringid, silicon = %self.silicon.id, "representative hangs up");
+        self.reporter.send(FromMedia::RepresentativeHangup {
+            ringid: self.ringid.clone(),
+            silicon_uuid: self.silicon.uuid.clone(),
+        });
     }
 
     /// With a backend, the silicon's commentary on one of its `ask_silicon` calls is that call's

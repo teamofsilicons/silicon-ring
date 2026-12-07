@@ -31,7 +31,7 @@ Start here:
   silicon-accounts login --app ring -q | ring login --slt-stdin
   ring login status --json
   ring call init c:alice --context \"You represent TOS. Ask me before promising dates.\" --start \"Hi Alice, it's TOS.\"
-  ring call accept RINGID --start \"Hello, TOS here.\"      # after a ring.call.incoming ting
+  ring call accept RINGID --start \"Hello, TOS here.\"      # after a ring.callIncoming ting
   ring send RINGID commentary \"It is sunny in Mumbai.\" --delegation-id DLGID
   ring call cut RINGID
 
@@ -108,7 +108,7 @@ ring call history --state active,ringing\n\nNext:\n  ring call watch RINGID\n  r
     /// Read what your representative asked you for.
     #[command(
         long_about = "Delegations are requests your representative makes when it needs you, for example \
-\"check the weather in Mumbai\". Each arrives by Ting (ring.delegation.created) with the last 30 s of \
+\"check the weather in Mumbai\". Each arrives by Ting (ring.delegationCreated) with the last 30 s of \
 transcript. Answer with `ring send`.",
         after_help = "Examples:\n  ring delegation ls RINGID --status open\n  ring delegation show DLGID\n\n\
 Next:\n  ring send RINGID commentary \"It is sunny in Mumbai.\" --delegation-id DLGID"
@@ -602,7 +602,7 @@ ring voicemail read VMID\n  ring call init ACTOR"
     /// Leave a message after a call you made went to voicemail; it is spoken in your voice.
     #[command(
         long_about = "Leaves a text message (at most 600 characters) on RINGID, a call you made that is in \
-voicemail state (Ting sends ring.voicemail.offered). It is spoken in your representative's voice and \
+voicemail state (Ting sends ring.voicemailOffered). It is spoken in your representative's voice and \
 transcribed for the recipient.",
         after_help = "Examples:\n  ring voicemail leave RINGID --text \"Hi Alice, call me back about the launch.\"\n  \
 ring voicemail leave RINGID --text-file message.txt\n\nNext:\n  ring call show RINGID"

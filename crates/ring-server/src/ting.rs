@@ -18,6 +18,44 @@ use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, Auth};
 use crate::util::now_ms;
 
+/// Ring's notification types. Ting (0.4.0 and later) takes only registered two-part names,
+/// `ring.<letters and digits>`; each is registered with its description and the JSON Schema of
+/// its `data` from `deploy/ting-types.json` (`deploy/ting-types.py --apply`), before a release
+/// that sends it.
+pub mod types {
+    pub const CALL_INCOMING: &str = "ring.callIncoming";
+    pub const CALL_ACCEPTED: &str = "ring.callAccepted";
+    pub const CALL_DECLINED: &str = "ring.callDeclined";
+    pub const CALL_TIMEOUT: &str = "ring.callTimeout";
+    pub const CALL_WHILE_BUSY: &str = "ring.callWhileBusy";
+    pub const CALL_ENDED: &str = "ring.callEnded";
+    pub const PARTICIPANT_LEFT: &str = "ring.participantLeft";
+    pub const DELEGATION_CREATED: &str = "ring.delegationCreated";
+    pub const TRANSCRIPT_BATCH: &str = "ring.transcriptBatch";
+    pub const VOICEMAIL_OFFERED: &str = "ring.voicemailOffered";
+    pub const VOICEMAIL_RECEIVED: &str = "ring.voicemailReceived";
+    pub const REPRESENTATIVE_FAILED: &str = "ring.representativeFailed";
+    pub const RECORDING_UPDATED: &str = "ring.recordingUpdated";
+
+    /// Every type above, for the test that checks them against `deploy/ting-types.json`.
+    #[cfg(test)]
+    pub const ALL: [&str; 13] = [
+        CALL_INCOMING,
+        CALL_ACCEPTED,
+        CALL_DECLINED,
+        CALL_TIMEOUT,
+        CALL_WHILE_BUSY,
+        CALL_ENDED,
+        PARTICIPANT_LEFT,
+        DELEGATION_CREATED,
+        TRANSCRIPT_BATCH,
+        VOICEMAIL_OFFERED,
+        VOICEMAIL_RECEIVED,
+        REPRESENTATIVE_FAILED,
+        RECORDING_UPDATED,
+    ];
+}
+
 pub const PRIORITY_DELEGATION: i64 = 0;
 pub const PRIORITY_INCOMING: i64 = 1;
 pub const PRIORITY_NORMAL: i64 = 5;
@@ -498,4 +536,36 @@ pub async fn set_notifications(
         set_status(&app, &uuid, false, None, last_error.as_deref());
     }
     Ok(Json(status(&app, &uuid)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::types;
+
+    /// Every type ring-server sends is registered from `deploy/ting-types.json`, with the
+    /// two-part name Ting accepts, and that file lists nothing Ring does not send.
+    #[test]
+    fn types_match_the_registered_catalog() {
+        let catalog: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(include_str!("../../../deploy/ting-types.json")).unwrap();
+        for name in types::ALL {
+            let (app, id) = name.split_once('.').unwrap();
+            assert_eq!(app, "ring", "{name}");
+            assert!(
+                !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()),
+                "{name} is not ring.<letters and digits>"
+            );
+            let spec = &catalog[name];
+            assert!(
+                spec["description"].as_str().is_some_and(|d| !d.is_empty()),
+                "{name}"
+            );
+            assert!(spec["schema"].is_object(), "{name}");
+        }
+        let mut listed: Vec<&str> = catalog.keys().map(String::as_str).collect();
+        let mut sent = types::ALL.to_vec();
+        listed.sort_unstable();
+        sent.sort_unstable();
+        assert_eq!(listed, sent);
+    }
 }

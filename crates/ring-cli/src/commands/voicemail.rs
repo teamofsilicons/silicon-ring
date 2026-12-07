@@ -132,7 +132,7 @@ pub async fn run(ctx: &Ctx, command: VoicemailCommand) -> CliResult<()> {
                 Err(e) if matches!(e.code(), "conflict" | "forbidden" | "call_ended") => {
                     return Err(CliError::from(e).hint(
                         "You can leave a message only on a call you made while it is in voicemail state \
-                         (Ting sends ring.voicemail.offered).",
+                         (Ting sends ring.voicemailOffered).",
                     ));
                 }
                 Err(e) => return Err(with_retry_key(e, &key)),

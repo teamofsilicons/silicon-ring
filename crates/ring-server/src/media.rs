@@ -429,6 +429,12 @@ async fn handle(app: &AppState, message: FromMedia) {
         } => {
             calls::engine::representative_status(app, &ringid, &silicon_uuid, status, error).await;
         }
+        FromMedia::RepresentativeHangup {
+            ringid,
+            silicon_uuid,
+        } => {
+            calls::engine::representative_hangup(app, &ringid, &silicon_uuid).await;
+        }
         FromMedia::MessageDelivered { message_id, .. } => {
             crate::transcript::message_delivered(app, &message_id)
         }
@@ -475,7 +481,7 @@ async fn recording_finished(
             if data.is_silicon(&p.account_uuid) {
                 let recipient = data.account(&p.account_uuid);
                 let payload = serde_json::json!({"ringid": ringid, "status": status});
-                fx.ting |= crate::ting::enqueue(tx, &recipient, "ring.recording.updated", &format!("recording:{ringid}:{}", recipient.uuid), payload, crate::ting::PRIORITY_NORMAL)?;
+                fx.ting |= crate::ting::enqueue(tx, &recipient, crate::ting::types::RECORDING_UPDATED, &format!("recording:{ringid}:{}", recipient.uuid), payload, crate::ting::PRIORITY_NORMAL)?;
             }
         }
         fx.call_updated = true;

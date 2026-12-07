@@ -148,6 +148,13 @@ pub enum FromMedia {
         status: crate::RepresentativeStatus,
         error: Option<String>,
     },
+    /// The representative hung up for its silicon (its delegation backend ended the call, after
+    /// the goodbye was said): the silicon leaves the call, as if it had run `ring call leave`.
+    #[serde(rename = "representative.hangup")]
+    RepresentativeHangup {
+        ringid: String,
+        silicon_uuid: String,
+    },
     #[serde(rename = "message.delivered")]
     MessageDelivered { ringid: String, message_id: String },
     #[serde(rename = "recording.finished")]

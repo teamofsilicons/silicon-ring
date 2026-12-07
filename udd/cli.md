@@ -11,7 +11,7 @@ silicon-apps install ring                                  # Linux, Windows x64,
 silicon-accounts login --app ring -q | ring login --slt-stdin
 ring login status --json
 ring call init c:alice --context "You represent TOS. Ask me before promising dates." --start "Hi Alice, it's TOS."
-ring call accept ring_01k8… --start "Hello, TOS here."     # after a ring.call.incoming ting
+ring call accept ring_01k8… --start "Hello, TOS here."     # after a ring.callIncoming ting
 ring send ring_01k8… commentary "It is sunny in Mumbai." --delegation-id dlg_01k8…
 ring call cut ring_01k8…
 ring voicemail ls

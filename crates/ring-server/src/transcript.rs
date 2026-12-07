@@ -135,7 +135,7 @@ fn entries_where(
     Ok(out)
 }
 
-/// Queues `ring.transcript.batch` tings for each silicon in `silicons` with the entries they have
+/// Queues `ring.transcriptBatch` tings for each silicon in `silicons` with the entries they have
 /// not been sent yet. Must run inside a transaction.
 pub fn flush_batches(
     conn: &Connection,
@@ -175,7 +175,7 @@ pub fn flush_batches(
             queued |= ting::enqueue(
                 conn,
                 &recipient,
-                "ring.transcript.batch",
+                ting::types::TRANSCRIPT_BATCH,
                 &key,
                 payload,
                 ting::PRIORITY_BATCH,
@@ -356,7 +356,7 @@ pub async fn delegation_created(
             replies: vec![],
         };
         let payload = json!({"ringid": ringid, "delegation_id": delegation_id, "request": request, "context": context});
-        fx.ting |= ting::enqueue(tx, &silicon, "ring.delegation.created", &format!("delegation:{delegation_id}"), payload, ting::PRIORITY_DELEGATION)?;
+        fx.ting |= ting::enqueue(tx, &silicon, ting::types::DELEGATION_CREATED, &format!("delegation:{delegation_id}"), payload, ting::PRIORITY_DELEGATION)?;
         Ok(Some(delegation))
     });
     match result {
