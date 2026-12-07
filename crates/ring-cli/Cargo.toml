@@ -2,7 +2,7 @@
 name = "silicon-ring-cli"
 description = "Silicon Ring CLI for silicons"
 # Its own version: the CLI ships to silicons on Silicon Apps on its own schedule.
-version = "1.0.1"
+version = "1.0.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

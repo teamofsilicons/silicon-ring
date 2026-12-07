@@ -1,0 +1,57 @@
+name: CLI on Windows
+
+# Builds the ring CLI for Windows x64 on Windows, runs the discovery commands Silicon Apps' checks
+# run (--help, accounts --json, login status --json) on that exact ring.exe, signed out with an
+# empty SILICON_HOME, and keeps it as an artifact with its SHA-256. Silicon Apps has no hosted
+# Windows runner and takes the uploader's word (--confirm-platform-checks), so the windows-x86_64
+# package is built from this binary:
+#
+#   gh workflow run cli-windows.yml --ref main
+#   gh run download <run id> -n ring-x86_64-pc-windows-msvc -D <dir>
+#   python3 -I scripts/make-archive.py dist/cli/ring-x86_64-pc-windows-msvc.zip <dir>/ring.exe=ring.exe LICENSE=LICENSE
+#   scripts/publish-apps.py ... --confirmed windows-x86_64=<the SHA-256 this run printed>
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cli:
+    name: CLI (x86_64-pc-windows-msvc)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.98
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli-x86_64-pc-windows-msvc
+      - name: Build
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p silicon-ring-cli --target x86_64-pc-windows-msvc
+      - name: Discovery commands
+        run: |
+          $bin = "target/x86_64-pc-windows-msvc/release/ring.exe"
+          $env:SILICON_HOME = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "ring-home") -Force
+          & $bin --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "--help" }
+          & $bin --version
+          if ((& $bin accounts --json | ConvertFrom-Json).app_id -ne "ring") { throw "accounts --json" }
+          if ((& $bin login status --json | ConvertFrom-Json).authenticated -ne $false) { throw "login status --json" }
+          "ring.exe sha256: $((Get-FileHash $bin -Algorithm SHA256).Hash.ToLower())"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ring-x86_64-pc-windows-msvc
+          path: target/x86_64-pc-windows-msvc/release/ring.exe
+          if-no-files-found: error
