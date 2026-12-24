@@ -33,7 +33,7 @@ object Telecom {
         return synchronized(this) {
             manager ?: try {
                 CallsManager(context.applicationContext).also {
-                    it.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
+                    it.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE or CallsManager.CAPABILITY_SUPPORTS_VIDEO_CALLING)
                     manager = it
                 }
             } catch (e: Exception) {
@@ -55,7 +55,10 @@ class TelecomCall(
     private val displayName: String,
     private val handle: String,
     private val incoming: Boolean,
-    private val onAnswerRequested: () -> Unit,
+    /** Rings or was placed as a video call; Telecom then starts on the loudspeaker. */
+    private val video: Boolean,
+    /** Answered from a watch, car or headset, with video or without. */
+    private val onAnswerRequested: (video: Boolean) -> Unit,
     private val onDisconnectRequested: (DisconnectCause) -> Unit,
 ) {
     private var control: CallControlScope? = null
@@ -77,14 +80,14 @@ class TelecomCall(
             displayName = displayName,
             address = Uri.fromParts("ring", handle, null),
             direction = if (incoming) CallAttributesCompat.DIRECTION_INCOMING else CallAttributesCompat.DIRECTION_OUTGOING,
-            callType = CallAttributesCompat.CALL_TYPE_AUDIO_CALL,
+            callType = callType(video),
             callCapabilities = 0,
         )
         job = scope.launch {
             try {
                 manager.addCall(
                     attributes,
-                    onAnswer = { onAnswerRequested() },
+                    onAnswer = { type -> onAnswerRequested(type == CallAttributesCompat.CALL_TYPE_VIDEO_CALL) },
                     onDisconnect = { cause -> if (!disconnecting) onDisconnectRequested(cause) },
                     onSetActive = {},
                     onSetInactive = {},
@@ -109,7 +112,7 @@ class TelecomCall(
     /** True while Telecom holds the call; false if it refused it, or it has let go of it since. */
     suspend fun awaitReady(): Boolean = (withTimeoutOrNull(6_000) { ready.await() } ?: false) && control != null
 
-    suspend fun answer(): Boolean = act("answer") { answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL) }
+    suspend fun answer(video: Boolean): Boolean = act("answer") { answer(callType(video)) }
 
     suspend fun setActive(): Boolean = act("setActive") { setActive() }
 
@@ -166,6 +169,9 @@ class TelecomCall(
             }
         }
     }
+
+    private fun callType(video: Boolean): Int =
+        if (video) CallAttributesCompat.CALL_TYPE_VIDEO_CALL else CallAttributesCompat.CALL_TYPE_AUDIO_CALL
 
     private companion object {
         const val TAG = "RingTelecom"

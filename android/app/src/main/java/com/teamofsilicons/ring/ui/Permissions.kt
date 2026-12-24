@@ -32,8 +32,10 @@ class CallPermissions(private val context: Context) {
         private set
 
     internal var micLauncher: ((String) -> Unit)? = null
+    internal var cameraLauncher: ((String) -> Unit)? = null
     internal var notificationLauncher: ((String) -> Unit)? = null
     internal var pendingMic: ((Boolean) -> Unit)? = null
+    internal var pendingCamera: ((Boolean) -> Unit)? = null
 
     val allGranted: Boolean get() = microphone && notifications && fullScreen
 
@@ -49,6 +51,13 @@ class CallPermissions(private val context: Context) {
         if (microphone) return then(true)
         pendingMic = then
         micLauncher?.invoke(Manifest.permission.RECORD_AUDIO) ?: then(false)
+    }
+
+    /** Runs [then] with whether the camera may be used, asking first when needed. */
+    fun withCamera(then: (Boolean) -> Unit) {
+        if (granted(Manifest.permission.CAMERA)) return then(true)
+        pendingCamera = then
+        cameraLauncher?.invoke(Manifest.permission.CAMERA) ?: then(false)
     }
 
     fun requestNotifications() {
@@ -92,10 +101,15 @@ fun rememberCallPermissions(): CallPermissions {
         permissions.pendingMic?.invoke(granted)
         permissions.pendingMic = null
     }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissions.pendingCamera?.invoke(granted)
+        permissions.pendingCamera = null
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         permissions.refresh()
     }
     permissions.micLauncher = { mic.launch(it) }
+    permissions.cameraLauncher = { camera.launch(it) }
     permissions.notificationLauncher = { notifications.launch(it) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { permissions.refresh() }
     return permissions

@@ -73,6 +73,13 @@ class MainActivity : ComponentActivity() {
     private fun handle(intent: Intent?) {
         intent ?: return
         val data = intent.data
+        if (intent.action == Intent.ACTION_VIEW && data?.scheme == SignIn.SCHEME && data.path?.startsWith(CALL_PATH) == true) {
+            // Reopened from the recent apps, the link is old news.
+            val again = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+            data.pathSegments.getOrNull(1)?.takeUnless { again }?.let(::openCallLink)
+            setIntent(Intent(this, MainActivity::class.java))
+            return
+        }
         if (intent.action == Intent.ACTION_VIEW && data?.scheme == SignIn.SCHEME) {
             val graph = ring
             val signIn = graph.signIn
@@ -102,15 +109,34 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(EXTRA_CALL)?.let { nav.push(Route.CallDetails(it)) }
         intent.getStringExtra(EXTRA_VOICEMAIL)?.let { nav.push(Route.VoicemailDetail(it)) }
         intent.getStringExtra(EXTRA_CALL_BACK)?.let { nav.push(Route.Dialer(prefill = it)) }
+        intent.getStringExtra(EXTRA_TAKE)?.let { nav.taking = it }
         intent.removeExtra(EXTRA_CALL)
         intent.removeExtra(EXTRA_VOICEMAIL)
         intent.removeExtra(EXTRA_CALL_BACK)
+        intent.removeExtra(EXTRA_TAKE)
+    }
+
+    /**
+     * A link to a call from another app: the call itself when it is on this device. Otherwise its
+     * details, with the way to move it here, and the call moves here at once if this device was
+     * asked to take it.
+     */
+    private fun openCallLink(ringid: String) {
+        val graph = ring
+        if (graph.sessions.current == null) return
+        if (graph.calls.isHere(ringid)) return graph.calls.openCallScreen()
+        nav.push(Route.CallDetails(ringid))
+        lifecycleScope.launch {
+            if (graph.calls.isOffered(ringid)) nav.taking = ringid
+        }
     }
 
     companion object {
         private const val EXTRA_CALL = "open_call"
         private const val EXTRA_VOICEMAIL = "open_voicemail"
         private const val EXTRA_CALL_BACK = "call_back"
+        private const val EXTRA_TAKE = "take_call"
+        private const val CALL_PATH = "/call/"
 
         fun intentForCall(context: Context, ringid: String): Intent =
             Intent(context, MainActivity::class.java).putExtra(EXTRA_CALL, ringid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -120,5 +146,9 @@ class MainActivity : ComponentActivity() {
 
         fun intentForCallBack(context: Context, ref: String): Intent =
             Intent(context, MainActivity::class.java).putExtra(EXTRA_CALL_BACK, ref).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        /** "Take call" on a call this device was asked to take. */
+        fun intentForTakingCall(context: Context, ringid: String): Intent =
+            Intent(context, MainActivity::class.java).putExtra(EXTRA_TAKE, ringid).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }

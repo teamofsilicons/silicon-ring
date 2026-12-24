@@ -169,7 +169,7 @@ fun SettingsTab(graph: AppGraph) {
                     RingIcon(R.drawable.ms_smartphone, null, tint = c.textSecondary, size = 20.dp)
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(item.name ?: item.platform ?: "Device", style = RingType.body, color = c.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            Text(item.label, style = RingType.body, color = c.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             if (item.current) Badge("This device")
                         }
                         val seen = if (item.online) "Online" else item.lastSeenAt?.let { "Seen ${Format.whenShort(it)}" } ?: ""

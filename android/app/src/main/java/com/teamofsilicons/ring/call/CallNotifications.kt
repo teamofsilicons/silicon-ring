@@ -27,13 +27,16 @@ import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.ui.MainActivity
 import com.teamofsilicons.ring.ui.call.CallActivity
+import java.time.Duration
+import java.time.Instant
 
-/** Notification channels and the call, missed-call and voicemail notifications. */
+/** Notification channels and the call, moved-call, missed-call and voicemail notifications. */
 object CallNotifications {
     private const val TAG = "RingNotifications"
 
     const val CHANNEL_INCOMING = "calls_incoming"
     const val CHANNEL_ONGOING = "calls_ongoing"
+    const val CHANNEL_HANDOFF = "calls_handoff"
     const val CHANNEL_MISSED = "calls_missed"
     const val CHANNEL_VOICEMAIL = "voicemail"
 
@@ -61,6 +64,13 @@ object CallNotifications {
                     description = "The call you are on"
                     setSound(null, null)
                     enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+                // Heard once, like a message: the person is on the call already, so it does not ring.
+                NotificationChannel(CHANNEL_HANDOFF, "Moving calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "When you move a call to this device from another one"
+                    setSound(alertSound, alertAttributes)
+                    enableVibration(true)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 },
                 NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -98,6 +108,7 @@ object CallNotifications {
         val text = when {
             ui.alreadyOn.isNotEmpty() -> "With " + ui.alreadyOn.joinToString(", ") { it.label }
             ui.peer.isSilicon -> "Silicon · ${ui.peer.id}"
+            ui.video -> "Video call · ${ui.peer.id}"
             else -> ui.peer.id
         }
         return NotificationCompat.Builder(context, CHANNEL_INCOMING)
@@ -105,7 +116,7 @@ object CallNotifications {
             .setColor(accent)
             .setContentTitle(ui.peer.label)
             .setContentText(if (ui.silenced) "Silenced · $text" else text)
-            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person(context, ui.peer), decline, answer))
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person(context, ui.peer), decline, answer).setIsVideo(ui.video))
             .setFullScreenIntent(screen, true)
             .setContentIntent(screen)
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -184,6 +195,46 @@ object CallNotifications {
             .setSilent(true)
             .build()
 
+    /** Another of this person's devices asks this one to take its call. */
+    fun offered(context: Context, offer: OfferedCall) {
+        if (!canNotify(context)) return
+        val open = PendingIntent.getActivity(
+            context, offeredId(offer.ringid),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val take = PendingIntent.getActivity(
+            context, offeredId(offer.ringid) + 1,
+            MainActivity.intentForTakingCall(context, offer.ringid),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val refuse = CallActionReceiver.intent(context, CallActionReceiver.ACTION_REFUSE_OFFER, offer.ringid)
+        val notification = NotificationCompat.Builder(context, CHANNEL_HANDOFF)
+            .setSmallIcon(R.drawable.ic_stat_ring)
+            .setColor(accent)
+            .setContentTitle(offer.question)
+            .setContentText("The call is on ${offer.from?.label ?: "another device"} now.")
+            .setContentIntent(open)
+            .addAction(R.drawable.ms_call, "Take call", take)
+            .addAction(R.drawable.ms_close, "Not now", refuse)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            // Gone with the offer, even if Ring's process is by then.
+            .setTimeoutAfter(Duration.between(Instant.now(), offer.expiresAt).toMillis().coerceAtLeast(1_000))
+            .build()
+        runCatching {
+            @Suppress("MissingPermission")
+            NotificationManagerCompat.from(context).notify(offeredId(offer.ringid), notification)
+        }.onFailure { Log.w(TAG, "Could not post the moved call notification", it) }
+    }
+
+    fun cancelOffered(context: Context, ringid: String) {
+        NotificationManagerCompat.from(context).cancel(offeredId(ringid))
+    }
+
     fun missed(context: Context, ringid: String, from: Account) {
         if (!canNotify(context)) return
         val open = PendingIntent.getActivity(
@@ -253,6 +304,8 @@ object CallNotifications {
         android.os.Build.VERSION.SDK_INT < 34 || context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
 
     private fun incomingId(ringid: String) = "incoming:$ringid".hashCode()
+
+    private fun offeredId(ringid: String) = "offered:$ringid".hashCode()
 
     private fun callScreenIntent(context: Context, ringid: String, action: String?, request: Int): PendingIntent {
         val intent = Intent(context, CallActivity::class.java)

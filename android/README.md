@@ -3,7 +3,8 @@
 Kotlin + Jetpack Compose, one module (`:app`), `com.teamofsilicons.ring`, minSdk 26, target 36.
 Calls ring through FCM high-priority data messages and Jetpack Telecom (`core-telecom`), with a
 `phoneCall` foreground service and a CallStyle full-screen notification. Media is LiveKit Android
-with Telecom owning audio routing. Ring sends no telemetry: only `firebase-messaging` is linked and
+with Telecom owning audio routing. Calls can have video (VP8, 720p); the camera runs only while Ring
+is in front, and the service takes the `camera` type meanwhile. Ring sends no telemetry: only `firebase-messaging` is linked and
 every Firebase collection switch is off in the manifest.
 
 ## Build
@@ -31,7 +32,7 @@ Outputs: `app/build/outputs/apk/debug/app-debug.apk` and `app/build/outputs/apk/
 
 | Build | Default API | Cleartext |
 |---|---|---|
-| debug | `http://192.168.29.75:8765` (the dev Mac on the LAN) | allowed only for `192.168.29.75`, `10.0.2.2`, `127.0.0.1`, `localhost` |
+| debug | `http://192.168.29.75:8765` (the dev Mac on the LAN) | allowed only for `192.168.29.75`, `10.0.2.2`, `127.0.0.1`, `localhost` (`app/src/debug/res/xml/network_security_config.xml`) |
 | release | `https://backend.ring.teamofsilicons.com` | never |
 
 Change it in Settings > About > Server, or on the sign-in screen by tapping the Ring mark five
@@ -54,6 +55,16 @@ times. A session belongs to one server, so changing it signs out.
    should wake the phone into the incoming-call screen; unlocked, it shows as a heads-up CallStyle
    notification.
 
+On an emulator, video works with `-camera-back virtualscene -camera-front emulated`. Signalling is
+reached with `adb reverse`; media goes over UDP to the address LiveKit announces, so that has to be
+the Mac's LAN address, not `127.0.0.1`.
+
+Links other apps can open: `com.teamofsilicons.ring:/call/<ringid>`:
+
+```sh
+adb shell am start -a android.intent.action.VIEW -d com.teamofsilicons.ring:/call/<ringid>
+```
+
 Useful while testing:
 
 ```sh
@@ -69,7 +80,8 @@ exercise the call stack without a server:
 
 ```sh
 adb shell am start -n com.teamofsilicons.ring/.debug.DesignCatalogActivity --es screen incoming --ez dark false
-# screens: incoming, incoming-reasons, calling, ringing, active, voicemail, ended, recents, voicemails
+# screens: incoming, incoming-reasons, incoming-video, calling, ringing, active, active-notice, active-video,
+# active-video-many, active-moving, voicemail, ended, recents, voicemails
 adb shell am start -n com.teamofsilicons.ring/.debug.DesignCatalogActivity --es screen simulate-incoming
 # TOKEN: a join token for the dev SFU, e.g. from `lk token create --join --room test --identity carbon:test:dev_x`
 adb shell am start -n com.teamofsilicons.ring/.debug.DesignCatalogActivity --es screen media-test \

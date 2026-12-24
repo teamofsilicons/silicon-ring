@@ -353,7 +353,26 @@ fun TextAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     )
 }
 
-/** Round call control (mute, route, add, hang up). */
+/** One line about a call, with what can be done about it. */
+@Composable
+fun Banner(text: String, action: String?, onAction: () -> Unit, modifier: Modifier = Modifier, accent: Boolean = false) {
+    val c = Ring.colors
+    Row(
+        modifier
+            .padding(top = 8.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (accent) c.accentSubtle else c.beige)
+            .border(hairline, if (accent) c.accentBorder else c.borderStrong, RoundedCornerShape(10.dp))
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = RingType.bodySmall, color = c.foreground, modifier = Modifier.weight(1f).padding(vertical = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (action != null) TextAction(action, onAction)
+    }
+}
+
+/** Round call control (mute, camera, route, add, hang up). */
 @Composable
 fun RoundButton(
     @DrawableRes icon: Int,

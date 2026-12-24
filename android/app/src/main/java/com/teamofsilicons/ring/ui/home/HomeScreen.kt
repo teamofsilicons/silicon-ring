@@ -32,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,18 +39,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamofsilicons.ring.AppGraph
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.CallPhase
-import com.teamofsilicons.ring.call.RecordingNotice
-import com.teamofsilicons.ring.data.Call
 import com.teamofsilicons.ring.ui.CallPermissions
 import com.teamofsilicons.ring.ui.Navigator
 import com.teamofsilicons.ring.ui.Route
-import com.teamofsilicons.ring.ui.call.rememberRecordingNotice
+import com.teamofsilicons.ring.ui.call.ElsewhereBanners
+import com.teamofsilicons.ring.ui.components.Banner
 import com.teamofsilicons.ring.ui.components.PrimaryButton
 import com.teamofsilicons.ring.ui.components.RingIcon
 import com.teamofsilicons.ring.ui.components.TextAction
@@ -59,7 +56,6 @@ import com.teamofsilicons.ring.ui.components.hairline
 import com.teamofsilicons.ring.ui.rememberCallPermissions
 import com.teamofsilicons.ring.ui.theme.Ring
 import com.teamofsilicons.ring.ui.theme.RingType
-import kotlinx.coroutines.launch
 
 enum class HomeTab(val title: String, val icon: Int) {
     Recents("Recents", R.drawable.ms_history),
@@ -209,68 +205,21 @@ private fun Sidebar(selected: HomeTab, onSelect: (HomeTab) -> Unit, onNewCall: (
 /** Handoff, "return to call" and permission banners above every tab. */
 @Composable
 private fun Banners(graph: AppGraph, permissions: CallPermissions) {
-    val c = Ring.colors
-    val scope = rememberCoroutineScope()
-    val elsewhere by graph.calls.elsewhere.collectAsStateWithLifecycle()
     val primary by graph.calls.primary.collectAsStateWithLifecycle()
     val moved by graph.calls.movedAway.collectAsStateWithLifecycle()
-    var switchError by rememberSaveable { mutableStateOf<String?>(null) }
-    val afterNotice = rememberRecordingNotice(graph)
-    val me = graph.repo.myUuid.orEmpty()
-    val thisDevice = if (LocalConfiguration.current.smallestScreenWidthDp >= 600) "this tablet" else "this phone"
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         primary?.takeIf { it.joined || it.phase == CallPhase.Incoming }?.let { call ->
             Banner(
-                text = if (call.phase == CallPhase.Incoming) "${call.peer.label} is calling" else "On a call with ${call.peer.label}",
+                text = if (call.phase == CallPhase.Incoming) "${call.peer.label} is ${if (call.video) "video calling" else "calling"}" else "On a call with ${call.peer.label}",
                 action = "Open",
                 onAction = { graph.calls.openCallScreen() },
                 accent = true,
             )
         }
-        elsewhere.forEach { call: Call ->
-            val device = call.participant(me)?.device?.label ?: "another device"
-            val with = call.others(me).firstOrNull()?.label ?: "someone"
-            Banner(
-                text = "On a call with $with on $device",
-                action = "Switch to $thisDevice",
-                onAction = {
-                    afterNotice(RecordingNotice.Action.SwitchHere(call.ringid)) {
-                        permissions.withMicrophone { ok ->
-                            if (!ok) {
-                                switchError = "Allow the microphone to take the call here. Calls are recorded and transcribed."
-                                return@withMicrophone
-                            }
-                            scope.launch {
-                                switchError = graph.calls.switchHere(call.ringid)
-                                if (switchError == null) graph.calls.openCallScreen()
-                            }
-                        }
-                    }
-                },
-            )
-        }
+        ElsewhereBanners(graph, permissions)
         moved?.let { Banner(text = it, action = null, onAction = {}) }
-        switchError?.let { Text(it, style = RingType.bodySmall, color = c.danger) }
         if (!permissions.allGranted) PermissionCard(permissions)
-    }
-}
-
-@Composable
-private fun Banner(text: String, action: String?, onAction: () -> Unit, accent: Boolean = false) {
-    val c = Ring.colors
-    Row(
-        Modifier
-            .padding(top = 8.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (accent) c.accentSubtle else c.beige)
-            .border(hairline, if (accent) c.accentBorder else c.borderStrong, RoundedCornerShape(10.dp))
-            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text, style = RingType.bodySmall, color = c.foreground, modifier = Modifier.weight(1f).padding(vertical = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (action != null) TextAction(action, onAction)
     }
 }
 

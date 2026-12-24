@@ -21,6 +21,7 @@ import com.teamofsilicons.ring.call.CallUi
 import com.teamofsilicons.ring.call.RecordingNotice
 import com.teamofsilicons.ring.data.Appearance
 import com.teamofsilicons.ring.ring
+import com.teamofsilicons.ring.ui.MainActivity
 import com.teamofsilicons.ring.ui.rememberCallPermissions
 import com.teamofsilicons.ring.ui.theme.RingTheme
 
@@ -30,8 +31,11 @@ import com.teamofsilicons.ring.ui.theme.RingTheme
  */
 class CallActivity : ComponentActivity() {
 
-    /** An answer to carry out; [inApp] when it came from the call screen rather than the notification. */
-    private class PendingAnswer(val ringid: String, val inApp: Boolean)
+    /**
+     * An answer to carry out; [inApp] when it came from the call screen rather than the
+     * notification. A video call turns the camera on, unless [camera] is false.
+     */
+    private class PendingAnswer(val ringid: String, val inApp: Boolean, val camera: Boolean = true)
 
     private var pendingAnswer by mutableStateOf<PendingAnswer?>(null)
     private var proximity: PowerManager.WakeLock? = null
@@ -64,7 +68,7 @@ class CallActivity : ComponentActivity() {
             }
 
             LaunchedEffect(primary == null) { if (primary == null) finishAndRemoveTask() }
-            LaunchedEffect(primary?.phase, primary?.route) { primary?.let(::updateProximity) ?: releaseProximity() }
+            LaunchedEffect(primary?.phase, primary?.route, primary?.showsVideo, primary?.cameraOn) { primary?.let(::updateProximity) ?: releaseProximity() }
             LaunchedEffect(pendingAnswer) {
                 val answer = pendingAnswer ?: return@LaunchedEffect
                 pendingAnswer = null
@@ -72,7 +76,7 @@ class CallActivity : ComponentActivity() {
                 val accept = {
                     permissions.withMicrophone { granted ->
                         if (granted) {
-                            graph.calls.accept(ringid)
+                            graph.calls.accept(ringid, answer.camera)
                         } else {
                             graph.calls.showNotice(ringid, "Allow the microphone in Settings to answer calls. Calls are recorded and transcribed.")
                         }
@@ -83,9 +87,17 @@ class CallActivity : ComponentActivity() {
                     answer.inApp -> afterNotice(RecordingNotice.Action.Answer(ringid), accept)
                     // The notification's Answer before this device agreed: the call goes ahead with
                     // the microphone held and the notice over it; agreeing asks for the microphone.
-                    graph.recordingNotice.needed -> graph.calls.accept(ringid)
+                    graph.recordingNotice.needed -> graph.calls.accept(ringid, answer.camera)
                     else -> accept()
                 }
+            }
+
+            // Access to the camera is asked for when it is first needed. The call goes on meanwhile,
+            // and without this person's video if they say no.
+            val asksForCamera = primary?.takeIf { it.asksForCamera }?.ringid
+            LaunchedEffect(asksForCamera) {
+                val ringid = asksForCamera ?: return@LaunchedEffect
+                permissions.withCamera { graph.calls.onCameraPermission(ringid, it) }
             }
 
             val ui = primary ?: return@setContent
@@ -93,12 +105,15 @@ class CallActivity : ComponentActivity() {
                 CallScreen(
                     ui = ui,
                     graph = graph,
-                    onAnswer = { pendingAnswer = PendingAnswer(ui.ringid, inApp = true) },
+                    onAnswer = { camera -> pendingAnswer = PendingAnswer(ui.ringid, inApp = true, camera) },
                     // Over a call that went on before this device agreed: the microphone prompt, if
                     // access is undecided, follows the notice that says what it is for.
                     onAgreeToNotice = { permissions.withMicrophone { graph.recordingNotice.agree() } },
+                    onOpenSettings = permissions::openAppSettings,
                     onMinimize = { moveTaskToBack(true) },
                 )
+                // Taking a call goes through the app, which shows the notice and asks for the microphone.
+                OfferedCallHost(graph, onTake = { startActivity(MainActivity.intentForTakingCall(this, it)) })
                 (notice?.action as? RecordingNotice.Action.Answer)
                     ?.takeIf { it.ringid == ui.ringid && ui.phase == CallPhase.Incoming }
                     ?.let { RecordingNoticeDialog(it, onAgree = graph.recordingNotice::agree, onNotNow = graph.recordingNotice::notNow) }
@@ -140,7 +155,7 @@ class CallActivity : ComponentActivity() {
 
     /** Turns the screen off at the ear while the call plays through the earpiece. */
     private fun updateProximity(ui: CallUi) {
-        val atEar = ui.joined && ui.phase != CallPhase.Ended &&
+        val atEar = ui.joined && ui.phase != CallPhase.Ended && !ui.showsVideo && !ui.cameraOn &&
             (ui.route?.type ?: CallEndpointCompat.TYPE_EARPIECE) == CallEndpointCompat.TYPE_EARPIECE
         if (!atEar) return releaseProximity()
         if (proximity?.isHeld == true) return

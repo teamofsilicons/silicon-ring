@@ -159,6 +159,7 @@ class RingRepository(
             is RingEvent.CallIncoming -> upsertCall(event.call)
             is RingEvent.CallUpdated -> upsertCall(event.call)
             is RingEvent.CallEnded -> upsertCall(event.call)
+            is RingEvent.HandoffOffered -> upsertCall(event.call)
             is RingEvent.VoicemailReceived -> upsertVoicemail(event.voicemail)
             is RingEvent.VoicemailUpdated -> upsertVoicemail(event.voicemail)
             is RingEvent.DeviceUpdated -> {

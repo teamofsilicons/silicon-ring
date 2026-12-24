@@ -48,7 +48,12 @@ data class Device(
     val ringEnabled: Boolean = true,
     val current: Boolean = false,
     val push: List<PushInfo> = emptyList(),
-)
+    /** The app on it: "Ring", or the name a Silicon Interface gave itself. */
+    val app: String? = null,
+) {
+    /** How to name this device in a sentence ([deviceLabel]). */
+    val label: String get() = deviceLabel(name, app, platform) ?: "Device"
+}
 
 @Serializable
 data class Session(
@@ -74,12 +79,42 @@ data class Meta(
     val voicemailMaxSeconds: Int = 120,
     val voices: List<Voice> = emptyList(),
     val defaultVoice: String = "gleam",
-)
+    /** What this server has beyond the first v1 ([ServerFeature]); older servers send none. */
+    val features: List<String> = emptyList(),
+) {
+    fun has(feature: String): Boolean = feature in features
+}
+
+object ServerFeature {
+    const val VIDEO = "video"
+    const val HANDOFF = "handoff"
+}
 
 @Serializable
-data class DeviceRef(val deviceId: String, val name: String? = null, val platform: String? = null) {
-    /** How to name this device in a sentence: its name, else a platform word ("Mac"), else null. */
-    val label: String? get() = name?.trim()?.takeIf { it.isNotEmpty() } ?: platformWord(platform)
+data class DeviceRef(
+    val deviceId: String,
+    val name: String? = null,
+    val platform: String? = null,
+    val app: String? = null,
+) {
+    /** How to name this device in a sentence ([deviceLabel]); null when nothing about it is known. */
+    val label: String? get() = deviceLabel(name, app, platform)
+}
+
+/**
+ * How to name a device in a sentence: its name, with the app in front when that is not Ring
+ * ("Beetle on Shubham's iPhone"), only the app when the device has no name of its own, else a
+ * platform word ("Mac"), else null.
+ */
+fun deviceLabel(name: String?, app: String?, platform: String?): String? {
+    val own = name?.trim()?.takeIf { it.isNotEmpty() }
+    val other = app?.trim()?.takeIf { it.isNotEmpty() && it != "Ring" }
+    return when {
+        other == null -> own ?: platformWord(platform)
+        // The name the server gives an Interface's device until it has one says nothing.
+        own == null || own == "Silicon Interface" -> other
+        else -> "$other on $own"
+    }
 }
 
 /** A device platform as a word for sentences like "Moved to Mac"; null when unknown. */
@@ -161,6 +196,8 @@ data class Call(
     val invitations: List<Invitation> = emptyList(),
     val recording: RecordingSummary = RecordingSummary(),
     val voicemailId: String? = null,
+    /** Started as a video call, or someone turned a camera on during it; it then stays true. */
+    val video: Boolean = false,
 ) {
     val isOutgoing: Boolean get() = direction == "outgoing"
     val isLive: Boolean get() = state != CallState.ENDED
@@ -198,8 +235,19 @@ data class MediaGrant(
 @Serializable
 data class CreatedCall(val call: Call, val invitation: Invitation, val media: MediaGrant? = null)
 
+/** The call moved here from another device: how it was there, so it goes on the same way. */
 @Serializable
-data class CallWithMedia(val call: Call, val media: MediaGrant? = null)
+data class HandedOff(val from: DeviceRef? = null, val muted: Boolean = false, val camera: Boolean = false)
+
+@Serializable
+data class CallWithMedia(val call: Call, val media: MediaGrant? = null, val handoff: HandedOff? = null)
+
+/** One of this person's devices was asked to take a call that is on another. */
+@Serializable
+data class HandoffOffer(val ringid: String, val from: DeviceRef, val to: DeviceRef, val expiresAt: String? = null)
+
+@Serializable
+data class OfferedHandoff(val call: Call, val offer: HandoffOffer)
 
 @Serializable
 data class CallEnvelope(val call: Call)
@@ -325,8 +373,12 @@ data class DeviceUpdate(
 @Serializable
 data class DevicePatch(val name: String? = null, val ringEnabled: Boolean? = null)
 
+/** [video] is only sent for a video call, so that an audio call is the same for every server. */
 @Serializable
-data class CreateCall(val to: String)
+data class CreateCall(val to: String, val video: Boolean? = null)
+
+@Serializable
+data class OfferHandoff(val deviceId: String)
 
 @Serializable
 data class AcceptCall(val invitationId: String? = null)

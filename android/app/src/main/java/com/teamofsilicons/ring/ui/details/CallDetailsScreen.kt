@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamofsilicons.ring.AppGraph
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.RecordingNotice
@@ -42,10 +45,12 @@ import com.teamofsilicons.ring.data.EntryKind
 import com.teamofsilicons.ring.data.InvitationState
 import com.teamofsilicons.ring.data.Recording
 import com.teamofsilicons.ring.data.RingJson
+import com.teamofsilicons.ring.data.ServerFeature
 import com.teamofsilicons.ring.data.TranscriptEntry
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.Navigator
 import com.teamofsilicons.ring.ui.Route
+import com.teamofsilicons.ring.ui.call.ElsewhereBanners
 import com.teamofsilicons.ring.ui.call.rememberRecordingNotice
 import com.teamofsilicons.ring.ui.components.Avatar
 import com.teamofsilicons.ring.ui.components.CardGroup
@@ -56,6 +61,7 @@ import com.teamofsilicons.ring.ui.components.PixelId
 import com.teamofsilicons.ring.ui.components.PixelLabel
 import com.teamofsilicons.ring.ui.components.PlayerBar
 import com.teamofsilicons.ring.ui.components.PrimaryButton
+import com.teamofsilicons.ring.ui.components.SecondaryButton
 import com.teamofsilicons.ring.ui.components.SectionHeader
 import com.teamofsilicons.ring.ui.components.SiliconBadge
 import com.teamofsilicons.ring.ui.components.hairline
@@ -65,6 +71,7 @@ import com.teamofsilicons.ring.ui.theme.Ring
 import com.teamofsilicons.ring.ui.theme.RingType
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
     val c = Ring.colors
@@ -78,6 +85,22 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
     var recording by remember { mutableStateOf<Recording?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+
+    val meta by graph.repo.meta.collectAsStateWithLifecycle()
+    val place: (Account, Boolean) -> Unit = { account, video ->
+        afterNotice(RecordingNotice.Action.Place) {
+            permissions.withMicrophone { ok ->
+                if (!ok) {
+                    error = "Ring needs the microphone to place calls. Calls are recorded and transcribed."
+                    return@withMicrophone
+                }
+                scope.launch {
+                    error = graph.calls.placeCall(account.id, video)
+                    if (error == null) graph.calls.openCallScreen()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(ringid) {
         try {
@@ -117,25 +140,16 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
             )
             Spacer(Modifier.height(6.dp))
             PixelLabel("${Format.whenFull(current.createdAt)} · ${outcome.label}", color = if (outcome.missed) c.danger else c.textMuted)
+            // This call, live on another device: move it here.
+            ElsewhereBanners(graph, permissions, ringid)
             Spacer(Modifier.height(16.dp))
-            PrimaryButton(
-                "Call ${people.first().label}",
-                icon = R.drawable.ms_call_fill,
-                onClick = {
-                    afterNotice(RecordingNotice.Action.Place) {
-                        permissions.withMicrophone { ok ->
-                            if (!ok) {
-                                error = "Ring needs the microphone to place calls. Calls are recorded and transcribed."
-                                return@withMicrophone
-                            }
-                            scope.launch {
-                                error = graph.calls.placeCall(people.first().id)
-                                if (error == null) graph.calls.openCallScreen()
-                            }
-                        }
-                    }
-                },
-            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val person = people.first()
+                PrimaryButton("Call ${person.label}", icon = R.drawable.ms_call_fill, onClick = { place(person, false) })
+                if (!person.isSilicon && meta?.has(ServerFeature.VIDEO) == true) {
+                    SecondaryButton("Video call", icon = R.drawable.ms_videocam, onClick = { place(person, true) })
+                }
+            }
             error?.let { Text(it, style = RingType.bodySmall, color = c.danger, modifier = Modifier.padding(top = 10.dp)) }
 
             SectionHeader("Participants")

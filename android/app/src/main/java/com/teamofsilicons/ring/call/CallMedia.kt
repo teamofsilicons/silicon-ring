@@ -22,20 +22,38 @@ import io.livekit.android.audio.NoAudioHandler
 import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
+import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
+import io.livekit.android.room.participant.VideoTrackPublishDefaults
+import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.LocalVideoTrack
+import io.livekit.android.room.track.LocalVideoTrackOptions
+import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoCodec
+import io.livekit.android.room.track.VideoPreset169
+import io.livekit.android.room.track.VideoTrack
+import io.livekit.android.util.flow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/** This device's camera while it is on; [mirrored] for the front camera, on this screen only. */
+data class OwnCamera(val track: LocalVideoTrack, val mirrored: Boolean)
+
 /**
- * One device's audio in a call: a LiveKit room with a single published microphone track that
- * subscribes to everyone else. Telecom owns audio routing, so LiveKit's own audio handler is off;
+ * One device's audio and video in a call: a LiveKit room with a single published microphone track
+ * and at most one camera, that subscribes to everyone else. Telecom owns audio routing, so LiveKit's own audio handler is off;
  * [ownAudioMode] covers devices where the call could not be registered with Telecom, and then
  * this class also switches routes itself ([routes], [route], [selectRoute]).
  */
@@ -53,6 +71,17 @@ class CallMedia(
     private val _speakers = MutableStateFlow<Set<String>>(emptySet())
     val speakers: StateFlow<Set<String>> = _speakers.asStateFlow()
 
+    /**
+     * Everyone else whose camera is on, by LiveKit identity: it is published and not muted. The
+     * track is null until its video reaches this device.
+     */
+    private val _cameras = MutableStateFlow<Map<String, VideoTrack?>>(emptyMap())
+    val cameras: StateFlow<Map<String, VideoTrack?>> = _cameras.asStateFlow()
+
+    /** This device's own camera while it is on. */
+    private val _ownCamera = MutableStateFlow<OwnCamera?>(null)
+    val ownCamera: StateFlow<OwnCamera?> = _ownCamera.asStateFlow()
+
     var identity: String? = null
         private set
 
@@ -68,7 +97,14 @@ class CallMedia(
     private var micHeld = false
     /** The microphone was not published because it was held; [releaseMicrophone] publishes it. */
     private var micWaiting = false
+    /** A muted microphone is on its way to the room; a mute change waits until it is there. */
+    private var publishingMuted = false
     private var preroll: Preroll? = null
+    /** What [setCamera] was last asked for; one change runs at a time and the newest wins. */
+    private var cameraOn = false
+    private val cameraTurn = Mutex()
+    /** Follows which camera (front or back) the published track shows. */
+    private var cameraFacing: Job? = null
     private var focus: AudioFocusRequest? = null
     private val localRoutes = LocalRoutes(context.getSystemService(AudioManager::class.java))
 
@@ -96,8 +132,10 @@ class CallMedia(
         val room = LiveKit.create(
             appContext = context.applicationContext,
             options = RoomOptions(
-                adaptiveStream = false,
-                dynacast = false,
+                // Only video uses these two: receive each camera at the size it is shown, and
+                // send only the sizes someone is watching.
+                adaptiveStream = true,
+                dynacast = true,
                 // The platform's voice processing (hardware echo cancellation and noise
                 // suppression where the device has them, WebRTC's otherwise) plus automatic gain.
                 audioTrackCaptureDefaults = LocalAudioTrackOptions(
@@ -114,6 +152,16 @@ class CallMedia(
                     audioBitrate = PUBLISH_BITRATE,
                     dtx = false,
                     red = true,
+                ),
+                videoTrackCaptureDefaults = LocalVideoTrackOptions(
+                    position = CameraPosition.FRONT,
+                    captureParams = VideoPreset169.H720.capture,
+                ),
+                // VP8: every Ring client decodes it.
+                videoTrackPublishDefaults = VideoTrackPublishDefaults(
+                    videoEncoding = VideoPreset169.H720.encoding,
+                    simulcast = true,
+                    videoCodec = VideoCodec.VP8.codecName,
                 ),
             ),
             overrides = LiveKitOverrides(
@@ -137,10 +185,19 @@ class CallMedia(
                     is RoomEvent.ActiveSpeakersChanged ->
                         _speakers.value = event.speakers.mapNotNull { it.identity?.value }.toSet()
                     is RoomEvent.Reconnecting -> _status.value = Status.Reconnecting
-                    is RoomEvent.Reconnected -> _status.value = Status.Connected
+                    is RoomEvent.Reconnected -> {
+                        _status.value = Status.Connected
+                        refreshCameras(room)
+                    }
+                    is RoomEvent.TrackPublished, is RoomEvent.TrackUnpublished,
+                    is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
+                    is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted,
+                    is RoomEvent.ParticipantDisconnected,
+                    -> refreshCameras(room)
                     is RoomEvent.Disconnected -> {
                         _status.value = Status.Disconnected
                         _speakers.value = emptySet()
+                        clearCameras()
                         if (!closing && event.reason != DisconnectReason.CLIENT_INITIATED) {
                             Log.i(TAG, "Media disconnected: ${event.reason}")
                             onLost(event.reason)
@@ -168,6 +225,7 @@ class CallMedia(
                 publishMicrophone(room)
             }
             preroll?.published(room)
+            refreshCameras(room)
             _status.value = Status.Connected
             true
         } catch (e: Exception) {
@@ -179,14 +237,27 @@ class CallMedia(
     }
 
     /**
-     * Publishes the microphone even when muted: voicemail recording and handoff expect a track.
-     * Without microphone access (a call answered from a watch or headset before the permission
+     * Publishes the microphone even when muted: voicemail recording and handoff expect a track. A
+     * muted one goes out disabled, so nothing is heard before the room knows it is muted. Without microphone access (a call answered from a watch or headset before the permission
      * was granted) the call still plays; the other side just cannot hear this device.
      */
     private suspend fun publishMicrophone(room: Room) {
         try {
-            room.localParticipant.setMicrophoneEnabled(true)
-            if (muted) room.localParticipant.setMicrophoneEnabled(false)
+            if (muted) {
+                val track = room.localParticipant.getOrCreateDefaultAudioTrack()
+                track.enabled = false
+                publishingMuted = true
+                try {
+                    room.localParticipant.publishAudioTrack(track)
+                } finally {
+                    publishingMuted = false
+                }
+                // The person may have unmuted meanwhile: the room never heard of a mute then.
+                if (muted) room.localParticipant.setMicrophoneEnabled(false) else track.enabled = true
+            } else {
+                room.localParticipant.setMicrophoneEnabled(true)
+                if (muted) room.localParticipant.setMicrophoneEnabled(false)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Could not publish the microphone; the call continues without it", e)
         }
@@ -198,7 +269,7 @@ class CallMedia(
         if (value) preroll?.stop()
         // Held for the recording notice: the mute is remembered for when the microphone is
         // released, and nothing starts now (enabling the microphone would publish it).
-        if (micHeld || micWaiting) return
+        if (micHeld || micWaiting || publishingMuted) return
         runCatching { room?.localParticipant?.setMicrophoneEnabled(!value) }
             .onFailure { Log.w(TAG, "Mute change failed", it) }
     }
@@ -214,6 +285,77 @@ class CallMedia(
         val room = room ?: return
         publishMicrophone(room)
         Log.i(TAG, "The microphone was released after the recording notice")
+    }
+
+    /**
+     * Turns this device's camera on or off in the room; false when it could not be turned on. The
+     * app needs camera access and has to be in front.
+     */
+    suspend fun setCamera(on: Boolean): Boolean {
+        cameraOn = on
+        return cameraTurn.withLock {
+            val room = room ?: return@withLock !on
+            val want = cameraOn
+            val ok = try {
+                // Closing a camera that is still opening waits for it: not on the main thread.
+                withContext(Dispatchers.Default) { room.localParticipant.setCameraEnabled(want) } || !want
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not turn the camera ${if (want) "on" else "off"}", e)
+                !want
+            }
+            if (room === this.room) refreshCameras(room)
+            ok
+        }
+    }
+
+    /** Switches between the front and the back camera. */
+    fun flipCamera() {
+        scope.launch {
+            cameraTurn.withLock {
+                val own = _ownCamera.value ?: return@withLock
+                val next = if (own.track.options.position == CameraPosition.BACK) CameraPosition.FRONT else CameraPosition.BACK
+                // It asks the system for its cameras first, which can take a while.
+                withContext(Dispatchers.Default) {
+                    runCatching { own.track.switchCamera(position = next) }.onFailure { Log.w(TAG, "Could not switch the camera", it) }
+                }
+            }
+        }
+    }
+
+    /** Prepares [view] to draw this room's video; false when the room is gone. */
+    fun prepare(view: TextureViewRenderer): Boolean {
+        val room = room ?: return false
+        return runCatching { room.initVideoRenderer(view) }.onFailure { Log.w(TAG, "Could not prepare a video view", it) }.isSuccess
+    }
+
+    /** Reads who has a camera on from the room, which is the only place that knows. */
+    private fun refreshCameras(room: Room) {
+        _cameras.value = buildMap {
+            room.remoteParticipants.forEach { (identity, participant) ->
+                val camera = participant.getTrackPublication(Track.Source.CAMERA) ?: return@forEach
+                if (!camera.muted) put(identity.value, camera.track as? VideoTrack)
+            }
+        }
+        val camera = room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.takeIf { !it.muted }
+        val track = camera?.track as? LocalVideoTrack
+        if (track === _ownCamera.value?.track) return
+        cameraFacing?.cancel()
+        cameraFacing = null
+        _ownCamera.value = track?.let { OwnCamera(it, mirrored = it.options.position != CameraPosition.BACK) }
+        if (track != null) {
+            cameraFacing = scope.launch {
+                track::options.flow.collect { _ownCamera.value = OwnCamera(track, mirrored = it.position != CameraPosition.BACK) }
+            }
+        }
+    }
+
+    private fun clearCameras() {
+        cameraFacing?.cancel()
+        cameraFacing = null
+        _cameras.value = emptyMap()
+        _ownCamera.value = null
     }
 
     /** Plays the call through [endpoint] (one of [routes]); false when that did not work. */
@@ -238,7 +380,9 @@ class CallMedia(
             runCatching { it.release() }
         }
         room = null
+        cameraOn = false
         _speakers.value = emptySet()
+        clearCameras()
     }
 
     private fun takeAudioMode() {

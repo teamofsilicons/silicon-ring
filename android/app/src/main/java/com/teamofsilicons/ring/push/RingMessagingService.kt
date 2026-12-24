@@ -7,6 +7,7 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.teamofsilicons.ring.call.CallNotifications
 import com.teamofsilicons.ring.data.Account
+import com.teamofsilicons.ring.data.DeviceRef
 import com.teamofsilicons.ring.data.RingJson
 import com.teamofsilicons.ring.data.parseInstant
 import com.teamofsilicons.ring.ring
@@ -58,7 +59,16 @@ class RingMessagingService : FirebaseMessagingService() {
                 val from = person(data.value("caller") ?: data.value("from"))
                     ?: Account(uuid = "", id = "", displayName = "Someone")
                 val alreadyOn = participants(data.value("participants"))
-                graph.calls.onIncomingPush(ringid, invitationId, from, alreadyOn, parseInstant(data.value("expires_at")))
+                graph.calls.onIncomingPush(
+                    ringid, invitationId, from, alreadyOn,
+                    video = data.value("video") == "true",
+                    expiresAt = parseInstant(data.value("expires_at")),
+                )
+            }
+            "call.handoff" -> {
+                val ringid = data.value("ringid") ?: return
+                val from = data.value("device")?.let { runCatching { RingJson.decodeFromString(DeviceRef.serializer(), it) }.getOrNull() }
+                graph.calls.onOfferPush(ringid, from, participants(data.value("participants")), parseInstant(data.value("expires_at")))
             }
             "call.cancelled" -> {
                 val ringid = data.value("ringid") ?: return

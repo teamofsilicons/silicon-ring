@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -69,10 +70,12 @@ import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.AudioRoute
 import com.teamofsilicons.ring.call.CallPhase
 import com.teamofsilicons.ring.call.CallUi
+import com.teamofsilicons.ring.call.CameraTrouble
 import com.teamofsilicons.ring.call.TranscriptLine
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.components.Avatar
+import com.teamofsilicons.ring.ui.components.Banner
 import com.teamofsilicons.ring.ui.components.ExpandingRings
 import com.teamofsilicons.ring.ui.components.IconAction
 import com.teamofsilicons.ring.ui.components.PixelId
@@ -93,7 +96,14 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 
 @Composable
-fun CallScreen(ui: CallUi, graph: AppGraph, onAnswer: () -> Unit, onAgreeToNotice: () -> Unit, onMinimize: () -> Unit) {
+fun CallScreen(
+    ui: CallUi,
+    graph: AppGraph,
+    onAnswer: (camera: Boolean) -> Unit,
+    onAgreeToNotice: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onMinimize: () -> Unit,
+) {
     if (ui.phase == CallPhase.Incoming) {
         IncomingCallScreen(
             ui = ui,
@@ -102,18 +112,21 @@ fun CallScreen(ui: CallUi, graph: AppGraph, onAnswer: () -> Unit, onAgreeToNotic
             onSilence = { graph.calls.silence(ui.ringid) },
         )
     } else {
-        ActiveCallScreen(ui, graph, onAgreeToNotice, onMinimize)
+        ActiveCallScreen(ui, graph, onAgreeToNotice, onOpenSettings, onMinimize)
     }
 }
 
 private val declineReasons = listOf("Can't talk right now", "In a meeting", "Call you back soon", "Text me instead")
 
-/** Incoming call: ink in both themes, slide to answer, decline with optional reasons, silence. */
+/**
+ * Incoming call: ink in both themes, slide to answer, decline with optional reasons, silence. A
+ * video call is answered with the camera on, or without it from the button below the slider.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IncomingCallScreen(
     ui: CallUi,
-    onAnswer: () -> Unit,
+    onAnswer: (camera: Boolean) -> Unit,
     onDecline: (String?) -> Unit,
     onSilence: () -> Unit,
     startWithReasons: Boolean = false,
@@ -140,7 +153,8 @@ fun IncomingCallScreen(
         Spacer(Modifier.height(8.dp))
         CallerIdentity(ui.peer, cream, muted, 36)
         Spacer(Modifier.height(18.dp))
-        PixelLabel(if (ui.silenced) "Silenced · is calling" else "Is calling", color = cream, style = RingType.pixelLarge)
+        val calling = if (ui.video) "Is video calling" else "Is calling"
+        PixelLabel(if (ui.silenced) "Silenced · $calling" else calling, color = cream, style = RingType.pixelLarge)
         if (ui.alreadyOn.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             PixelLabel("With " + ui.alreadyOn.joinToString(", ") { it.label }, color = muted)
@@ -195,8 +209,14 @@ fun IncomingCallScreen(
             }
         }
 
-        SlideToAnswer(onAnswer = onAnswer, enabled = !ui.working, resetKey = ui.notice, modifier = Modifier.widthIn(max = 420.dp))
-        Spacer(Modifier.height(20.dp))
+        SlideToAnswer(onAnswer = { onAnswer(true) }, enabled = !ui.working, resetKey = ui.notice, modifier = Modifier.widthIn(max = 420.dp))
+        if (ui.video) {
+            Spacer(Modifier.height(8.dp))
+            TextAction("Answer without video", { if (!ui.working) onAnswer(false) }, color = cream)
+            Spacer(Modifier.height(8.dp))
+        } else {
+            Spacer(Modifier.height(20.dp))
+        }
         Row(Modifier.fillMaxWidth().widthIn(max = 420.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!ui.silenced) TextAction("Silence", onSilence, color = cream) else Spacer(Modifier.size(1.dp))
             Spacer(Modifier.weight(1f))
@@ -239,7 +259,8 @@ private fun CallerIdentity(account: Account, nameColor: Color, idColor: Color, n
 /**
  * Outgoing, voicemail and in-call screen. Paper in light mode, ink in dark mode. A call that went
  * on before this device agreed to the recording notice shows the notice over the people and the
- * transcript, with the microphone off until it is answered ([onAgreeToNotice]).
+ * transcript, with the microphone off until it is answered ([onAgreeToNotice]). With anyone's
+ * camera on, the people and the transcript give way to the [VideoStage].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -247,11 +268,13 @@ fun ActiveCallScreen(
     ui: CallUi,
     graph: AppGraph,
     onAgreeToNotice: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onMinimize: () -> Unit,
 ) {
     val c = Ring.colors
     var now by remember { mutableStateOf(Instant.now()) }
     var inviting by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     LaunchedEffect(ui.phase) {
         while (ui.phase == CallPhase.Active) {
             now = Instant.now()
@@ -285,18 +308,35 @@ fun ActiveCallScreen(
                 RecordingIndicator()
             }
             Spacer(Modifier.weight(1f))
-            Spacer(Modifier.size(40.dp))
+            if (ui.canMove && !ui.waitsForNotice) {
+                IconAction(R.drawable.ms_devices, "Move call to another device", { moving = true }, tint = c.textSecondary)
+            } else {
+                Spacer(Modifier.size(40.dp))
+            }
         }
 
         val heldForNotice = ui.waitsForNotice && ui.phase != CallPhase.Ended
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             // Under the recording notice the people and the transcript are out of reach, for
             // TalkBack too.
             Column(
                 Modifier.fillMaxSize().then(if (heldForNotice) Modifier.clearAndSetSemantics {} else Modifier),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (ui.phase == CallPhase.Active) {
+                if (ui.phase == CallPhase.Active && ui.showsVideo) {
+                    Spacer(Modifier.height(12.dp))
+                    VideoStage(ui, graph, ui.onCall, Modifier.weight(1f).fillMaxWidth()) { Transcript(ui.transcript, it) }
+                    RingingOthers(ui)
+                    if (ui.siliconListens) {
+                        Text(
+                            "Silicons hear this call but don't see video.",
+                            style = RingType.bodySmall,
+                            color = c.textMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                } else if (ui.phase == CallPhase.Active) {
                     Spacer(Modifier.height(20.dp))
                     Participants(ui)
                     Spacer(Modifier.height(12.dp))
@@ -321,6 +361,8 @@ fun ActiveCallScreen(
                     Spacer(Modifier.weight(1f))
                 }
             }
+            // Your own video while the call rings out; the stage has it once someone answers.
+            if (ui.phase != CallPhase.Active) ui.selfCamera?.let { SelfView(it, ui.ringid, graph) }
             // A call that went on before this device agreed to the recording notice: the notice
             // covers the people and the transcript, and the controls stay in reach below it.
             if (heldForNotice) {
@@ -335,6 +377,12 @@ fun ActiveCallScreen(
         }
 
         if (ui.phase != CallPhase.Ended) {
+            ui.move?.let { MoveBanner(it, onCancel = { graph.calls.cancelMove(ui.ringid) }) }
+            when (ui.cameraTrouble) {
+                CameraTrouble.Denied -> Banner("Allow the camera in Settings to show your video.", action = "Settings", onAction = onOpenSettings)
+                CameraTrouble.Failed -> Banner("The camera isn't available right now.", action = null, onAction = {})
+                null -> Unit
+            }
             Spacer(Modifier.height(16.dp))
             Controls(ui, graph, onInvite = { inviting = true })
         } else {
@@ -343,6 +391,16 @@ fun ActiveCallScreen(
         Spacer(Modifier.height(28.dp))
     }
 
+    if (moving && ui.phase == CallPhase.Active) {
+        MoveCallSheet(
+            graph,
+            onPick = { device ->
+                moving = false
+                graph.calls.moveTo(ui.ringid, device)
+            },
+            onDismiss = { moving = false },
+        )
+    }
     if (inviting) {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val scope = rememberCoroutineScope()
@@ -378,11 +436,15 @@ fun ActiveCallScreen(
     }
 }
 
+/** The others who are on the call now. */
+private val CallUi.onCall: List<Account>
+    get() = others.filter { other -> call?.participants?.any { it.account.uuid == other.uuid && it.joined } ?: (other.uuid == peer.uuid) }
+        .ifEmpty { listOf(peer) }
+
 @Composable
 private fun Participants(ui: CallUi) {
     val c = Ring.colors
-    val people = ui.others.filter { other -> ui.call?.participants?.any { it.account.uuid == other.uuid && it.joined } ?: (other.uuid == ui.peer.uuid) }
-        .ifEmpty { listOf(ui.peer) }
+    val people = ui.onCall
     val size: Dp = when (people.size) {
         1 -> 88.dp
         2 -> 72.dp
@@ -410,10 +472,15 @@ private fun Participants(ui: CallUi) {
             }
         }
     }
+    RingingOthers(ui)
+}
+
+@Composable
+private fun RingingOthers(ui: CallUi) {
     val invited = ui.call?.invitations?.filter { it.ringing }.orEmpty()
     if (invited.isNotEmpty()) {
         Spacer(Modifier.height(8.dp))
-        PixelLabel("Ringing " + invited.joinToString(", ") { it.to.label })
+        PixelLabel("Ringing " + invited.joinToString(", ") { it.to.label }, color = Ring.colors.textMuted)
     }
 }
 
@@ -475,21 +542,46 @@ private fun Controls(ui: CallUi, graph: AppGraph, onInvite: () -> Unit) {
         }
         return
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-        MuteButton(ui, graph, idle, outline)
-        RouteButton(ui, idle, outline) { graph.calls.setRoute(ui.ringid, it) }
-        if (ui.phase == CallPhase.Active) {
-            RoundButton(R.drawable.ms_person_add, "Add person", onInvite, background = idle, tint = c.foreground, border = outline)
+    val camera = ui.canUseCamera || ui.cameraOn
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // With the camera button there are more than a narrow phone has room for at full size.
+        val count = 3 + (if (camera) 1 else 0) + if (ui.phase == CallPhase.Active) 1 else 0
+        val spacing = ((maxWidth - 60.dp * count - 4.dp) / (count - 1)).coerceIn(10.dp, 18.dp)
+        val size = ((maxWidth - 4.dp - spacing * (count - 1)) / count).coerceAtMost(60.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
+            MuteButton(ui, graph, idle, outline, size)
+            if (camera) CameraButton(ui, graph, idle, outline, size)
+            RouteButton(ui, idle, outline, size) { graph.calls.setRoute(ui.ringid, it) }
+            if (ui.phase == CallPhase.Active) {
+                RoundButton(R.drawable.ms_person_add, "Add person", onInvite, size = size, background = idle, tint = c.foreground, border = outline)
+            }
+            RoundButton(
+                icon = R.drawable.ms_call_end_fill,
+                contentDescription = "Hang up",
+                onClick = { graph.calls.hangUp(ui.ringid) },
+                size = size + 4.dp,
+                background = Color(0xFFC8322B),
+                tint = Color.White,
+            )
         }
-        RoundButton(
-            icon = R.drawable.ms_call_end_fill,
-            contentDescription = "Hang up",
-            onClick = { graph.calls.hangUp(ui.ringid) },
-            size = 64.dp,
-            background = Color(0xFFC8322B),
-            tint = Color.White,
-        )
     }
+}
+
+/** This device's camera, on or off; off until the person agrees to the recording notice. */
+@Composable
+private fun CameraButton(ui: CallUi, graph: AppGraph, idle: Color, outline: BorderStroke, size: Dp) {
+    val c = Ring.colors
+    val on = ui.cameraOn && !ui.waitsForNotice
+    RoundButton(
+        icon = if (on) R.drawable.ms_videocam_fill else R.drawable.ms_videocam,
+        contentDescription = if (on) "Turn camera off" else "Turn camera on",
+        onClick = { graph.calls.setCamera(ui.ringid, !ui.cameraOn) },
+        size = size,
+        background = if (on) c.ink else idle,
+        tint = if (on) c.background else c.foreground,
+        border = if (on) null else outline,
+        enabled = !ui.waitsForNotice,
+    )
 }
 
 /**
@@ -497,7 +589,7 @@ private fun Controls(ui: CallUi, graph: AppGraph, onInvite: () -> Unit) {
  * button can't turn it on; the notice over the call does.
  */
 @Composable
-private fun MuteButton(ui: CallUi, graph: AppGraph, idle: Color, outline: BorderStroke) {
+private fun MuteButton(ui: CallUi, graph: AppGraph, idle: Color, outline: BorderStroke, size: Dp = 60.dp) {
     val c = Ring.colors
     val off = ui.muted || ui.waitsForNotice
     RoundButton(
@@ -508,6 +600,7 @@ private fun MuteButton(ui: CallUi, graph: AppGraph, idle: Color, outline: Border
             else -> "Mute"
         },
         onClick = { graph.calls.setMuted(ui.ringid, !ui.muted) },
+        size = size,
         background = if (off) c.ink else idle,
         tint = if (off) c.background else c.foreground,
         border = if (off) null else outline,
@@ -521,7 +614,7 @@ private fun MuteButton(ui: CallUi, graph: AppGraph, idle: Color, outline: Border
  * earpiece) shows its one route as current, with the button disabled.
  */
 @Composable
-private fun RouteButton(ui: CallUi, idle: Color, outline: BorderStroke, onSelect: (AudioRoute) -> Unit) {
+private fun RouteButton(ui: CallUi, idle: Color, outline: BorderStroke, size: Dp, onSelect: (AudioRoute) -> Unit) {
     val c = Ring.colors
     var open by remember { mutableStateOf(false) }
     val type = ui.route?.type ?: ui.routes.singleOrNull()?.type ?: CallEndpointCompat.TYPE_EARPIECE
@@ -546,6 +639,7 @@ private fun RouteButton(ui: CallUi, idle: Color, outline: BorderStroke, onSelect
                     target?.let(onSelect)
                 }
             },
+            size = size,
             background = if (speaker) c.ink else idle,
             tint = if (speaker) c.background else c.foreground,
             border = if (speaker) null else outline,

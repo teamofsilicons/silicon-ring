@@ -1,18 +1,25 @@
 package com.teamofsilicons.ring.call
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.telecom.DisconnectCause
 import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.core.telecom.CallEndpointCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.data.ApiException
 import com.teamofsilicons.ring.data.Call
 import com.teamofsilicons.ring.data.CallState
+import com.teamofsilicons.ring.data.Device
 import com.teamofsilicons.ring.data.DeviceRef
 import com.teamofsilicons.ring.data.EntryKind
+import com.teamofsilicons.ring.data.HandedOff
+import com.teamofsilicons.ring.data.HandoffOffer
 import com.teamofsilicons.ring.data.Invitation
 import com.teamofsilicons.ring.data.InvitationState
 import com.teamofsilicons.ring.data.MediaGrant
@@ -21,23 +28,28 @@ import com.teamofsilicons.ring.data.RingApi
 import com.teamofsilicons.ring.data.RingEvent
 import com.teamofsilicons.ring.data.RingRepository
 import com.teamofsilicons.ring.data.RingingStoppedReason
+import com.teamofsilicons.ring.data.ServerFeature
 import com.teamofsilicons.ring.data.TranscriptEntry
 import com.teamofsilicons.ring.data.parseInstant
 import com.teamofsilicons.ring.ui.call.CallActivity
 import io.livekit.android.events.DisconnectReason
+import io.livekit.android.renderer.TextureViewRenderer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import java.time.Duration
 import java.time.Instant
 import java.util.TreeMap
 
 /**
  * Every call on this device: incoming rings, the outgoing or active call, Telecom registration,
- * LiveKit media and the notification service. Runs on the main thread.
+ * LiveKit media, the notification service, and moving calls to and from this person's other
+ * devices. Runs on the main thread.
  */
 class CallController(
     private val context: Context,
@@ -66,6 +78,17 @@ class CallController(
     /** "Moved to Mac" after this device handed a call off; cleared after a few seconds. */
     val movedAway: StateFlow<String?> = _movedAway.asStateFlow()
 
+    private val _offer = MutableStateFlow<OfferedCall?>(null)
+    /** A call another of this person's devices asks this one to take. */
+    val offer: StateFlow<OfferedCall?> = _offer.asStateFlow()
+
+    // Offers answered here, by call and expiry: the push for one can arrive after its event.
+    private val settledOffers = mutableSetOf<Pair<String, Instant>>()
+    private var offerExpiry: Job? = null
+
+    /** This device's camera is running in a call. */
+    val cameraInUse: Boolean get() = runtimes.values.any { it.cameraRunning }
+
     // Invitations answered or declined here and calls left here. Late events and reconnects must
     // not ring or rejoin them again.
     private val settledInvitations = mutableSetOf<String>()
@@ -90,6 +113,8 @@ class CallController(
             is RingEvent.CallEnded -> onCallUpdated(event.call)
             is RingEvent.RingingStopped -> onRingingStopped(event.ringid, event.invitationId, event.reason, event.from)
             is RingEvent.Handoff -> onHandoff(event.ringid, event.deviceId, event.device)
+            is RingEvent.HandoffOffered -> onOffered(event.call, event.offer)
+            is RingEvent.HandoffWithdrawn -> onOfferWithdrawn(event.ringid, event.by)
             is RingEvent.Transcript -> runtimes[event.ringid]?.let {
                 it.addEntry(event.entry)
                 publish()
@@ -104,13 +129,14 @@ class CallController(
     }
 
     /** A `call.incoming` push, possibly waking a cold process. */
-    fun onIncomingPush(ringid: String, invitationId: String, from: Account, alreadyOn: List<Account>, expiresAt: Instant?) {
+    fun onIncomingPush(ringid: String, invitationId: String, from: Account, alreadyOn: List<Account>, video: Boolean, expiresAt: Instant?) {
         if (repo.session.value == null) return
         if (expiresAt != null && expiresAt.isBefore(Instant.now())) return
         if (runtimes.containsKey(ringid) || invitationId in settledInvitations) return
         val rt = Runtime(ringid, incoming = true, peer = from).apply {
             this.invitationId = invitationId
             this.alreadyOnFromPush = alreadyOn
+            this.video = video
             phase = CallPhase.Incoming
         }
         startIncoming(rt)
@@ -174,8 +200,8 @@ class CallController(
         runtimes[rt.ringid] = rt
         rt.telecom = Telecom.manager(context)?.let { manager ->
             TelecomCall(
-                scope, manager, rt.peer.label, rt.peer.id, incoming = true,
-                onAnswerRequested = { scope.launch { accept(rt.ringid) } },
+                scope, manager, rt.peer.label, rt.peer.id, incoming = true, video = rt.video,
+                onAnswerRequested = { video -> scope.launch { accept(rt.ringid, camera = video) } },
                 onDisconnectRequested = { scope.launch { hangUp(rt.ringid) } },
             ).also { it.start() }
         }
@@ -187,6 +213,8 @@ class CallController(
     private fun onCallUpdated(call: Call) {
         updateElsewhere(call)
         val me = me ?: return
+        // An offer to take the call goes with it, or with this person leaving it.
+        if (call.state == CallState.ENDED || call.participant(me)?.joined != true) dismissOffer(call.ringid)
         val rt = runtimes[call.ringid]
         if (rt == null) {
             call.ringingInvitationFor(me)?.let { if (!it.silenced) onIncoming(call, it) }
@@ -225,6 +253,8 @@ class CallController(
                     tones.stopRingback()
                     rt.phase = CallPhase.Voicemail
                     rt.notice = voicemailReason(call)
+                    // Voicemail takes sound only.
+                    rt.cameraOn = false
                     scope.launch { rt.telecom?.setActive() }
                 }
             }
@@ -273,6 +303,8 @@ class CallController(
     }
 
     private fun onHandoff(ringid: String, deviceId: String, device: DeviceRef?) {
+        // Some device took the call: nobody is asked to any more.
+        dismissOffer(ringid)
         val rt = runtimes[ringid]
         if (rt != null && deviceId.isNotEmpty() && deviceId != myDevice && rt.phase != CallPhase.Ended && rt.phase != CallPhase.Incoming) {
             val where = device?.label ?: rt.call?.participants?.firstOrNull { it.device?.deviceId == deviceId }?.device?.label
@@ -294,6 +326,72 @@ class CallController(
         }
     }
 
+    /** One of this person's devices was asked to take a call that is on another one. */
+    private fun onOffered(call: Call, offer: HandoffOffer) {
+        updateElsewhere(call)
+        // The server only tells of offers that stand, so a clock that is off does not hide one.
+        val expiresAt = Instant.now() + offerTime(offer.expiresAt)
+        if (offer.to.deviceId == myDevice) {
+            val others = call.joined().map { it.account }.filter { it.uuid != me }.ifEmpty { call.others(me.orEmpty()) }
+            showOffer(OfferedCall(offer.ringid, others, offer.from, expiresAt), parseInstant(offer.expiresAt) ?: expiresAt)
+            return
+        }
+        // A new offer replaces the one before it.
+        dismissOffer(offer.ringid)
+        val rt = runtimes[offer.ringid] ?: return
+        if (!rt.joinedHere) return
+        askingToMove(rt, offer.to.deviceId, offer.to.label ?: "another device", offerTime(offer.expiresAt))
+        publish()
+    }
+
+    /** A `call.handoff` push: this device was asked to take a call while Ring was away. */
+    fun onOfferPush(ringid: String, from: DeviceRef?, people: List<Account>, expiresAt: Instant?) {
+        val expires = expiresAt ?: (Instant.now() + OFFER_TIME)
+        if (repo.session.value == null || expires.isBefore(Instant.now())) return
+        if (runtimes[ringid]?.joinedHere == true) return
+        showOffer(OfferedCall(ringid, people, from, expires), expires)
+    }
+
+    /** The offer and its push are the same offer when the server gave them the same [stamp]. */
+    private fun showOffer(offer: OfferedCall, stamp: Instant) {
+        if (offer.ringid to stamp in settledOffers) return
+        offerStamp = stamp
+        _offer.value = offer
+        // The socket says when it is over, also while Ring is in the background.
+        realtime.hold(OFFER_HOLD)
+        offerExpiry?.cancel()
+        offerExpiry = scope.launch {
+            delay(Duration.between(Instant.now(), offer.expiresAt).toMillis().coerceAtLeast(0))
+            dismissOffer(offer.ringid)
+        }
+        if (!isAppVisible()) CallNotifications.offered(context, offer)
+    }
+
+    private var offerStamp: Instant? = null
+
+    private fun dismissOffer(ringid: String) {
+        if (_offer.value?.ringid != ringid) return
+        offerStamp?.let { settledOffers += ringid to it }
+        offerExpiry?.cancel()
+        _offer.value = null
+        realtime.release(OFFER_HOLD)
+        CallNotifications.cancelOffered(context, ringid)
+    }
+
+    private fun onOfferWithdrawn(ringid: String, by: DeviceRef?) {
+        dismissOffer(ringid)
+        val rt = runtimes[ringid] ?: return
+        val asking = rt.move as? CallMove.Asking ?: return
+        if (by != null && by.deviceId == myDevice) rt.setMove(null) else rt.moveFailed(asking.device.asSentenceStart() + " didn't take the call")
+        publish()
+    }
+
+    /** How much longer an offer stands, whatever this device's clock says: at most its full time. */
+    private fun offerTime(expiresAt: String?): Duration {
+        val left = parseInstant(expiresAt)?.let { Duration.between(Instant.now(), it) } ?: return OFFER_TIME
+        return if (left.isNegative || left > OFFER_TIME) OFFER_TIME else left
+    }
+
     /** Brings local state in line with the server after (re)connecting. */
     fun reconcile() {
         if (me == null) return
@@ -303,10 +401,26 @@ class CallController(
     /** The app came to the foreground: reconcile, and let a live call keep the microphone. */
     fun onAppForeground() {
         reconcile()
+        // The app shows an offered call itself.
+        _offer.value?.let { CallNotifications.cancelOffered(context, it.ringid) }
+        // Camera access may have been given in Settings meanwhile.
+        if (cameraGranted()) runtimes.values.forEach { if (it.cameraTrouble == CameraTrouble.Denied) it.cameraTrouble = null }
         // A call rejoined while Ring was in the background could not claim the microphone
         // foreground-service type; now that Ring is visible it can.
         if (runtimes.values.any { it.joinedHere }) CallService.refresh(context)
     }
+
+    /** Ring is no longer on screen: a call offered to this device shows as a notification. */
+    fun onAppBackground() {
+        _offer.value?.let { CallNotifications.offered(context, it) }
+    }
+
+    /**
+     * Ring came to the front, or left it: the camera pauses while it is not there and comes back
+     * on after, and the sound goes on. Android can take 10 s to stop a screen the person has left,
+     * which is too long to keep filming, so this does not wait for [onAppBackground].
+     */
+    fun onAppFrontChanged() = publish()
 
     /**
      * The call service was restarted by the system after Ring's process died (a crash, or the
@@ -360,11 +474,14 @@ class CallController(
 
     // Actions
 
-    /** Calls [ref]. Returns an error message, or null once the call is ringing out. */
-    suspend fun placeCall(ref: String): String? {
+    /**
+     * Calls [ref], with this device's camera on for a [video] call. Returns an error message, or
+     * null once the call is ringing out.
+     */
+    suspend fun placeCall(ref: String, video: Boolean = false): String? {
         if (runtimes.values.any { it.joinedHere }) return "Hang up your current call first."
         val created = try {
-            api.createCall(ref)
+            api.createCall(ref, video)
         } catch (e: ApiException) {
             return when (e.code) {
                 "account_not_found" -> "No one uses that id."
@@ -378,6 +495,8 @@ class CallController(
             invitationId = created.invitation.invitationId
             phase = if (call.state == CallState.VOICEMAIL) CallPhase.Voicemail else CallPhase.Calling
             notice = if (call.state == CallState.VOICEMAIL) voicemailReason(call) else null
+            this.video = video
+            cameraOn = video && call.state != CallState.VOICEMAIL
         }
         runtimes[rt.ringid] = rt
         // The app asks before placing a call (RecordingNotice.before); this only guards a call
@@ -385,7 +504,7 @@ class CallController(
         holdForNotice(rt)
         rt.telecom = Telecom.manager(context)?.let { manager ->
             TelecomCall(
-                scope, manager, rt.peer.label, rt.peer.id, incoming = false,
+                scope, manager, rt.peer.label, rt.peer.id, incoming = false, video = rt.cameraOn,
                 onAnswerRequested = {},
                 onDisconnectRequested = { scope.launch { hangUp(rt.ringid) } },
             ).also { it.start() }
@@ -419,10 +538,12 @@ class CallController(
         return null
     }
 
-    fun accept(ringid: String) {
+    /** Answers a ring; a video call with this device's camera on, unless [camera] is false. */
+    fun accept(ringid: String, camera: Boolean = true) {
         val rt = runtimes[ringid] ?: return
         if (!rt.incoming || rt.accepted || rt.phase != CallPhase.Incoming || rt.working) return
         rt.working = true
+        rt.cameraOn = rt.video && camera
         rt.phase = CallPhase.Connecting
         rt.notice = null
         publish()
@@ -443,6 +564,7 @@ class CallController(
                     }
                     else -> {
                         rt.phase = CallPhase.Incoming
+                        rt.cameraOn = false
                         rt.notice = e.userMessage
                     }
                 }
@@ -463,7 +585,7 @@ class CallController(
             // recording notice: the call connects with the microphone held.
             holdForNotice(rt)
             publish()
-            rt.telecom?.answer()
+            rt.telecom?.answer(video = rt.cameraOn)
             CallService.refresh(context)
             val grant = result.media
             if (grant == null || !connectMedia(rt, grant)) {
@@ -539,6 +661,28 @@ class CallController(
         if (!muted && rt.micHeld && isAppVisible()) openCallScreen()
     }
 
+    /** The camera button. The call screen asks for access to the camera when it is first needed. */
+    fun setCamera(ringid: String, on: Boolean) {
+        val rt = runtimes[ringid] ?: return
+        rt.cameraOn = on && rt.canUseCamera
+        rt.cameraTrouble = null
+        publish()
+    }
+
+    /** The person's answer about camera access. Without it the call goes on without their video. */
+    fun onCameraPermission(ringid: String, granted: Boolean) {
+        val rt = runtimes[ringid] ?: return
+        if (!granted) rt.cameraFailed(CameraTrouble.Denied)
+        publish()
+    }
+
+    fun flipCamera(ringid: String) {
+        runtimes[ringid]?.media?.flipCamera()
+    }
+
+    /** Prepares [view] to draw the video of a call; false when its media is gone. */
+    fun prepareVideo(ringid: String, view: TextureViewRenderer): Boolean = runtimes[ringid]?.media?.prepare(view) == true
+
     fun showNotice(ringid: String, text: String) {
         val rt = runtimes[ringid] ?: return
         rt.notice = text
@@ -551,15 +695,60 @@ class CallController(
      */
     fun setRoute(ringid: String, route: AudioRoute) {
         val rt = runtimes[ringid] ?: return
-        val media = rt.media
-        if (media != null && media.ownsAudio) {
-            if (!media.selectRoute(route.endpoint)) routeFailed(rt, route)
-            return publish()
-        }
+        rt.routeChosen = true
         scope.launch {
-            if (rt.telecom?.requestEndpoint(route.endpoint) != true) routeFailed(rt, route)
+            if (!switchRoute(rt, route)) routeFailed(rt, route)
         }
     }
+
+    private suspend fun switchRoute(rt: Runtime, route: AudioRoute): Boolean {
+        val media = rt.media
+        if (media != null && media.ownsAudio) return media.selectRoute(route.endpoint).also { publish() }
+        return rt.telecom?.requestEndpoint(route.endpoint) == true
+    }
+
+    /**
+     * Video is watched at arm's length: the sound moves from the earpiece to the loudspeaker,
+     * unless a headset is connected or the person chose a route on this call.
+     */
+    private fun routeForVideo(rt: Runtime) {
+        if (!rt.joinedHere || rt.routeChosen || rt.speakerTriedIn == rt.phase) return
+        if (!rt.cameraOn && rt.media?.cameras?.value.isNullOrEmpty()) return
+        if (rt.route?.type != CallEndpointCompat.TYPE_EARPIECE) return
+        val routes = rt.routes
+        if (routes.any { it.type == CallEndpointCompat.TYPE_BLUETOOTH || it.type == CallEndpointCompat.TYPE_WIRED_HEADSET }) return
+        val speaker = routes.firstOrNull { it.type == CallEndpointCompat.TYPE_SPEAKER } ?: return
+        // One try in each phase: Telecom can refuse a route before the call is up.
+        rt.speakerTriedIn = rt.phase
+        scope.launch {
+            if (switchRoute(rt, speaker)) {
+                delay(1_000)
+                rt.speakerTriedIn = null
+            }
+        }
+    }
+
+    /**
+     * Runs the camera when the person wants it, Ring may use it and is in front, and pauses it
+     * otherwise. Everyone on the call sees a paused camera as off.
+     */
+    private fun syncCamera(rt: Runtime) {
+        val media = rt.media ?: return
+        if (media.status.value != CallMedia.Status.Connected) return
+        val run = rt.cameraOn && rt.takesVideo && !rt.micHeld && isAppInFront() && cameraGranted()
+        if (run == rt.cameraRunning) return
+        rt.cameraRunning = run
+        // The call service takes the camera type while the camera runs. Only with Ring in front:
+        // from the background a change of types could be refused, and nothing needs it there.
+        if (isAppInFront()) CallService.refresh(context)
+        scope.launch {
+            if (!media.setCamera(run) && rt.cameraRunning && rt.phase != CallPhase.Ended) rt.cameraFailed(CameraTrouble.Failed)
+            publish()
+        }
+    }
+
+    private fun cameraGranted(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     /** Says for a moment that [route] could not be used, instead of the button doing nothing. */
     private fun routeFailed(rt: Runtime, route: AudioRoute) {
@@ -591,19 +780,113 @@ class CallController(
         }
     }
 
-    /** Moves a call that is live on another of this account's devices to this one. */
+    /**
+     * Moves a call that is live on another of this account's devices to this one, whether this
+     * device was asked to take it or not. It goes on here as it was there: muted, with the camera on.
+     */
     suspend fun switchHere(ringid: String): String? {
         if (runtimes[ringid]?.joinedHere == true) return null
         if (runtimes.values.any { it.joinedHere }) return "Hang up your current call first."
+        // Reconciling meanwhile would find the call on this device already and rejoin it, without
+        // knowing how it was on the other one.
+        rejoinsInFlight += ringid
         val result = try {
             api.media(ringid)
         } catch (e: ApiException) {
+            if (e.code == "call_ended" || e.code == "not_found") dismissOffer(ringid)
             return e.userMessage
+        } finally {
+            rejoinsInFlight -= ringid
         }
+        dismissOffer(ringid)
+        CallNotifications.cancelOffered(context, ringid)
         _elsewhere.value = _elsewhere.value.filterNot { it.ringid == ringid }
-        startJoined(result.call, result.media)
+        startJoined(result.call, result.media, result.handoff)
         return null
     }
+
+    /** "Not now" on a call this device was asked to take. */
+    fun refuseOffer(ringid: String): Job {
+        dismissOffer(ringid)
+        CallNotifications.cancelOffered(context, ringid)
+        return scope.launch {
+            runCatching { api.withdrawHandoff(ringid) }
+                .onFailure { Log.i(TAG, "Refusing a call failed: ${(it as? ApiException)?.code}") }
+        }
+    }
+
+    /** True when this device carries or rings [ringid]. */
+    fun isHere(ringid: String): Boolean = runtimes[ringid]?.let { it.phase != CallPhase.Ended } == true
+
+    /**
+     * Whether this device was asked to take [ringid] and still is. Ring may just have been opened
+     * for it, so this waits for the socket, which tells of a standing offer right after it connects.
+     */
+    suspend fun isOffered(ringid: String): Boolean {
+        var connected = 0
+        repeat(80) {
+            if (_offer.value?.ringid == ringid) return true
+            if (realtime.status.value == Realtime.Status.Connected && ++connected > 10) return false
+            delay(100)
+        }
+        return false
+    }
+
+    /** This person's other devices, which could take a call from this one. */
+    suspend fun otherDevices(): List<Device> =
+        api.devices().filter { it.deviceId != myDevice && it.platform != "cli" }.sortedByDescending { it.online }
+
+    /** Asks [device] to take the call. The call stays here until it does. */
+    fun moveTo(ringid: String, device: Device) {
+        val rt = runtimes[ringid] ?: return
+        if (!rt.joinedHere) return
+        askingToMove(rt, device.deviceId, device.label, OFFER_TIME)
+        rt.offering = true
+        publish()
+        scope.launch {
+            try {
+                val offer = api.offerHandoff(ringid, device.deviceId).offer
+                when {
+                    // Cancelled before the server had it.
+                    rt.move == null -> runCatching { api.withdrawHandoff(ringid) }
+                    rt.move is CallMove.Asking && rt.moveTo == device.deviceId ->
+                        askingToMove(rt, device.deviceId, offer.to.label ?: device.label, offerTime(offer.expiresAt))
+                }
+            } catch (e: ApiException) {
+                if (rt.moveTo == device.deviceId && rt.move is CallMove.Asking) {
+                    rt.moveFailed(
+                        if (e.code == "device_offline") "${device.label.asSentenceStart()} isn't connected to Ring. Open the app there and try again."
+                        else e.userMessage,
+                    )
+                }
+            }
+            rt.offering = false
+            publish()
+        }
+    }
+
+    /** "Cancel" while another device is asked to take the call. */
+    fun cancelMove(ringid: String) {
+        val rt = runtimes[ringid] ?: return
+        if (rt.move !is CallMove.Asking) return
+        rt.setMove(null)
+        publish()
+        // An offer still on its way is taken back once the server has it.
+        if (!rt.offering) scope.launch { runCatching { api.withdrawHandoff(ringid) } }
+    }
+
+    private fun askingToMove(rt: Runtime, deviceId: String, label: String, time: Duration) {
+        rt.moveTo = deviceId
+        rt.setMove(CallMove.Asking(label), clearAfter = null)
+        rt.moveTimer = scope.launch {
+            delay(time.toMillis())
+            rt.moveFailed(label.asSentenceStart() + " didn't take the call")
+            publish()
+        }
+    }
+
+    /** A device label can be a platform word ("the web"): it starts a sentence with a capital. */
+    private fun String.asSentenceStart() = replaceFirstChar { it.uppercase() }
 
     private val rejoinsInFlight = mutableSetOf<String>()
 
@@ -624,7 +907,7 @@ class CallController(
                     val result = api.media(call.ringid)
                     if (runtimes[call.ringid] == null && call.ringid !in leftCalls) {
                         Log.i(TAG, "Rejoining a call this device carried before the app restarted")
-                        startJoined(result.call, result.media)
+                        startJoined(result.call, result.media, result.handoff)
                     }
                     return
                 } catch (e: ApiException) {
@@ -638,21 +921,29 @@ class CallController(
         }
     }
 
-    private fun startJoined(call: Call, grant: MediaGrant?) {
+    /** Joins a call this person is on already; [handoff] is how it was on the device it came from. */
+    private fun startJoined(call: Call, grant: MediaGrant?, handoff: HandedOff?) {
         val me = me ?: return
         if (runtimes[call.ringid]?.joinedHere == true) return
         val peer = call.others(me).firstOrNull() ?: call.createdBy
         val rt = Runtime(call.ringid, incoming = !call.isOutgoing, peer = peer).apply {
             this.call = call
             accepted = true
-            phase = if (call.state == CallState.VOICEMAIL) CallPhase.Voicemail else CallPhase.Connecting
+            phase = when {
+                call.state == CallState.VOICEMAIL -> CallPhase.Voicemail
+                // Still ringing at the other end: it goes on ringing out from here.
+                call.state == CallState.RINGING && call.isOutgoing -> CallPhase.Calling
+                else -> CallPhase.Connecting
+            }
+            muted = handoff?.muted == true
+            cameraOn = handoff?.camera == true && phase != CallPhase.Voicemail
         }
         runtimes[rt.ringid] = rt
         // Rejoining, after a restart, a call this device carried before it agreed.
         holdForNotice(rt)
         rt.telecom = Telecom.manager(context)?.let { manager ->
             TelecomCall(
-                scope, manager, peer.label, peer.id, incoming = false,
+                scope, manager, peer.label, peer.id, incoming = false, video = rt.cameraOn,
                 onAnswerRequested = {},
                 onDisconnectRequested = { scope.launch { hangUp(rt.ringid) } },
             ).also { it.start() }
@@ -664,7 +955,7 @@ class CallController(
         CallService.refresh(context)
         if (isAppVisible()) openCallScreen()
         scope.launch {
-            rt.telecom?.setActive()
+            if (rt.phase != CallPhase.Calling) rt.telecom?.setActive()
             if (grant == null || !connectMedia(rt, grant)) {
                 if (rt.phase != CallPhase.Ended) end(rt, DisconnectCause.ERROR, "COULD NOT CONNECT")
             } else {
@@ -681,6 +972,8 @@ class CallController(
         if (rt.phase == CallPhase.Ended) return false
         val media = rt.media ?: CallMedia(context, scope) { reason -> onMediaLost(rt, reason) }.also { rt.media = it }
         rt.observeMedia()
+        // A new room starts with no camera in it.
+        rt.cameraRunning = false
         val ownAudio = rt.telecom == null || !rt.telecom!!.awaitReady()
         val connected = media.connect(grant, rt.muted, ownAudio, held = rt.micHeld)
         // The call may have been hung up while the room was connecting.
@@ -783,6 +1076,9 @@ class CallController(
         rt.phase = CallPhase.Ended
         rt.endedText = text
         rt.working = false
+        rt.cameraOn = false
+        rt.cameraRunning = false
+        rt.setMove(null)
         tones.stopRingback()
         rt.media?.disconnect()
         rt.telecom?.disconnect(cause)
@@ -845,6 +1141,10 @@ class CallController(
     private fun isAppVisible(): Boolean =
         ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
+    /** One of Ring's screens is the one in use, not only not stopped yet. */
+    private fun isAppInFront(): Boolean =
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
     fun openCallScreen() {
         val intent = Intent(context, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
@@ -858,10 +1158,16 @@ class CallController(
         leftCalls.clear()
         missedNotified.clear()
         _elsewhere.value = emptyList()
+        _offer.value?.let { dismissOffer(it.ringid) }
+        settledOffers.clear()
         publish()
     }
 
     private fun publish() {
+        runtimes.values.toList().forEach {
+            syncCamera(it)
+            routeForVideo(it)
+        }
         val snapshots = runtimes.values.map { it.snapshot() }
         _calls.value = snapshots
         val primary = snapshots.firstOrNull { it.joined }
@@ -907,6 +1213,7 @@ class CallController(
                 field = value
                 if (value != null) {
                     val me = me
+                    video = video || value.video && phase == CallPhase.Incoming
                     val other = if (incoming) value.invitations.firstOrNull { it.to.uuid == me }?.from ?: value.createdBy
                     else value.invitations.firstOrNull { it.from.uuid == me }?.to
                     if (other != null && other.uuid != me) peer = other
@@ -914,12 +1221,29 @@ class CallController(
             }
         var phase = CallPhase.Incoming
         var invitationId: String? = null
+        /** It rings, or was placed, as a video call. */
+        var video = false
         var alreadyOnFromPush: List<Account> = emptyList()
         var accepted = false
         var silenced = false
         var muted = false
         /** The microphone waits for the recording notice ([holdForNotice]). */
         var micHeld = false
+        /** The person wants their camera on; [syncCamera] runs it when it can. */
+        var cameraOn = false
+        var cameraRunning = false
+        var cameraTrouble: CameraTrouble? = null
+        /** The person chose where the sound plays on this call. */
+        var routeChosen = false
+        /** The phase [routeForVideo] last asked for the loudspeaker in. */
+        var speakerTriedIn: CallPhase? = null
+        /** The person asked another device ([moveTo]) to take the call, or what became of that. */
+        var move: CallMove? = null
+            private set
+        var moveTo: String? = null
+        var moveTimer: Job? = null
+        /** The server does not have the offer yet. */
+        var offering = false
         var working = false
         var rejoining = false
         var notice: String? = null
@@ -936,6 +1260,55 @@ class CallController(
 
         val joinedHere: Boolean
             get() = phase in setOf(CallPhase.Calling, CallPhase.Ringing, CallPhase.Connecting, CallPhase.Active, CallPhase.Voicemail)
+
+        /** A phase a camera can be on in: voicemail takes sound only. */
+        val takesVideo: Boolean get() = joinedHere && phase != CallPhase.Voicemail
+
+        /** Another carbon is on the call or ringing, and the server carries video. */
+        val canUseCamera: Boolean
+            get() {
+                val me = me
+                val call = call
+                if (!takesVideo || !(video || call?.video == true || repo.meta.value?.has(ServerFeature.VIDEO) == true)) return false
+                call ?: return !peer.isSilicon
+                return call.joined().any { it.account.uuid != me && !it.account.isSilicon } ||
+                    call.invitations.any { it.ringing && it.to.uuid != me && !it.to.isSilicon }
+            }
+
+        /** Where the sound can play and plays: Telecom's answer, or AudioManager's without Telecom. */
+        val routes: List<AudioRoute>
+            get() = (if (media?.ownsAudio == true) media?.routes?.value else telecom?.endpoints?.value).orEmpty().map { AudioRoute(it) }
+        val route: AudioRoute?
+            get() = (if (media?.ownsAudio == true) media?.route?.value else telecom?.endpoint?.value)?.let { AudioRoute(it) }
+
+        /** The camera did not come on; the call goes on and its screen says why for a while. */
+        fun cameraFailed(trouble: CameraTrouble) {
+            cameraOn = false
+            cameraRunning = false
+            cameraTrouble = trouble
+            jobs += scope.launch {
+                delay(TROUBLE_MS)
+                if (cameraTrouble == trouble) {
+                    cameraTrouble = null
+                    publish()
+                }
+            }
+        }
+
+        /** Sets [move], which clears itself after [clearAfter] ms. */
+        fun setMove(value: CallMove?, clearAfter: Long? = null) {
+            moveTimer?.cancel()
+            moveTimer = null
+            move = value
+            if (value == null || clearAfter == null) return
+            moveTimer = scope.launch {
+                delay(clearAfter)
+                move = null
+                publish()
+            }
+        }
+
+        fun moveFailed(text: String) = setMove(CallMove.Failed(text), clearAfter = TROUBLE_MS)
 
         fun addEntry(entry: TranscriptEntry) {
             entries[entry.seq] = entry
@@ -968,7 +1341,8 @@ class CallController(
             jobs += scope.launch { telecom.endpoints.collect { publish() } }
             jobs += scope.launch { telecom.endpoint.collect { publish() } }
             jobs += scope.launch {
-                telecom.muted.collect { systemMuted ->
+                // Not the state Telecom starts with: a call can move here muted.
+                telecom.muted.drop(1).collect { systemMuted ->
                     // A headset or the system mute button changed the mute state.
                     if (systemMuted != muted && joinedHere) setMuted(ringid, systemMuted)
                 }
@@ -980,6 +1354,8 @@ class CallController(
             val media = media ?: return
             mediaObserved = true
             jobs += scope.launch { media.speakers.collect { publish() } }
+            jobs += scope.launch { media.cameras.collect { publish() } }
+            jobs += scope.launch { media.ownCamera.collect { publish() } }
             // Routes the call switches itself when Telecom does not hold it.
             jobs += scope.launch { media.routes.collect { publish() } }
             jobs += scope.launch { media.route.collect { publish() } }
@@ -989,8 +1365,8 @@ class CallController(
                     if (status == CallMedia.Status.Connected && !incoming && phase == CallPhase.Calling && call?.state == CallState.RINGING) {
                         phase = CallPhase.Ringing
                         tones.startRingback()
-                        publish()
                     }
+                    publish()
                 }
             }
         }
@@ -1005,8 +1381,6 @@ class CallController(
             val alreadyOn = call?.joined()?.map { it.account }?.filter { it.uuid != me && it.uuid != peer.uuid }
                 ?: alreadyOnFromPush.filter { it.uuid != peer.uuid }
             val speakingUuids = media?.speakers?.value.orEmpty().mapNotNull { identityToUuid(it, call) }.toSet()
-            val ownAudio = media?.ownsAudio == true
-            val routes = (if (ownAudio) media?.routes?.value else telecom?.endpoints?.value).orEmpty().map { AudioRoute(it) }
             return CallUi(
                 ringid = ringid,
                 incoming = incoming,
@@ -1021,12 +1395,28 @@ class CallController(
                 speaking = speakingUuids,
                 transcript = transcriptLines(),
                 answeredAt = parseInstant(call?.answeredAt),
-                route = (if (ownAudio) media?.route?.value else telecom?.endpoint?.value)?.let { AudioRoute(it) },
+                route = route,
                 routes = routes,
                 working = working,
                 notice = notice,
                 endedText = endedText,
                 waitsForNotice = micHeld,
+                video = video,
+                cameraOn = cameraOn,
+                canUseCamera = canUseCamera,
+                asksForCamera = cameraOn && takesVideo && !micHeld && !cameraGranted(),
+                cameraTrouble = cameraTrouble,
+                selfCamera = media?.ownCamera?.value,
+                // Without this person's own other device, which stays in the room for a moment
+                // after the call moved here.
+                cameras = buildMap {
+                    media?.cameras?.value?.forEach { (identity, track) ->
+                        identityToUuid(identity, call)?.takeIf { it != me }?.let { put(it, track) }
+                    }
+                },
+                siliconListens = call?.joined()?.any { it.account.isSilicon } == true,
+                canMove = phase == CallPhase.Active && repo.meta.value?.has(ServerFeature.HANDOFF) == true,
+                move = move,
             )
         }
 
@@ -1079,6 +1469,10 @@ class CallController(
     private companion object {
         const val TAG = "RingCalls"
         const val HOLD = "call"
+        const val OFFER_HOLD = "offer"
+        /** How long a device has to take a call it was offered. */
+        val OFFER_TIME: Duration = Duration.ofSeconds(60)
+        const val TROUBLE_MS = 8_000L
         const val PARTIAL_TTL_MS = 30_000L
         const val MOVED_SOMEWHERE = "MOVED TO ANOTHER DEVICE"
     }

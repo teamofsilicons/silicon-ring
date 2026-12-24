@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Drawn for Ring to match Material Symbols Outlined, weight 300. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="960" android:viewportHeight="960">
+    <path android:strokeColor="#FF000000" android:strokeWidth="60" android:pathData="M217.2,357.4A290,290 0 0 1 742.8,357.4" />
+    <path android:strokeColor="#FF000000" android:strokeWidth="60" android:pathData="M742.8,602.6A290,290 0 0 1 217.2,602.6" />
+    <path android:strokeColor="#FF000000" android:strokeWidth="60" android:pathData="M752,220V360H612" />
+    <path android:strokeColor="#FF000000" android:strokeWidth="60" android:pathData="M208,740V600H348" />
+    <path android:strokeColor="#FF000000" android:strokeWidth="60" android:pathData="M480,390A90,90 0 1 1 479.9,390Z" />
+</vector>

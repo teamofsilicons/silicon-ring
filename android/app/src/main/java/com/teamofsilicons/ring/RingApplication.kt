@@ -42,6 +42,8 @@ class RingApplication : Application(), SingletonImageLoader.Factory {
         CallNotifications.createChannels(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = graph.onForeground()
+            override fun onResume(owner: LifecycleOwner) = graph.calls.onAppFrontChanged()
+            override fun onPause(owner: LifecycleOwner) = graph.calls.onAppFrontChanged()
             override fun onStop(owner: LifecycleOwner) = graph.onBackground()
         })
     }
@@ -102,6 +104,7 @@ class AppGraph(val app: Application) {
 
     fun onBackground() {
         realtime.release(HOLD_APP)
+        if (sessions.current != null) calls.onAppBackground()
     }
 
     /** Stores a fresh session from sign-in and brings the app up for it. */

@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.teamofsilicons.ring.call.CallMedia
+import com.teamofsilicons.ring.call.CallMove
 import com.teamofsilicons.ring.call.CallPhase
 import com.teamofsilicons.ring.call.CallUi
 import com.teamofsilicons.ring.call.TranscriptLine
@@ -42,8 +43,9 @@ import kotlinx.coroutines.launch
  *     adb shell am start -n com.teamofsilicons.ring/.debug.DesignCatalogActivity \
  *         --es screen incoming --ez dark false
  *
- * Screens: incoming, incoming-reasons, calling, ringing, active, active-notice (answered before
- * agreeing to the recording notice), voicemail, ended, recents, voicemails.
+ * Screens: incoming, incoming-reasons, incoming-video, calling, ringing, active, active-notice
+ * (answered before agreeing to the recording notice), active-video (cameras on, their video still
+ * on its way), active-video-many, active-moving, voicemail, ended, recents, voicemails.
  * `simulate-incoming` instead rings a local call through Telecom and the call service.
  * `media-test` (with `--es url ws://… --es token <LiveKit JWT>`) joins a LiveKit room with the
  * app's call media stack and publishes the microphone, to check media against a dev SFU.
@@ -72,10 +74,14 @@ class DesignCatalogActivity : ComponentActivity() {
                     when (screen) {
                         "incoming" -> IncomingCallScreen(sample(CallPhase.Incoming), {}, {}, {})
                         "incoming-reasons" -> IncomingCallScreen(sample(CallPhase.Incoming), {}, {}, {}, startWithReasons = true)
+                        "incoming-video" -> IncomingCallScreen(sample(CallPhase.Incoming).copy(peer = alice, alreadyOn = emptyList(), video = true), {}, {}, {})
                         "calling" -> ActiveCallScreen(sample(CallPhase.Calling), graph) {}
                         "ringing" -> ActiveCallScreen(sample(CallPhase.Ringing), graph) {}
                         "active" -> ActiveCallScreen(sample(CallPhase.Active), graph) {}
                         "active-notice" -> ActiveCallScreen(sample(CallPhase.Active).copy(waitsForNotice = true), graph) {}
+                        "active-video" -> ActiveCallScreen(videoSample(listOf(alice, scout)), graph) {}
+                        "active-video-many" -> ActiveCallScreen(videoSample(listOf(alice, scout, tos, bob, dana)), graph) {}
+                        "active-moving" -> ActiveCallScreen(sample(CallPhase.Active).copy(canMove = true, move = CallMove.Asking("Shubham's Mac")), graph) {}
                         "voicemail" -> ActiveCallScreen(sample(CallPhase.Voicemail).copy(notice = "DECLINED · In a meeting"), graph) {}
                         "ended" -> ActiveCallScreen(sample(CallPhase.Ended).copy(endedText = "CALL ENDED"), graph) {}
                         else -> HomeScreen(graph, Navigator())
@@ -115,6 +121,25 @@ class DesignCatalogActivity : ComponentActivity() {
     private val alice = Account("00000000-0000-4000-8000-000000000002", "c:alice", "carbon", "Alice Fernandes")
     private val scout = Account("00000000-0000-4000-8000-000000000003", "si:scout", "silicon", "Scout")
     private val tos = Account("00000000-0000-4000-8000-000000000004", "si:tos", "silicon", null)
+
+    private val bob = Account("00000000-0000-4000-8000-000000000005", "c:bob", "carbon", "Bob Okafor")
+    private val dana = Account("00000000-0000-4000-8000-000000000006", "c:dana", "carbon", "Dana Lindqvist")
+
+    /** [people] on a call with this person; the carbons have their cameras on. */
+    private fun videoSample(people: List<Account>): CallUi {
+        val base = sample(CallPhase.Active)
+        return base.copy(
+            call = base.call?.copy(participants = (people + me).map { Participant(it, "joined") }),
+            peer = people.first(),
+            others = people,
+            speaking = setOf(people.first().uuid),
+            video = true,
+            canUseCamera = true,
+            cameras = people.filter { !it.isSilicon }.associate { it.uuid to null },
+            siliconListens = people.any { it.isSilicon },
+            canMove = true,
+        )
+    }
 
     private fun sample(phase: CallPhase): CallUi {
         val now = Instant.now()

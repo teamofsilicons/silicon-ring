@@ -38,6 +38,10 @@ sealed interface RingEvent {
     data class RingingStopped(val ringid: String, val invitationId: String, val reason: String, val from: Account?) : RingEvent
     /** [device] is the new active device, when the server sends it. */
     data class Handoff(val ringid: String, val deviceId: String, val device: DeviceRef?) : RingEvent
+    /** One of this account's devices ([HandoffOffer.to]) was asked to take the call. */
+    data class HandoffOffered(val call: Call, val offer: HandoffOffer) : RingEvent
+    /** [by] is the device that took the offer back or turned it down. */
+    data class HandoffWithdrawn(val ringid: String, val by: DeviceRef?) : RingEvent
     data class CallEnded(val call: Call) : RingEvent
     data class Transcript(val ringid: String, val entry: TranscriptEntry) : RingEvent
     data class TranscriptPartial(val ringid: String, val speaker: Account, val segmentId: String, val text: String) : RingEvent
@@ -78,6 +82,8 @@ internal fun parseEvent(text: String): RingEvent? {
             val device = optional("device", DeviceRef.serializer())
             RingEvent.Handoff(str("ringid"), str("device_id").ifEmpty { device?.deviceId.orEmpty() }, device)
         }
+        "call.handoff_offered" -> RingEvent.HandoffOffered(call(), RingJson.decodeFromJsonElement(HandoffOffer.serializer(), data.getValue("offer")))
+        "call.handoff_withdrawn" -> RingEvent.HandoffWithdrawn(str("ringid"), optional("by", DeviceRef.serializer()))
         "call.ended" -> RingEvent.CallEnded(call())
         "transcript.entry" -> RingEvent.Transcript(str("ringid"), RingJson.decodeFromJsonElement(TranscriptEntry.serializer(), data.getValue("entry")))
         "transcript.partial" -> RingEvent.TranscriptPartial(

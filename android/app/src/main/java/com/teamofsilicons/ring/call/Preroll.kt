@@ -63,6 +63,7 @@ class Preroll private constructor(
             // A stream carries one rate; a route change mid-way (to Bluetooth) ends it.
             if (rate != 0 && rate != outRate) {
                 stopLocked()
+                scope.launch { stopListening() }
                 return
             }
             rate = outRate
@@ -124,14 +125,23 @@ class Preroll private constructor(
 
     /** Stops listening; whatever was heard is still sent, then the stream closes. */
     fun stop() {
-        synchronized(lock) { stopLocked() }
+        if (synchronized(lock) { stopLocked() }) stopListening()
     }
 
-    private fun stopLocked() {
-        if (stopped) return
+    /** False when it had stopped before. */
+    private fun stopLocked(): Boolean {
+        if (stopped) return false
         stopped = true
-        runCatching { track.removeSink(this) }
         if (sender == null) jobs.forEach { it.cancel() }
+        return true
+    }
+
+    /**
+     * Never under [lock] or on the audio thread: LiveKit holds its own lock while [onData] waits
+     * for ours, and takes it here, so each would wait for the other and the app would freeze.
+     */
+    private fun stopListening() {
+        runCatching { track.removeSink(this) }
     }
 
     private suspend fun pump(sender: ByteStreamSender) {

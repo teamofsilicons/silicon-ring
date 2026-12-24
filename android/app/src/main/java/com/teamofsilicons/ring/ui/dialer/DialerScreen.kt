@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamofsilicons.ring.AppGraph
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.RecordingNotice
@@ -44,6 +45,7 @@ import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.data.AccountLookup
 import com.teamofsilicons.ring.data.ApiException
 import com.teamofsilicons.ring.data.RecentPerson
+import com.teamofsilicons.ring.data.ServerFeature
 import com.teamofsilicons.ring.data.normalizeActorRef
 import com.teamofsilicons.ring.ui.Navigator
 import com.teamofsilicons.ring.ui.call.rememberRecordingNotice
@@ -56,6 +58,7 @@ import com.teamofsilicons.ring.ui.components.IconAction
 import com.teamofsilicons.ring.ui.components.PixelId
 import com.teamofsilicons.ring.ui.components.PrimaryButton
 import com.teamofsilicons.ring.ui.components.RingIcon
+import com.teamofsilicons.ring.ui.components.SecondaryButton
 import com.teamofsilicons.ring.ui.components.SectionHeader
 import com.teamofsilicons.ring.ui.components.SiliconBadge
 import com.teamofsilicons.ring.ui.rememberCallPermissions
@@ -74,6 +77,25 @@ fun DialerScreen(graph: AppGraph, nav: Navigator, prefill: String?, message: Str
     var placing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val afterNotice = rememberRecordingNotice(graph)
+    val place: (Account, Boolean) -> Unit = { account, video ->
+        afterNotice(RecordingNotice.Action.Place) {
+            permissions.withMicrophone { granted ->
+                if (!granted) {
+                    error = "Ring needs the microphone to place calls. Calls are recorded and transcribed."
+                    return@withMicrophone
+                }
+                placing = true
+                scope.launch {
+                    error = graph.calls.placeCall(account.id, video)
+                    placing = false
+                    if (error == null) {
+                        nav.pop()
+                        graph.calls.openCallScreen()
+                    }
+                }
+            }
+        }
+    }
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         DialerContent(
             graph = graph,
@@ -83,32 +105,15 @@ fun DialerScreen(graph: AppGraph, nav: Navigator, prefill: String?, message: Str
             externalError = error,
             busy = placing,
             onClose = { nav.pop() },
-            onPick = { account ->
-                afterNotice(RecordingNotice.Action.Place) {
-                    permissions.withMicrophone { granted ->
-                        if (!granted) {
-                            error = "Ring needs the microphone to place calls. Calls are recorded and transcribed."
-                            return@withMicrophone
-                        }
-                        placing = true
-                        scope.launch {
-                            error = graph.calls.placeCall(account.id)
-                            placing = false
-                            if (error == null) {
-                                nav.pop()
-                                graph.calls.openCallScreen()
-                            }
-                        }
-                    }
-                }
-            },
+            onPick = { place(it, false) },
+            onVideo = { place(it, true) },
         )
     }
 }
 
 /**
  * The dialer: an id field with a live lookup card, and recent people below. Shared by New call
- * and by "add person" during a call.
+ * and by "add person" during a call. With [onVideo], carbons can also be called with video.
  */
 @Composable
 fun DialerContent(
@@ -121,8 +126,13 @@ fun DialerContent(
     onClose: () -> Unit,
     onPick: (Account) -> Unit,
     exclude: Set<String> = emptySet(),
+    onVideo: ((Account) -> Unit)? = null,
 ) {
     val c = Ring.colors
+    val meta by graph.repo.meta.collectAsStateWithLifecycle()
+    val videoFor: (Account) -> (() -> Unit)? = { account ->
+        onVideo?.takeIf { !account.isSilicon && meta?.has(ServerFeature.VIDEO) == true }?.let { { it(account) } }
+    }
     var query by remember { mutableStateOf(prefill.orEmpty()) }
     var found by remember { mutableStateOf<List<AccountLookup>>(emptyList()) }
     var lookupError by remember { mutableStateOf<String?>(null) }
@@ -202,7 +212,7 @@ fun DialerContent(
         }
         items(found, key = { "found:" + it.account.uuid }) { result ->
             Spacer(Modifier.height(12.dp))
-            LookupCard(result, actionLabel, busy, enabled = result.account.uuid !in exclude) { onPick(result.account) }
+            LookupCard(result, actionLabel, busy, enabled = result.account.uuid !in exclude, onVideo = videoFor(result.account)) { onPick(result.account) }
         }
         if (recent.isNotEmpty()) {
             item { SectionHeader(if (query.isBlank()) "Recent" else "Matching recent") }
@@ -219,6 +229,7 @@ fun DialerContent(
                                 }
                                 PixelId(person.account.id)
                             }
+                            videoFor(person.account)?.let { IconAction(R.drawable.ms_videocam, "Video call ${person.account.label}", it, enabled = !busy) }
                             RingIcon(if (actionLabel == "Call") R.drawable.ms_call else R.drawable.ms_person_add, null, tint = c.accent, size = 20.dp)
                         }
                     }
@@ -229,7 +240,14 @@ fun DialerContent(
 }
 
 @Composable
-private fun LookupCard(result: AccountLookup, actionLabel: String, busy: Boolean, enabled: Boolean, onPick: () -> Unit) {
+private fun LookupCard(
+    result: AccountLookup,
+    actionLabel: String,
+    busy: Boolean,
+    enabled: Boolean,
+    onVideo: (() -> Unit)?,
+    onPick: () -> Unit,
+) {
     val c = Ring.colors
     val account = result.account
     CardGroup {
@@ -245,12 +263,21 @@ private fun LookupCard(result: AccountLookup, actionLabel: String, busy: Boolean
                     Badge(if (result.onRing) "On Ring" else "Not on Ring yet")
                 }
             }
-            PrimaryButton(
-                actionLabel,
-                onClick = onPick,
-                enabled = enabled && !busy,
-                icon = if (actionLabel == "Call") R.drawable.ms_call_fill else R.drawable.ms_person_add,
-            )
+            if (onVideo == null) {
+                PrimaryButton(
+                    actionLabel,
+                    onClick = onPick,
+                    enabled = enabled && !busy,
+                    icon = if (actionLabel == "Call") R.drawable.ms_call_fill else R.drawable.ms_person_add,
+                )
+            }
+        }
+        // Two buttons don't fit beside the name on a phone.
+        if (onVideo != null) {
+            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PrimaryButton(actionLabel, onClick = onPick, enabled = enabled && !busy, icon = R.drawable.ms_call_fill, modifier = Modifier.weight(1f))
+                SecondaryButton("Video call", onClick = onVideo, enabled = enabled && !busy, icon = R.drawable.ms_videocam, modifier = Modifier.weight(1f))
+            }
         }
     }
 }

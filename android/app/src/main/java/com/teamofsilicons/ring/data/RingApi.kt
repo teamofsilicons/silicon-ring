@@ -109,8 +109,8 @@ class RingApi(
 
     suspend fun call(ringid: String): Call = get("v1/calls/${seg(ringid)}", Call.serializer())
 
-    suspend fun createCall(to: String, idempotencyKey: String = UUID.randomUUID().toString()): CreatedCall =
-        post("v1/calls", CreateCall.serializer(), CreateCall(to), CreatedCall.serializer(), idempotencyKey)
+    suspend fun createCall(to: String, video: Boolean = false, idempotencyKey: String = UUID.randomUUID().toString()): CreatedCall =
+        post("v1/calls", CreateCall.serializer(), CreateCall(to, video = if (video) true else null), CreatedCall.serializer(), idempotencyKey)
 
     suspend fun accept(ringid: String, invitationId: String?): CallWithMedia =
         post("v1/calls/${seg(ringid)}/accept", AcceptCall.serializer(), AcceptCall(invitationId), CallWithMedia.serializer())
@@ -134,6 +134,13 @@ class RingApi(
 
     suspend fun media(ringid: String): CallWithMedia =
         post("v1/calls/${seg(ringid)}/media", JsonObject.serializer(), JsonObject(emptyMap()), CallWithMedia.serializer())
+
+    /** Asks another of this account's devices to take the call. */
+    suspend fun offerHandoff(ringid: String, deviceId: String): OfferedHandoff =
+        post("v1/calls/${seg(ringid)}/handoff", OfferHandoff.serializer(), OfferHandoff(deviceId), OfferedHandoff.serializer())
+
+    /** Takes back an offer made from here, or turns down one made to this device. */
+    suspend fun withdrawHandoff(ringid: String) = delete("v1/calls/${seg(ringid)}/handoff")
 
     suspend fun transcript(ringid: String, afterSeq: Long = 0, limit: Int = 200): TranscriptPage =
         get(

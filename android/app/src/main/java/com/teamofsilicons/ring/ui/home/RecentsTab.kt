@@ -34,6 +34,7 @@ import com.teamofsilicons.ring.AppGraph
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.RecordingNotice
 import com.teamofsilicons.ring.data.Call
+import com.teamofsilicons.ring.data.ServerFeature
 import com.teamofsilicons.ring.ui.CallPermissions
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.Navigator
@@ -66,7 +67,8 @@ fun RecentsTab(graph: AppGraph, nav: Navigator, permissions: CallPermissions) {
     val nearEnd by remember { derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= list.layoutInfo.totalItemsCount - 3 } == true } }
     LaunchedEffect(nearEnd, calls.nextCursor) { if (nearEnd && calls.nextCursor != null) graph.repo.loadMoreCalls() }
 
-    val redial: (Call) -> Unit = { call ->
+    val meta by graph.repo.meta.collectAsStateWithLifecycle()
+    val redial: (Call, Boolean) -> Unit = { call, video ->
         val target = Format.counterpart(call, me).first()
         afterNotice(RecordingNotice.Action.Place) {
             permissions.withMicrophone { ok ->
@@ -75,7 +77,7 @@ fun RecentsTab(graph: AppGraph, nav: Navigator, permissions: CallPermissions) {
                     return@withMicrophone
                 }
                 scope.launch {
-                    error = graph.calls.placeCall(target.id)
+                    error = graph.calls.placeCall(target.id, video)
                     if (error == null) graph.calls.openCallScreen()
                 }
             }
@@ -96,7 +98,7 @@ fun RecentsTab(graph: AppGraph, nav: Navigator, permissions: CallPermissions) {
                 item { EmptyState("No calls yet") }
             } else {
                 cardItems(calls.items, key = { it.ringid }) { call ->
-                    CallRow(call, me, onOpen = { nav.push(Route.CallDetails(call.ringid)) }, onRedial = { redial(call) })
+                    CallRow(call, me, onOpen = { nav.push(Route.CallDetails(call.ringid)) }, onRedial = { video -> redial(call, video) }, video = meta?.has(ServerFeature.VIDEO) == true)
                 }
             }
         }
@@ -132,7 +134,7 @@ fun <T> LazyListScope.cardItems(items: List<T>, key: (T) -> Any, row: @Composabl
 }
 
 @Composable
-private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: () -> Unit) {
+private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: (video: Boolean) -> Unit, video: Boolean) {
     val c = Ring.colors
     val people = Format.counterpart(call, me)
     val main = people.first()
@@ -159,6 +161,9 @@ private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: () -> 
                 PixelLabel("${Format.whenShort(call.createdAt)} · ${outcome.label}", color = if (outcome.missed) c.danger else c.textMuted)
             }
         }
-        IconAction(R.drawable.ms_call, "Call ${main.label}", onRedial)
+        Row {
+            if (video && !main.isSilicon) IconAction(R.drawable.ms_videocam, "Video call ${main.label}", { onRedial(true) })
+            IconAction(R.drawable.ms_call, "Call ${main.label}", { onRedial(false) })
+        }
     }
 }
