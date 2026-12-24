@@ -8,6 +8,7 @@ import { ToastStackProvider } from '@teamofsilicons/silicon-ui/toast-stack';
 import { applyAppearance, readAppearance } from '@/lib/theme';
 import { DialerProvider } from './dialer';
 import { IncomingCallLayer } from './incoming-call';
+import { OfferedCallLayer } from './move-call';
 import { RecordingNotice } from './recording-notice';
 import { RingProvider, useRing } from './ring-context';
 import { Shell } from './shell';
@@ -48,6 +49,7 @@ function AppFrame({ children }: { children: ReactNode }) {
         {children}
         {status === 'signed-in' && kind === 'carbon' ? (
           <>
+            <OfferedCallLayer />
             <IncomingCallLayer />
             <RecordingNotice />
           </>
@@ -62,6 +64,7 @@ function AppFrame({ children }: { children: ReactNode }) {
   return (
     <DialerProvider>
       <Shell>{children}</Shell>
+      <OfferedCallLayer />
       <IncomingCallLayer />
       <RecordingNotice offer />
     </DialerProvider>

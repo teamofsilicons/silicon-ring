@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Voicemail as VoicemailIcon } from 'lucide-react';
+import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Video, Voicemail as VoicemailIcon } from 'lucide-react';
 import { Alert } from '@teamofsilicons/silicon-ui/alert';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { EmptyState } from '@teamofsilicons/silicon-ui/empty-state';
@@ -13,7 +13,7 @@ import { api, errorMessage, newIdempotencyKey } from '@/lib/api';
 import { callDuration, duration, label, otherPeople, outcome, outcomeLabel, when } from '@/lib/format';
 import type { Call } from '@/lib/types';
 import { useDialer } from './dialer';
-import { useMe } from './hooks';
+import { useFeature, useMe } from './hooks';
 import { PersonAvatar, SiliconBadge } from './identity';
 import { NotificationsPrompt } from './notifications-prompt';
 import { PageHeader } from './page';
@@ -102,7 +102,8 @@ function CallRow({ call }: { call: Call }) {
   const store = useRingStore();
   const router = useRouter();
   const { toast } = useToastStack();
-  const [calling, setCalling] = useState(false);
+  const video = useFeature('video');
+  const [calling, setCalling] = useState<'audio' | 'video' | null>(null);
   const key = useRef(newIdempotencyKey());
   const people = otherPeople(call, me?.account.uuid);
   const person = people[0] ?? call.created_by;
@@ -112,16 +113,16 @@ function CallRow({ call }: { call: Call }) {
   const meta = [outcomeLabel(result, call.direction), length && result === 'answered' ? duration(length) : null].filter(Boolean).join(' · ');
   const name = people.length > 1 ? `${label(person)} +${people.length - 1}` : label(person);
 
-  async function redial() {
-    setCalling(true);
+  async function redial(kind: 'audio' | 'video') {
+    setCalling(kind);
     try {
-      const next = await store.startCall(person.id, key.current);
+      const next = await store.startCall(person.id, key.current, kind === 'video');
       if (next) router.push(`/call?id=${encodeURIComponent(next.ringid)}`);
     } catch (error) {
       key.current = newIdempotencyKey();
       toast({ type: 'error', title: 'The call didn’t go through', description: errorMessage(error) });
     } finally {
-      setCalling(false);
+      setCalling(null);
     }
   }
 
@@ -141,9 +142,16 @@ function CallRow({ call }: { call: Call }) {
         </span>
         <span className={styles.time}>{when(call.created_at)}</span>
       </Link>
-      <Button variant="ghost" size="sm" aria-label={`Call ${label(person)}`} loading={calling} onClick={() => void redial()}>
-        <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
-      </Button>
+      <span className={styles.rowActions}>
+        {video && person.kind === 'carbon' ? (
+          <Button variant="ghost" size="sm" aria-label={`Video call ${label(person)}`} loading={calling === 'video'} disabled={Boolean(calling)} onClick={() => void redial('video')}>
+            <Video size={16} strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+        ) : null}
+        <Button variant="ghost" size="sm" aria-label={`Call ${label(person)}`} loading={calling === 'audio'} disabled={Boolean(calling)} onClick={() => void redial('audio')}>
+          <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
+        </Button>
+      </span>
     </li>
   );
 }

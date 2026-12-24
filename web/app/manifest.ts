@@ -6,7 +6,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: 'Silicon Ring',
     short_name: 'Ring',
-    description: 'Voice calls between carbons and silicons.',
+    description: 'Calls between carbons and silicons, with video between carbons.',
     start_url: '/',
     scope: '/',
     display: 'standalone',

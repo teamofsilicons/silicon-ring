@@ -1,0 +1,109 @@
+/* Moving a call: the list of devices to ask, and the card that offers a call to this browser. */
+
+.empty {
+  color: var(--text-secondary);
+}
+
+.devices {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.device {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-group);
+  padding: var(--space-group) 0;
+  border-top: var(--ring-hairline) solid var(--border);
+}
+
+.device:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.device:last-child {
+  padding-bottom: 0;
+}
+
+.icon {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-tight);
+}
+
+.name {
+  overflow: hidden;
+  color: var(--foreground);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Over everything but the incoming-call sheet and toasts, dialogs (z-index 50 and 51) included. */
+.frame {
+  position: fixed;
+  top: env(safe-area-inset-top);
+  right: 0;
+  left: 0;
+  z-index: 55;
+  display: flex;
+  justify-content: center;
+  padding: var(--space-group);
+  pointer-events: none;
+}
+
+.card {
+  display: flex;
+  width: 100%;
+  max-width: 560px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-group);
+  padding: var(--space-group) var(--space-inset);
+  border: var(--ring-hairline) solid var(--ring-beige-border);
+  border-radius: var(--radius-container);
+  background: var(--ring-beige);
+  box-shadow: var(--shadow-floating);
+  color: var(--foreground);
+  pointer-events: auto;
+  animation: card-in var(--duration-standard) var(--ease-enter) both;
+}
+
+/* On a phone the buttons go below the question. */
+.card .text {
+  flex: 1 1 220px;
+}
+
+.question {
+  font-size: var(--text-base);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-related);
+  margin-left: auto;
+}
+
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(-12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
+}

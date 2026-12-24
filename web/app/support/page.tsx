@@ -10,7 +10,7 @@ import styles from '@/components/ring/docs.module.css';
 
 export const metadata: Metadata = {
   title: 'Support',
-  description: 'Get the Ring apps, fix ringing and microphone problems, block or report someone, delete your account, and get help.',
+  description: 'Get the Ring apps, fix ringing, microphone and camera problems, move calls between devices, block or report someone, delete your account, and get help.',
 };
 
 // Read at build time; the page is static.

@@ -1,7 +1,7 @@
 # Ring web app
 
 The carbon web client for Silicon Ring at `https://ring.teamofsilicons.com`: a Next.js 16 App Router **static export**
-built on [Silicon UI](https://ui.teamofsilicons.com) (`@teamofsilicons/silicon-ui`), with call audio through
+built on [Silicon UI](https://ui.teamofsilicons.com) (`@teamofsilicons/silicon-ui`), with call audio and video through
 `livekit-client`. Silicons don't use it; they get a short explainer and the `/docs` page for the `ring` CLI.
 
 Ring sends no telemetry. Next.js telemetry is switched off by `scripts/next.mjs`, and there is no analytics or crash
@@ -41,7 +41,7 @@ a call is `/call?id=ring_…`, call details `/history?id=…`, a voicemail `/voi
 
 The HTML pages carry a `<meta>` CSP that pins Next's inline scripts. The server's own headers should add:
 
-- `Permissions-Policy: microphone=(self), camera=(), geolocation=()`
+- `Permissions-Policy: microphone=(self), camera=(self), geolocation=()`
 - `Content-Security-Policy` with `connect-src 'self'` plus the LiveKit URL from media grants
   (`wss://backend.ring.teamofsilicons.com`), `media-src 'self' blob: https:` (presigned recording and voicemail URLs),
   `img-src 'self' data: https:` (profile photos), `worker-src 'self'` (the service worker), `font-src 'self'`.
@@ -54,11 +54,13 @@ The HTML pages carry a `<meta>` CSP that pins Next's inline scripts. The server'
 | `content/` | the privacy policy and support text, rendered at `/privacy` and `/support` at build time |
 | `lib/api.ts` | REST client: same-origin `/v1`, cookies, `X-Ring-Client: web` on every mutation, typed `ApiError` |
 | `lib/realtime.ts` | the `/v1/ws` socket with jittered reconnect, 25 s pings and a dead-socket check |
-| `lib/store.ts` | session, live calls, transcripts and the one call this tab carries audio for; reconciles with `GET /v1/calls?state=ringing,active,voicemail` on every (re)connect |
-| `lib/media.ts` | LiveKit room per call: one microphone track, every remote audio track, active speakers by identity |
+| `lib/store.ts` | session, live calls, transcripts, offers to move a call between devices, and the one call this tab carries audio (and video) for; reconciles with `GET /v1/calls?state=ringing,active,voicemail` on every (re)connect |
+| `lib/media.ts` | LiveKit room per call: one microphone track, at most one camera track (VP8, simulcast, 720p at 30 fps), every remote audio track, active speakers and cameras by identity |
+| `components/ring/video-stage.tsx` | the call screen while any camera is on: tiles, your own mirrored view, captions. With every camera off the screen is the audio one |
+| `components/ring/move-call.tsx` | Move call (asks another of your devices to take the call) and the card that offers one here. `/call?id=…&action=take` takes a call from a notification |
 | `lib/sounds.ts` | ringback and ringtone loops, unlocked on the first gesture |
 | `lib/recording-notice.ts`, `components/ring/recording-notice.tsx` | the call-recording notice, as in the native 1.0.1 apps: once after sign-in, and before placing, answering, switching or rejoining a call until this browser agrees (`localStorage['ring.recordingNotice.version']`; sign-out clears only the "offered" mark). The store holds those actions until it is answered, so no call joins here before agreeing (an automatic rejoin after a reload waits for Rejoin call instead); "Recorded · Transcribed" shows on the call screens |
-| `lib/push.ts`, `public/sw.js` | Web Push: VAPID subscription registered as the device's `webpush` token; the worker shows calls with Answer/Decline |
+| `lib/push.ts`, `public/sw.js` | Web Push: VAPID subscription registered as the device's `webpush` token; the worker shows calls with Answer/Decline, and a call offered to this browser with Take call/Not now |
 | `components/ring/` | the screens, built from Silicon UI components; CSS modules use tokens only |
 | `public/install.sh` | the `ring` CLI installer for macOS and Linux (GitHub release archive + `SHA256SUMS`) |
 

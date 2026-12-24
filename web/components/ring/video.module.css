@@ -1,0 +1,217 @@
+/* A call with a camera on: tiles, your own camera in a corner, and the transcript's last lines over the video. */
+
+.stage {
+  position: relative;
+  container: stage / size;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tiles {
+  display: grid;
+  height: 100%;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: var(--space-related);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Two people side by side where the stage is wide, one above the other where it is tall. */
+@container stage (min-aspect-ratio: 1 / 1) {
+  .tiles[data-count="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.tiles[data-count="3"],
+.tiles[data-count="4"],
+.tiles[data-count="many"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.tiles[data-count="3"] > :last-child {
+  grid-column: 1 / -1;
+}
+
+/* Two rows fill the stage; the rest scroll. */
+.tiles[data-count="many"] {
+  overflow-y: auto;
+  grid-auto-rows: calc((100% - var(--space-related)) / 2);
+}
+
+@container stage (min-aspect-ratio: 1 / 1) {
+  .tiles[data-count="many"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.tile {
+  position: relative;
+  display: grid;
+  container: tile / size;
+  place-items: center;
+  overflow: hidden;
+  border: var(--ring-hairline) solid var(--border-strong);
+  border-radius: var(--radius-container);
+  background: var(--surface-muted);
+}
+
+.tile[data-speaking]::after {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+}
+
+.video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.video[data-mirrored] {
+  transform: scaleX(-1);
+}
+
+.tile .video {
+  position: absolute;
+  inset: 0;
+}
+
+/* Filling a wide tile with an upright picture would leave only its middle, so that one is shown whole. */
+@container tile (min-aspect-ratio: 1 / 1) {
+  .video[data-upright] {
+    object-fit: contain;
+  }
+}
+
+.face {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-group);
+}
+
+.name {
+  position: absolute;
+  bottom: var(--space-related);
+  left: var(--space-related);
+  display: flex;
+  max-width: calc(100% - 2 * var(--space-related));
+  align-items: center;
+  gap: var(--space-related);
+  padding: var(--space-tight) var(--space-related);
+  border-radius: var(--radius-control);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.tile[data-camera] .name {
+  background: color-mix(in srgb, var(--ring-ink) 72%, transparent);
+  color: var(--ring-cream);
+}
+
+.nameText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Above the row of names. */
+.captions {
+  position: absolute;
+  right: var(--space-group);
+  bottom: var(--space-page);
+  left: var(--space-group);
+  display: flex;
+  width: fit-content;
+  max-width: 560px;
+  max-height: 7em;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--space-tight);
+  margin: 0 auto;
+  padding: var(--space-related) var(--space-group);
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--ring-ink) 72%, transparent);
+  color: var(--ring-cream);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.captionSpeaker {
+  margin-right: var(--space-related);
+  font-family: var(--font-pixel);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-pixel);
+  text-transform: uppercase;
+}
+
+.interim {
+  opacity: 0.8;
+}
+
+.selfArea {
+  position: absolute;
+  inset: var(--space-group);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.self {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 112px;
+  max-height: 60%;
+  overflow: hidden;
+  border: var(--ring-hairline) solid var(--border-strong);
+  border-radius: var(--radius-container);
+  background: var(--surface-muted);
+  box-shadow: var(--shadow-floating);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.self[data-left] {
+  right: auto;
+  left: 0;
+}
+
+.self[data-bottom] {
+  top: auto;
+  bottom: 0;
+}
+
+.self[data-dragging] {
+  cursor: grabbing;
+}
+
+/* Its own shape once the picture arrives. */
+.self .video {
+  height: auto;
+  aspect-ratio: auto 16 / 9;
+}
+
+.selfSwitch {
+  position: absolute;
+  right: var(--space-tight);
+  bottom: var(--space-tight);
+}
+
+@media (min-width: 900px) {
+  .self {
+    width: 200px;
+  }
+}

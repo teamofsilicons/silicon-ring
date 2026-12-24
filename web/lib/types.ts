@@ -16,13 +16,15 @@ export interface AccountLookup {
 }
 
 export type Platform = 'ios' | 'ipados' | 'macos' | 'android' | 'windows' | 'linux' | 'web' | 'cli';
-export type PushKind = 'apns_voip' | 'apns' | 'fcm' | 'webpush';
+export type PushKind = 'apns_voip' | 'apns' | 'fcm' | 'webpush' | 'webhook';
 
 export interface Device {
   device_id: string;
   name: string | null;
   platform: Platform | null;
   app_version: string | null;
+  /** `Ring`, or the name a Silicon Interface gave itself (null until it does; absent from older servers). */
+  app?: string | null;
   created_at: string;
   last_seen_at: string | null;
   online: boolean;
@@ -62,6 +64,8 @@ export interface Meta {
   voices: Voice[];
   default_voice: string;
   webpush_public_key: string | null;
+  /** What this server has beyond the first v1, such as `video` and `handoff` (absent from older servers). */
+  features?: string[];
 }
 
 export type CallState = 'ringing' | 'active' | 'voicemail' | 'ended';
@@ -73,6 +77,8 @@ export interface DeviceRef {
   device_id: string;
   name: string | null;
   platform: Platform | null;
+  /** As in `Device`. */
+  app?: string | null;
 }
 
 export interface Participant {
@@ -113,6 +119,8 @@ export interface Call {
   invitations: Invitation[];
   recording: { status: RecordingStatus; duration_ms: number | null };
   voicemail_id: string | null;
+  /** Started as a video call, or someone turned a camera on during it (absent from older servers). */
+  video?: boolean;
 }
 
 export interface MediaGrant {
@@ -131,9 +139,26 @@ export interface CreatedCall {
   media: MediaGrant | null;
 }
 
+/** How a call was on the device it just moved from, so this one starts the same way. */
+export interface HandedOff {
+  from: DeviceRef | null;
+  muted: boolean;
+  camera: boolean;
+}
+
 export interface CallWithMedia {
   call: Call;
   media: MediaGrant | null;
+  /** Only when `POST …/media` moved the call here from another device. */
+  handoff?: HandedOff | null;
+}
+
+/** One of the account's devices asked another (`to`) to take a call that is on `from`. */
+export interface HandoffOffer {
+  ringid: string;
+  from: DeviceRef;
+  to: DeviceRef;
+  expires_at: string;
 }
 
 export interface Page<T> {
@@ -222,6 +247,8 @@ export type RealtimeEvent = { at?: string } & (
   // `from` (the caller) and the handoff's `device` are absent from older servers.
   | { type: 'call.ringing_stopped'; data: { ringid: string; invitation_id: string; reason: RingingStoppedReason; from?: Account | null } }
   | { type: 'call.handoff'; data: { ringid: string; device_id: string; device?: DeviceRef | null } }
+  | { type: 'call.handoff_offered'; data: { call: Call; offer: HandoffOffer } }
+  | { type: 'call.handoff_withdrawn'; data: { ringid: string; by?: DeviceRef | null } }
   | { type: 'call.ended'; data: { call: Call } }
   | { type: 'transcript.entry'; data: { ringid: string; entry: TranscriptEntry } }
   | { type: 'transcript.partial'; data: { ringid: string; speaker: Account; segment_id: string; text: string } }

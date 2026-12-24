@@ -27,7 +27,7 @@ function notNowHint(action: RecordingNoticeAction) {
 /** A small red dot and "Recorded · Transcribed", on the outgoing and in-call screens and atop the notice. */
 export function RecordingIndicator({ onCall = true }: { onCall?: boolean }) {
   return (
-    <span className={styles.indicator} title={onCall ? 'This call is recorded and transcribed' : undefined}>
+    <span className={styles.indicator} title={onCall ? 'This call is recorded and transcribed. Video isn’t recorded.' : undefined}>
       <span className={styles.dot} aria-hidden="true" />
       <Pixel>{INDICATOR}</Pixel>
     </span>
@@ -73,7 +73,7 @@ export function RecordingNotice({ offer = false }: { offer?: boolean }) {
           <RecordingIndicator onCall={false} />
           <p className={styles.lead}>
             Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a
-            call sees the same transcript.
+            call sees the same transcript. Video isn’t recorded.
           </p>
           <ul className={styles.items}>
             <li className={styles.item}>

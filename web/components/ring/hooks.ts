@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, errorMessage } from '@/lib/api';
-import { incomingRings } from '@/lib/store';
+import { incomingRings, offeredAway, offeredHere } from '@/lib/store';
 import type { Account } from '@/lib/types';
 import { useRing } from './ring-context';
 
@@ -23,6 +23,25 @@ export function useIncomingRings() {
   const dismissed = useRing(state => state.dismissed);
   const now = useRing(state => state.now);
   return useMemo(() => incomingRings({ calls, me, dismissed, now }), [calls, me, dismissed, now]);
+}
+
+/** The call another of my devices asks this browser to take, if any. */
+export function useOfferedHere() {
+  const calls = useRing(state => state.calls);
+  const me = useRing(state => state.me);
+  const offers = useRing(state => state.offers);
+  const now = useRing(state => state.now);
+  return useMemo(() => offeredHere({ calls, me, offers, now }), [calls, me, offers, now]);
+}
+
+/** The other device this call is offered to, while this browser waits for it to take the call. */
+export function useOfferedAway(ringid: string) {
+  return useRing(state => offeredAway(state, ringid));
+}
+
+/** Whether the server has a feature that came after the first v1 (`features` in /v1/meta). Older servers have none. */
+export function useFeature(name: 'video' | 'handoff') {
+  return useRing(state => state.meta?.features?.includes(name) ?? false);
 }
 
 export function useMe() {
@@ -61,6 +80,59 @@ export function useMediaQuery(query: string) {
     return () => list.removeEventListener('change', update);
   }, [query]);
   return matches;
+}
+
+/** Keeps the screen from sleeping while `active`, where the browser can. */
+export function useScreenAwake(active: boolean) {
+  useEffect(() => {
+    if (!active || !('wakeLock' in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let over = false;
+    // The browser lets go of it whenever the page is hidden.
+    const hold = () => {
+      if (document.visibilityState !== 'visible') return;
+      navigator.wakeLock.request('screen').then(
+        held => {
+          if (over) void held.release();
+          else lock = held;
+        },
+        // Not allowed now (low battery, for one): the screen sleeps as usual.
+        () => undefined,
+      );
+    };
+    hold();
+    document.addEventListener('visibilitychange', hold);
+    return () => {
+      over = true;
+      document.removeEventListener('visibilitychange', hold);
+      void lock?.release();
+    };
+  }, [active]);
+}
+
+/** This browser's cameras, by name. Browsers name them only once the site may use one, so read them while `active`. */
+export function useCameras(active: boolean) {
+  const [cameras, setCameras] = useState<{ deviceId: string; label: string }[]>([]);
+  useEffect(() => {
+    if (!active || !navigator.mediaDevices) return;
+    let cancelled = false;
+    const read = () => {
+      navigator.mediaDevices.enumerateDevices().then(
+        devices => {
+          if (cancelled) return;
+          setCameras(devices.filter(device => device.kind === 'videoinput' && device.deviceId).map((device, i) => ({ deviceId: device.deviceId, label: device.label || `Camera ${i + 1}` })));
+        },
+        () => undefined,
+      );
+    };
+    read();
+    navigator.mediaDevices.addEventListener('devicechange', read);
+    return () => {
+      cancelled = true;
+      navigator.mediaDevices.removeEventListener('devicechange', read);
+    };
+  }, [active]);
+  return cameras;
 }
 
 /**

@@ -1,6 +1,6 @@
 import type {
-  Account, AccountLookup, Call, CallWithMedia, CreatedCall, Device, DeviceUpdate, Invitation, Me, Meta, Page, RecentPerson, Recording,
-  Settings, SettingsPatch, TranscriptPage, Voicemail,
+  Account, AccountLookup, Call, CallWithMedia, CreatedCall, Device, DeviceUpdate, HandoffOffer, Invitation, Me, Meta, Page, RecentPerson,
+  Recording, Settings, SettingsPatch, TranscriptPage, Voicemail,
 } from './types';
 
 // The web app talks to its own origin: Caddy proxies /v1 in production and the Next dev server rewrites it locally.
@@ -119,7 +119,9 @@ export const api = {
   calls: (params: { state?: string; direction?: string; with?: string; limit?: number; cursor?: string | null } = {}) =>
     request<Page<Call>>('GET', `/v1/calls${query(params)}`),
   call: (ringid: string) => request<Call>('GET', `/v1/calls/${enc(ringid)}`),
-  createCall: (to: string, idempotencyKey = newIdempotencyKey()) => request<CreatedCall>('POST', '/v1/calls', { body: { to }, idempotencyKey }),
+  /** `video` rings as a video call; older servers don't know the field, so it is sent only when true. */
+  createCall: (to: string, video = false, idempotencyKey = newIdempotencyKey()) =>
+    request<CreatedCall>('POST', '/v1/calls', { body: { to, video: video || undefined }, idempotencyKey }),
   accept: (ringid: string, invitationId?: string) => request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/accept`, { body: { invitation_id: invitationId } }),
   decline: (ringid: string, invitationId: string | undefined, reason?: string) =>
     request<{ call: Call }>('POST', `/v1/calls/${enc(ringid)}/decline`, { body: { invitation_id: invitationId, reason: reason || undefined } }),
@@ -127,7 +129,12 @@ export const api = {
   leave: (ringid: string) => request<{ call: Call }>('POST', `/v1/calls/${enc(ringid)}/leave`, { body: {} }),
   invite: (ringid: string, to: string, idempotencyKey = newIdempotencyKey()) =>
     request<{ call: Call; invitation: Invitation }>('POST', `/v1/calls/${enc(ringid)}/invite`, { body: { to }, idempotencyKey }),
-  media: (ringid: string) => request<{ call: Call; media: CallWithMedia['media'] }>('POST', `/v1/calls/${enc(ringid)}/media`, { body: {} }),
+  media: (ringid: string) => request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/media`, { body: {} }),
+  /** Asks another of your devices to take the call. Nothing moves until it does. */
+  offerHandoff: (ringid: string, deviceId: string) =>
+    request<{ call: Call; offer: HandoffOffer }>('POST', `/v1/calls/${enc(ringid)}/handoff`, { body: { device_id: deviceId } }),
+  /** Takes the offer back, or turns it down on the device that was asked. */
+  withdrawHandoff: (ringid: string) => request<{ call: Call }>('DELETE', `/v1/calls/${enc(ringid)}/handoff`),
   transcript: (ringid: string, afterSeq = 0, limit = 200) => request<TranscriptPage>('GET', `/v1/calls/${enc(ringid)}/transcript${query({ after_seq: afterSeq, limit })}`),
   recording: (ringid: string) => request<Recording>('GET', `/v1/calls/${enc(ringid)}/recording`),
 

@@ -5,6 +5,7 @@ import { label } from '@/lib/format';
 import type { LiveTranscript } from '@/lib/store';
 import type { TranscriptEntry } from '@/lib/types';
 import styles from './call.module.css';
+import video from './video.module.css';
 
 const SHOWN = 40;
 
@@ -21,6 +22,28 @@ function systemLine(entry: TranscriptEntry): string | null {
     case 'note': return entry.text;
     default: return null;
   }
+}
+
+/** The last two lines of what is being said, over the bottom of the video. */
+export function Captions({ transcript, meUuid }: { transcript: LiveTranscript | undefined; meUuid: string | undefined }) {
+  const lines = useMemo(() => {
+    const spoken = (transcript?.entries ?? []).filter(entry => entry.kind === 'speech' && entry.text?.trim());
+    return [
+      ...spoken.slice(-2).map(entry => ({ key: `${entry.seq}`, speaker: entry.actor, text: entry.text, interim: false })),
+      ...(transcript?.partials ?? []).map(partial => ({ key: partial.segmentId, speaker: partial.speaker, text: partial.text, interim: true })),
+    ].slice(-2);
+  }, [transcript?.entries, transcript?.partials]);
+  if (!lines.length) return null;
+  return (
+    <div className={video.captions} role="log" aria-live="polite" aria-label="Live transcript">
+      {lines.map(line => (
+        <p key={line.key} className={line.interim ? video.interim : undefined}>
+          <span className={video.captionSpeaker}>{line.speaker?.uuid === meUuid ? 'You' : label(line.speaker)}</span>
+          {line.text}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 /** The live transcript: lines enter at the bottom, move up and fade toward the top. Interim speech stays muted. */

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Ban, Flag, Phone, PhoneIncoming, PhoneMissed, PhoneOff, UserCheck, UserPlus, Voicemail as VoicemailIcon } from 'lucide-react';
+import { ArrowLeft, Ban, Flag, Phone, PhoneIncoming, PhoneMissed, PhoneOff, UserCheck, UserPlus, Video, Voicemail as VoicemailIcon } from 'lucide-react';
 import { Alert } from '@teamofsilicons/silicon-ui/alert';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { ButtonLink } from '@teamofsilicons/silicon-ui/button-link';
@@ -16,7 +16,7 @@ import { api, errorMessage, fullTranscript, newIdempotencyKey, reportLink } from
 import { callDuration, clock, duration, fullDate, label, otherPeople, outcome, outcomeLabel, spokenDuration } from '@/lib/format';
 import type { Account, Call, Recording, TranscriptEntry } from '@/lib/types';
 import { AudioPlayer } from './audio-player';
-import { useBlocks, useMe } from './hooks';
+import { useBlocks, useFeature, useMe } from './hooks';
 import { NameBlock, PersonAvatar, Pixel, SiliconBadge } from './identity';
 import { useRing, useRingStore } from './ring-context';
 import { RingRings } from './ring-mark';
@@ -101,7 +101,8 @@ function CallDetails({ ringid }: { ringid: string }) {
   const [entries, setEntries] = useState<TranscriptEntry[] | null>(null);
   const [recording, setRecording] = useState<Recording | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [calling, setCalling] = useState(false);
+  const video = useFeature('video');
+  const [calling, setCalling] = useState<'audio' | 'video' | null>(null);
   const key = useRef(newIdempotencyKey());
   const [now] = useState(() => Date.now());
   const meUuid = me?.account.uuid;
@@ -146,16 +147,16 @@ function CallDetails({ ringid }: { ringid: string }) {
   const length = callDuration(call);
   const live = call.state !== 'ended';
 
-  async function callBack() {
-    setCalling(true);
+  async function callBack(kind: 'audio' | 'video') {
+    setCalling(kind);
     try {
-      const next = await store.startCall(person.id, key.current);
+      const next = await store.startCall(person.id, key.current, kind === 'video');
       if (next) router.push(`/call?id=${encodeURIComponent(next.ringid)}`);
-      else setCalling(false);
+      else setCalling(null);
     } catch (failure) {
       key.current = newIdempotencyKey();
       toast({ type: 'error', title: 'The call didn’t go through', description: errorMessage(failure) });
-      setCalling(false);
+      setCalling(null);
     }
   }
 
@@ -176,10 +177,18 @@ function CallDetails({ ringid }: { ringid: string }) {
         {live ? (
           <ButtonLink href={`/call?id=${encodeURIComponent(call.ringid)}`} as={Link} variant="primary">Open the call</ButtonLink>
         ) : (
-          <Button variant="primary" loading={calling} onClick={() => void callBack()}>
-            <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
-            Call {person.kind === 'silicon' || !person.display_name ? person.id : person.display_name.split(/\s+/)[0]}
-          </Button>
+          <>
+            <Button variant="primary" loading={calling === 'audio'} disabled={Boolean(calling)} onClick={() => void callBack('audio')}>
+              <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
+              Call {person.kind === 'silicon' || !person.display_name ? person.id : person.display_name.split(/\s+/)[0]}
+            </Button>
+            {video && person.kind === 'carbon' ? (
+              <Button variant="secondary" loading={calling === 'video'} disabled={Boolean(calling)} onClick={() => void callBack('video')}>
+                <Video size={16} strokeWidth={1.75} aria-hidden="true" />
+                Video call
+              </Button>
+            ) : null}
+          </>
         )}
         {call.voicemail_id ? <ButtonLink href={`/voicemail?id=${encodeURIComponent(call.voicemail_id)}`} as={Link} variant="secondary">Voicemail</ButtonLink> : null}
       </div>

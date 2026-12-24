@@ -19,10 +19,23 @@ function samePerson(a, b) {
   return personName(a) === personName(b);
 }
 
-function callingLine(from, others) {
-  const lead = from.kind === 'silicon' ? 'Silicon calling you' : 'Calling you';
+function callingLine(from, others, video) {
+  const lead = from.kind === 'silicon' ? 'Silicon calling you' : video ? 'Video calling you' : 'Calling you';
   const id = from.id ? ` · ${from.id}` : '';
   return others.length ? `${lead} with ${others.join(', ')}${id}` : `${lead}${id}`;
+}
+
+// As in the page (lib/format.ts): the name, with the app in front when that isn't Ring.
+function deviceName(device) {
+  const name = device && device.name && device.name.trim();
+  const app = device && device.app && device.app.trim();
+  if (app && app !== 'Ring') return name && name !== 'Silicon Interface' ? `${app} on ${name}` : app;
+  return name || 'another device';
+}
+
+function sentenceNames(people) {
+  const names = people.map(personName);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] || 'someone';
 }
 
 async function visibleClient() {
@@ -44,7 +57,7 @@ async function handlePush(payload) {
       // Participants are everyone already on the call, the caller among them.
       const others = (payload.participants || []).filter(person => person && !samePerson(person, from)).map(personName);
       await self.registration.showNotification(personName(from), {
-        body: callingLine(from, others),
+        body: callingLine(from, others, payload.video === true),
         tag: payload.ringid,
         renotify: true,
         requireInteraction: true,
@@ -62,6 +75,24 @@ async function handlePush(payload) {
     case 'call.cancelled':
       await closeTagged(payload.ringid);
       return;
+    case 'call.handoff': {
+      // An open, visible Ring tab is asking in the page itself.
+      if (await visibleClient()) return;
+      await self.registration.showNotification(`Continue your call with ${sentenceNames(payload.participants || [])} here?`, {
+        body: `It’s on ${deviceName(payload.device)} now.`,
+        tag: `${payload.ringid}:handoff`,
+        renotify: true,
+        requireInteraction: true,
+        icon: ICON,
+        badge: BADGE,
+        actions: [
+          { action: 'take', title: 'Take call' },
+          { action: 'dismiss', title: 'Not now' },
+        ],
+        data: { kind: 'handoff', ringid: payload.ringid, expires_at: payload.expires_at },
+      });
+      return;
+    }
     case 'call.missed': {
       await closeTagged(payload.ringid);
       await self.registration.showNotification(`Missed call from ${personName(payload.from)}`, {
@@ -138,10 +169,29 @@ async function declineFromNotification(data) {
   return response.ok || response.status === 409 || response.status === 410;
 }
 
+// Not now. If it fails, the offer ends by itself within a minute.
+async function turnDownHandoff(data) {
+  await fetch(`/v1/calls/${encodeURIComponent(data.ringid)}/handoff`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers: { 'X-Ring-Client': 'web' },
+  });
+}
+
 self.addEventListener('notificationclick', event => {
   const notification = event.notification;
   const data = notification.data || {};
   notification.close();
+  if (data.kind === 'handoff') {
+    if (event.action === 'dismiss') {
+      event.waitUntil(turnDownHandoff(data).catch(() => undefined));
+      return;
+    }
+    // An offer that has ended only opens the call, which can still be switched to this browser there.
+    const standing = !(Date.parse(data.expires_at) <= Date.now());
+    event.waitUntil(openRing(`/call?id=${encodeURIComponent(data.ringid)}${standing ? '&action=take' : ''}`));
+    return;
+  }
   if (data.kind !== 'call') {
     event.waitUntil(openRing(data.url || '/'));
     return;

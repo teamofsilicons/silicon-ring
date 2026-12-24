@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { ExternalLink, LogOut, Monitor, Smartphone, Terminal, Trash2 } from 'lucide-react';
+import { ExternalLink, LogOut, Trash2 } from 'lucide-react';
 import { Alert } from '@teamofsilicons/silicon-ui/alert';
 import { Badge } from '@teamofsilicons/silicon-ui/badge';
 import { Button } from '@teamofsilicons/silicon-ui/button';
@@ -16,10 +16,11 @@ import { Switch } from '@teamofsilicons/silicon-ui/switch';
 import { Textarea } from '@teamofsilicons/silicon-ui/textarea';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { api, errorMessage } from '@/lib/api';
-import { codePoints, label, platformName, when } from '@/lib/format';
+import { codePoints, deviceLabel, label, platformName, when } from '@/lib/format';
 import { APP_VERSION } from '@/lib/store';
 import { readAppearance, saveAppearance, type Appearance } from '@/lib/theme';
 import type { Account, Device, Greetings, Settings, Voice } from '@/lib/types';
+import { DeviceIcon } from './device-icon';
 import { GetTheApps } from './get-apps';
 import { useBlocks } from './hooks';
 import { PersonAvatar, Pixel, SiliconBadge } from './identity';
@@ -184,13 +185,6 @@ function ThisDeviceSection() {
   );
 }
 
-function DeviceIcon({ device }: { device: Device }) {
-  const props = { size: 18, strokeWidth: 1.6, 'aria-hidden': true } as const;
-  if (device.platform === 'cli') return <Terminal {...props} />;
-  if (device.platform === 'ios' || device.platform === 'android' || device.platform === 'ipados') return <Smartphone {...props} />;
-  return <Monitor {...props} />;
-}
-
 function DevicesSection() {
   const revision = useRing(state => state.revision.devices);
   const { toast } = useToastStack();
@@ -217,11 +211,11 @@ function DevicesSection() {
               <span className={styles.deviceIcon}><DeviceIcon device={device} /></span>
               <span className={lists.rowText}>
                 <span className={lists.rowTitle}>
-                  <span className={lists.ellipsis}>{device.name || platformName(device.platform)}</span>
+                  <span className={lists.ellipsis}>{device.name || device.app ? deviceLabel(device) : platformName(device.platform)}</span>
                   {device.current ? <Badge size="sm" tone="info">THIS BROWSER</Badge> : null}
                 </span>
                 <span className={lists.metaText}>
-                  {[platformName(device.platform), device.online ? 'Online' : device.last_seen_at ? `Seen ${when(device.last_seen_at)}` : null, device.ring_enabled ? null : 'Ringing off']
+                  {[device.app && device.app !== 'Ring' ? 'Silicon Interface' : platformName(device.platform), device.online ? 'Online' : device.last_seen_at ? `Seen ${when(device.last_seen_at)}` : null, device.ring_enabled ? null : 'Ringing off']
                     .filter(Boolean).join(' · ')}
                 </span>
               </span>

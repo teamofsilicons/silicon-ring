@@ -11,7 +11,7 @@ import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { errorMessage } from '@/lib/api';
 import { deviceLabel, duration, label, myParticipant, otherPeople } from '@/lib/format';
 import { useDialer } from './dialer';
-import { useMe, useMediaCall, useNow } from './hooks';
+import { useMe, useMediaCall, useNow, useOfferedHere } from './hooks';
 import { Pixel } from './identity';
 import { useRing, useRingStore } from './ring-context';
 import { Wordmark } from './ring-mark';
@@ -102,6 +102,7 @@ function CallBanner() {
   const resume = useRing(state => state.resume);
   const { media, call: mediaCall } = useMediaCall();
   const now = useNow();
+  const offered = useOfferedHere();
   const { toast } = useToastStack();
   const router = useRouter();
   const [switching, setSwitching] = useState(false);
@@ -122,7 +123,11 @@ function CallBanner() {
     const lost = media?.status === 'disconnected';
     return (
       <div className={styles.banner} role="status">
-        <span className={styles.bannerText}>On a call with {names} <Pixel>{lost ? 'NOT CONNECTED' : timer}</Pixel></span>
+        <span className={styles.bannerText}>
+          On a call with {names} <Pixel>{lost ? 'NOT CONNECTED' : timer}</Pixel>
+          {/* Your self view is on the call screen, so say it here. */}
+          {!lost && media?.camera ? <Pixel tone="danger">Camera on</Pixel> : null}
+        </span>
         <span className={styles.bannerActions}>
           {lost ? (
             <Button size="sm" variant="primary" loading={resume?.ringid === mediaCall.ringid && resume.state === 'joining'} onClick={() => rejoin(mediaCall.ringid)}>
@@ -167,8 +172,10 @@ function CallBanner() {
   if (!elsewhere) return null;
   const device = myParticipant(elsewhere, meUuid)?.device;
   const names = otherPeople(elsewhere, meUuid).map(label).join(', ');
+  // The card that offers this call here lies over this banner and says the same; the room it takes stays.
+  const covered = offered?.offer.ringid === elsewhere.ringid;
   return (
-    <div className={styles.banner} role="status">
+    <div className={styles.banner} data-covered={covered || undefined} role="status">
       <span className={styles.bannerText}>On a call with {names} on {deviceLabel(device)}</span>
       <Button
         size="sm"

@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
-import { Phone, PhoneOff, Send } from 'lucide-react';
+import { Phone, PhoneOff, Send, Video } from 'lucide-react';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { Input } from '@teamofsilicons/silicon-ui/input';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
@@ -51,6 +51,7 @@ function IncomingCallSheet({ ring, more }: { ring: IncomingRing; more: number })
   const behindNotice = useRing(state => Boolean(state.recordingNotice));
   const previousFocus = useRef<Element | null>(null);
   const { call, invitation } = ring;
+  const video = Boolean(call.video);
   const caller = invitation.from;
   const others = call.participants.filter(p => p.state === 'joined' && p.account.uuid !== caller.uuid && p.account.uuid !== meUuid);
 
@@ -71,11 +72,11 @@ function IncomingCallSheet({ ring, more }: { ring: IncomingRing; more: number })
     else toast({ type: 'error', title, description: errorMessage(error) });
   }
 
-  async function accept() {
+  async function accept(withVideo: boolean) {
     setBusy('accept');
     try {
       // Not now on the recording notice leaves it ringing here.
-      if (!(await store.accept(call.ringid, invitation.invitation_id))) {
+      if (!(await store.accept(call.ringid, invitation.invitation_id, withVideo))) {
         setBusy(null);
         return;
       }
@@ -122,7 +123,7 @@ function IncomingCallSheet({ ring, more }: { ring: IncomingRing; more: number })
           <NameBlock account={caller} moment />
         </div>
         <div id="incoming-status" className={styles.status}>
-          <Pixel tone="moment">Is calling</Pixel>
+          <Pixel tone="moment">{video ? 'Is video calling' : 'Is calling'}</Pixel>
           {others.length ? <Pixel tone="moment">With {others.map(p => label(p.account)).join(', ')}</Pixel> : null}
           {more > 0 ? <Pixel tone="moment">+{more} more calling</Pixel> : null}
         </div>
@@ -171,16 +172,17 @@ function IncomingCallSheet({ ring, more }: { ring: IncomingRing; more: number })
         <CallControl
           tone="accept"
           label="Accept"
-          icon={<Phone size={26} strokeWidth={1.75} aria-hidden="true" />}
+          icon={video ? <Video size={26} strokeWidth={1.75} aria-hidden="true" /> : <Phone size={26} strokeWidth={1.75} aria-hidden="true" />}
           busy={busy === 'accept'}
           disabled={Boolean(busy) && busy !== 'accept'}
           autoFocus
-          onClick={() => void accept()}
+          onClick={() => void accept(video)}
         />
       </div>
-      <Button variant="ghost" className={styles.silence} disabled={Boolean(busy)} onClick={() => void silence()}>
-        Silence
-      </Button>
+      <div className={styles.quieter}>
+        {video ? <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void accept(false)}>Answer without video</Button> : null}
+        <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void silence()}>Silence</Button>
+      </div>
     </section>
   );
 }

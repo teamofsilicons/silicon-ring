@@ -78,6 +78,22 @@ export function otherPeople(call: Call, meUuid: string | undefined) {
   return people;
 }
 
+/** Who else is on the call now: the others who joined and the people still ringing, without those who left or declined. */
+export function peopleOnCall(call: Call, meUuid: string | undefined) {
+  const on = new Set([
+    ...call.participants.filter(participant => participant.state === 'joined').map(participant => participant.account.uuid),
+    ...call.invitations.filter(invitation => invitation.state === 'ringing').map(invitation => invitation.to.uuid),
+  ]);
+  return otherPeople(call, meUuid).filter(account => on.has(account.uuid));
+}
+
+/** Who a call is with, as it reads in a sentence: "Alice", "Alice and Bob", "Alice, Bob and Carol". */
+export function callNames(call: Call, meUuid: string | undefined) {
+  const on = peopleOnCall(call, meUuid);
+  const names = (on.length ? on : otherPeople(call, meUuid)).map(label);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? 'someone';
+}
+
 /** My invitation on a call: the ringing one if there is one (I can be invited again after leaving), else the latest. */
 export function myInvitation(call: Call, meUuid: string | undefined): Invitation | undefined {
   const mine = call.invitations.filter(invitation => invitation.to.uuid === meUuid);
@@ -142,9 +158,16 @@ const PLATFORM_NAMES: Record<Platform, string> = {
   ios: 'iPhone', ipados: 'iPad', macos: 'Mac', android: 'Android', windows: 'Windows', linux: 'Linux', web: 'Browser', cli: 'CLI',
 };
 
-export function deviceLabel(device: Pick<Device, 'name' | 'platform'> | null | undefined) {
+/** The name ring-server gives a Silicon Interface's device before the Interface names it. */
+const UNNAMED_INTERFACE = 'Silicon Interface';
+
+/** A device as people know it: its name, with the app in front when that isn't Ring ("Beetle on Shubham's iPhone"). */
+export function deviceLabel(device: Pick<Device, 'name' | 'platform' | 'app'> | null | undefined) {
   if (!device) return 'another device';
-  return device.name?.trim() || (device.platform ? PLATFORM_NAMES[device.platform] : 'another device');
+  const name = device.name?.trim();
+  const app = device.app?.trim();
+  if (app && app !== 'Ring') return name && name !== UNNAMED_INTERFACE ? `${app} on ${name}` : app;
+  return name || (device.platform && PLATFORM_NAMES[device.platform]) || 'another device';
 }
 
 export function platformName(platform: Platform | null) {

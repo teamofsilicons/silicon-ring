@@ -3,25 +3,27 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Phone, PhoneOff, UserPlus, Volume2 } from 'lucide-react';
+import { MessageSquareText, Mic, MicOff, MonitorSmartphone, Phone, PhoneOff, UserPlus, Video, Volume2 } from 'lucide-react';
 import { Alert } from '@teamofsilicons/silicon-ui/alert';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { ButtonLink } from '@teamofsilicons/silicon-ui/button-link';
 import { EmptyState } from '@teamofsilicons/silicon-ui/empty-state';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { ApiError, errorMessage, newIdempotencyKey } from '@/lib/api';
-import { callDuration, deviceLabel, duration, label, myInvitation, myParticipant, otherPeople, outcome, outcomeLabel } from '@/lib/format';
+import { callDuration, deviceLabel, duration, label, myInvitation, myParticipant, otherPeople, outcome, outcomeLabel, peopleOnCall } from '@/lib/format';
 import type { MediaState } from '@/lib/store';
 import type { Account, Call, Participant } from '@/lib/types';
 import { useDialer } from './dialer';
 import { CallControl } from './exceptions/call-control';
-import { useMe, useNow } from './hooks';
-import { NameBlock, PersonAvatar, Pixel, SiliconBadge } from './identity';
+import { useFeature, useMe, useNow, useOfferedHere, useScreenAwake } from './hooks';
+import { NameBlock, PersonAvatar, Pixel, RepresentativeStatus, SiliconBadge } from './identity';
 import { LiveTranscriptView } from './live-transcript';
+import { AskingBanner, MoveCallDialog } from './move-call';
 import { RecordingIndicator } from './recording-notice';
 import { useRing, useRingStore } from './ring-context';
 import { RingRings } from './ring-mark';
 import { keepClearOfToasts } from './toasts';
+import { SelfView, VideoStage } from './video-stage';
 import styles from './call.module.css';
 
 export function CallScreen() {
@@ -65,6 +67,7 @@ function CallView({ call, action }: { call: Call; action: string | null }) {
   const meUuid = me?.account.uuid;
   const mine = myParticipant(call, meUuid);
   const invitation = myInvitation(call, meUuid);
+  useTakeFromLink(call, action);
 
   if (invitation?.state === 'ringing' && mine?.state !== 'joined') return <IncomingFromLink call={call} action={action} />;
   if (call.state === 'ended' || (mine?.state === 'left' && !media)) return <EndedView call={call} />;
@@ -72,6 +75,31 @@ function CallView({ call, action }: { call: Call; action: string | null }) {
   if (call.state === 'ringing' && call.created_by.uuid === meUuid) return <OutgoingView call={call} media={media} />;
   if (mine?.state === 'joined') return <InCallView call={call} media={media} />;
   return <EndedView call={call} />;
+}
+
+/** /call?id=…&action=take, from the notification that offers a call here: takes the call from the other device, once. */
+function useTakeFromLink(call: Call, action: string | null) {
+  const store = useRingStore();
+  const me = useMe();
+  const router = useRouter();
+  const { toast } = useToastStack();
+  const done = useRef(false);
+  const mine = myParticipant(call, me?.account.uuid);
+  const elsewhere = call.state !== 'ended' && mine?.state === 'joined' && mine.device?.device_id !== me?.device.device_id;
+
+  useEffect(() => {
+    if (action !== 'take') {
+      done.current = false;
+      return;
+    }
+    if (done.current) return;
+    done.current = true;
+    const { ringid } = call;
+    const taken: Promise<unknown> = elsewhere ? store.switchHere(ringid) : Promise.resolve();
+    taken
+      .catch(error => toast({ type: 'error', title: 'Couldn’t take the call', description: errorMessage(error) }))
+      .finally(() => router.replace(`/call?id=${encodeURIComponent(ringid)}`));
+  }, [action, call, elsewhere, router, store, toast]);
 }
 
 /** Ends the call (or cancels it while it is still ringing). */
@@ -110,6 +138,10 @@ function ConnectionBanner({ call, media }: { call: Call; media: MediaState | nul
   const me = useMe();
   const movedTo = useRing(state => state.movedTo[call.ringid]);
   const resume = useRing(state => (state.resume?.ringid === call.ringid ? state.resume : null));
+  // The card that offers this call here lies over this banner and does the same.
+  const covered = useOfferedHere()?.offer.ringid === call.ringid;
+  // A notification's Take call is bringing it here already.
+  const taking = useSearchParams().get('action') === 'take';
   const { toast } = useToastStack();
   const [busy, setBusy] = useState(false);
   // A room that failed to connect (or dropped for good) leaves media in place but disconnected: offer it again too.
@@ -130,13 +162,13 @@ function ConnectionBanner({ call, media }: { call: Call; media: MediaState | nul
   }
 
   return (
-    <div className={styles.handoff} role="status">
+    <div className={styles.handoff} data-covered={covered || undefined} role="status">
       <span>
         {movedTo ? `Moved to ${movedTo}`
           : switching ? `Active on ${deviceLabel(device)}`
             : resume?.state === 'joining' ? 'Rejoining the call…' : 'This browser isn’t connected to the call'}
       </span>
-      <Button size="sm" variant={switching ? 'secondary' : 'primary'} loading={busy || resume?.state === 'joining'} onClick={() => void bringHere()}>
+      <Button size="sm" variant={switching ? 'secondary' : 'primary'} loading={busy || taking || resume?.state === 'joining'} onClick={() => void bringHere()}>
         {switching ? 'Switch to this browser' : 'Rejoin call'}
       </Button>
     </div>
@@ -149,6 +181,7 @@ function MediaNotes({ media }: { media: MediaState | null }) {
   return (
     <div className={styles.notes}>
       {media.micError ? <Alert tone="warning" title="Microphone unavailable">{media.micError}</Alert> : null}
+      {media.cameraError ? <Alert key={media.cameraError} tone="warning" title="Camera unavailable" onDismiss={() => store.dismissCameraError()}>{media.cameraError}</Alert> : null}
       {media.audioBlocked ? (
         <Button variant="secondary" onClick={() => void store.startAudio()}>
           <Volume2 size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -159,12 +192,34 @@ function MediaNotes({ media }: { media: MediaState | null }) {
   );
 }
 
+/** My camera, on or off: on every call with another carbon, joined or still ringing. */
+function CameraControl({ call, media }: { call: Call; media: MediaState | null }) {
+  const store = useRingStore();
+  const me = useMe();
+  const video = useFeature('video');
+  const seen = peopleOnCall(call, me?.account.uuid).some(account => account.kind === 'carbon');
+  if (!video || !(seen || media?.camera)) return null;
+  return (
+    <CallControl
+      label="Camera"
+      icon={<Video size={24} strokeWidth={1.75} aria-hidden="true" />}
+      pressed={Boolean(media?.camera)}
+      size="md"
+      disabled={!media || media.status === 'disconnected'}
+      onClick={() => void store.setCamera(!media?.camera)}
+    />
+  );
+}
+
 function OutgoingView({ call, media }: { call: Call; media: MediaState | null }) {
   const me = useMe();
   const { hangUp, busy } = useHangUp(call);
   const callee = otherPeople(call, me?.account.uuid)[0] ?? call.created_by;
+  const own = media?.cameras.find(feed => feed.own);
+  useScreenAwake(Boolean(own));
   return (
     <div className={styles.screen}>
+      {own ? <SelfView feed={own} /> : null}
       <ConnectionBanner call={call} media={media} />
       <div className={styles.stage}>
         <Halo account={callee} waves />
@@ -174,6 +229,7 @@ function OutgoingView({ call, media }: { call: Call; media: MediaState | null })
         <MediaNotes media={media} />
       </div>
       <div className={styles.controls} ref={keepClearOfToasts}>
+        <CameraControl call={call} media={media} />
         <CallControl tone="danger" label="Hang up" icon={<PhoneOff size={26} strokeWidth={1.75} aria-hidden="true" />} busy={busy} onClick={() => void hangUp()} />
       </div>
     </div>
@@ -211,7 +267,6 @@ function VoicemailView({ call, media }: { call: Call; media: MediaState | null }
 
 function ParticipantTile({ participant, speaking, meUuid, solo }: { participant: Participant; speaking: boolean; meUuid: string | undefined; solo: boolean }) {
   const account = participant.account;
-  const representative = participant.representative;
   return (
     <li className={solo ? styles.soloTile : styles.tile}>
       <Halo account={account} speaking={speaking} size={solo ? 'xl' : 'lg'} />
@@ -223,11 +278,7 @@ function ParticipantTile({ participant, speaking, meUuid, solo }: { participant:
           <SiliconBadge account={account} />
         </span>
       )}
-      {representative && representative.status !== 'live' ? (
-        <Pixel tone={representative.status === 'failed' ? 'danger' : 'muted'}>
-          {representative.status === 'starting' ? 'Joining…' : representative.status === 'failed' ? 'Voice unavailable' : 'Left'}
-        </Pixel>
-      ) : null}
+      <RepresentativeStatus participant={participant} />
     </li>
   );
 }
@@ -248,6 +299,12 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
   const ringing = call.invitations.filter(invitation => invitation.state === 'ringing' && invitation.to.uuid !== meUuid);
   const speaking = new Set(media?.speaking ?? []);
   const solo = others.length === 1;
+  const canMove = useFeature('handoff');
+  const [moving, setMoving] = useState(false);
+  const [reading, setReading] = useState(false);
+  const cameras = (media?.cameras ?? []).filter(feed => feed.own || others.some(participant => participant.media_identity === feed.identity));
+  const video = here && cameras.length > 0;
+  useScreenAwake(video);
 
   useEffect(() => {
     void store.syncTranscript(call.ringid);
@@ -257,8 +314,9 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
   const status = media?.status === 'reconnecting' || media?.status === 'connecting' ? 'Connecting…' : 'On call';
 
   return (
-    <div className={[styles.screen, styles.inCall].join(' ')}>
+    <div className={[styles.screen, styles.inCall, video ? styles.onVideo : ''].filter(Boolean).join(' ')}>
       <ConnectionBanner call={call} media={media} />
+      <AskingBanner call={call} className={styles.handoff} />
 
       <header className={styles.callHeader}>
         <Pixel tone="foreground" className={styles.timer}>{timer}</Pixel>
@@ -266,24 +324,42 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
         <RecordingIndicator />
       </header>
 
-      <ul className={solo ? styles.soloRoster : styles.roster} aria-label="On the call">
-        {others.map(participant => (
-          <ParticipantTile
-            key={participant.account.uuid}
-            participant={participant}
-            speaking={Boolean(participant.media_identity && speaking.has(participant.media_identity))}
-            meUuid={meUuid}
-            solo={solo}
-          />
-        ))}
-        {!others.length ? <li className={styles.waiting}><Pixel>Waiting for others…</Pixel></li> : null}
-      </ul>
+      {video ? null : (
+        <ul className={solo ? styles.soloRoster : styles.roster} aria-label="On the call">
+          {others.map(participant => (
+            <ParticipantTile
+              key={participant.account.uuid}
+              participant={participant}
+              speaking={Boolean(participant.media_identity && speaking.has(participant.media_identity))}
+              meUuid={meUuid}
+              solo={solo}
+            />
+          ))}
+          {!others.length ? <li className={styles.waiting}><Pixel>Waiting for others…</Pixel></li> : null}
+        </ul>
+      )}
       {ringing.length ? <Pixel className={styles.ringingLine}>Ringing {ringing.map(invitation => label(invitation.to)).join(', ')}</Pixel> : null}
 
       <MediaNotes media={media} />
-      <LiveTranscriptView transcript={transcript} meUuid={meUuid} />
+      {video ? (
+        <>
+          <div className={styles.videoBody} data-reading={reading || undefined}>
+            <VideoStage others={others} cameras={cameras} speaking={speaking} transcript={transcript} captions={!reading} meUuid={meUuid} />
+            {reading ? <LiveTranscriptView transcript={transcript} meUuid={meUuid} /> : null}
+          </div>
+          <div className={styles.videoFoot}>
+            <span className={styles.videoNote}>
+              {others.some(participant => participant.account.kind === 'silicon') ? 'Silicons hear this call but don’t see video.' : null}
+            </span>
+            <Button size="sm" variant="ghost" aria-expanded={reading} onClick={() => setReading(!reading)}>
+              <MessageSquareText size={16} strokeWidth={1.75} aria-hidden="true" />
+              {reading ? 'Hide transcript' : 'Transcript'}
+            </Button>
+          </div>
+        </>
+      ) : <LiveTranscriptView transcript={transcript} meUuid={meUuid} />}
 
-      <div className={styles.controls} ref={keepClearOfToasts}>
+      <div className={[styles.controls, styles.callControls].join(' ')} ref={keepClearOfToasts}>
         <CallControl
           label={media?.muted ? 'Unmute' : 'Mute'}
           icon={media?.muted ? <MicOff size={24} strokeWidth={1.75} aria-hidden="true" /> : <Mic size={24} strokeWidth={1.75} aria-hidden="true" />}
@@ -292,6 +368,7 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
           disabled={!here}
           onClick={() => void store.setMuted(!media?.muted)}
         />
+        <CameraControl call={call} media={media} />
         <CallControl
           label="Add"
           icon={<UserPlus size={24} strokeWidth={1.75} aria-hidden="true" />}
@@ -302,8 +379,17 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
             exclude: [...call.participants.filter(p => p.state === 'joined').map(p => p.account.uuid), ...ringing.map(i => i.to.uuid)],
           })}
         />
+        {canMove ? (
+          <CallControl
+            label="Move call"
+            icon={<MonitorSmartphone size={24} strokeWidth={1.75} aria-hidden="true" />}
+            size="md"
+            onClick={() => setMoving(true)}
+          />
+        ) : null}
         <CallControl tone="danger" label="Hang up" icon={<PhoneOff size={26} strokeWidth={1.75} aria-hidden="true" />} busy={busy} onClick={() => void hangUp()} />
       </div>
+      <MoveCallDialog call={call} open={moving} onClose={() => setMoving(false)} />
     </div>
   );
 }
@@ -375,14 +461,15 @@ function IncomingFromLink({ call, action }: { call: Call; action: string | null 
   const invitation = myInvitation(call, me?.account.uuid);
   const caller = invitation?.from ?? call.created_by;
   const pending = action === 'answer' || action === 'decline';
+  const video = Boolean(call.video);
 
-  async function respond(kind: 'accept' | 'decline') {
+  async function respond(kind: 'accept' | 'decline', withVideo = video) {
     if (!invitation) return;
     setBusy(kind);
     try {
       if (kind === 'accept') {
         // Not now on the recording notice leaves it ringing; answering shows the call here.
-        if (!(await store.accept(call.ringid, invitation.invitation_id))) setBusy(null);
+        if (!(await store.accept(call.ringid, invitation.invitation_id, withVideo))) setBusy(null);
       } else {
         await store.decline(call.ringid, invitation.invitation_id);
         router.replace('/');
@@ -398,7 +485,7 @@ function IncomingFromLink({ call, action }: { call: Call; action: string | null 
     done.current = true;
     const ringid = call.ringid;
     // The recording notice comes first until this browser agreed; Not now drops the action and leaves it ringing.
-    const run = action === 'answer' ? store.accept(ringid, invitation.invitation_id) : store.decline(ringid, invitation.invitation_id);
+    const run = action === 'answer' ? store.accept(ringid, invitation.invitation_id, video) : store.decline(ringid, invitation.invitation_id);
     run.then(
       () => router.replace(action === 'answer' ? `/call?id=${encodeURIComponent(ringid)}` : '/'),
       error => {
@@ -406,33 +493,36 @@ function IncomingFromLink({ call, action }: { call: Call; action: string | null 
         router.replace(`/call?id=${encodeURIComponent(ringid)}`);
       },
     );
-  }, [action, call.ringid, invitation, router, store, toast]);
+  }, [action, call.ringid, invitation, router, store, toast, video]);
 
   return (
     <div className={styles.screen} aria-busy={pending || undefined}>
       <div className={styles.stage}>
         <Halo account={caller} waves />
         <NameBlock account={caller} />
-        <Pixel tone="foreground" className={styles.callStatus}>{action === 'answer' ? 'Answering…' : action === 'decline' ? 'Declining…' : 'Is calling'}</Pixel>
+        <Pixel tone="foreground" className={styles.callStatus}>{action === 'answer' ? 'Answering…' : action === 'decline' ? 'Declining…' : video ? 'Is video calling' : 'Is calling'}</Pixel>
       </div>
       {pending || !invitation ? null : (
-        <div className={styles.controls} ref={keepClearOfToasts}>
-          <CallControl
-            tone="danger"
-            label="Decline"
-            icon={<PhoneOff size={26} strokeWidth={1.75} aria-hidden="true" />}
-            busy={busy === 'decline'}
-            disabled={busy === 'accept'}
-            onClick={() => void respond('decline')}
-          />
-          <CallControl
-            tone="accept"
-            label="Accept"
-            icon={<Phone size={26} strokeWidth={1.75} aria-hidden="true" />}
-            busy={busy === 'accept'}
-            disabled={busy === 'decline'}
-            onClick={() => void respond('accept')}
-          />
+        <div className={styles.answers} ref={keepClearOfToasts}>
+          <div className={styles.controls}>
+            <CallControl
+              tone="danger"
+              label="Decline"
+              icon={<PhoneOff size={26} strokeWidth={1.75} aria-hidden="true" />}
+              busy={busy === 'decline'}
+              disabled={busy === 'accept'}
+              onClick={() => void respond('decline')}
+            />
+            <CallControl
+              tone="accept"
+              label="Accept"
+              icon={video ? <Video size={26} strokeWidth={1.75} aria-hidden="true" /> : <Phone size={26} strokeWidth={1.75} aria-hidden="true" />}
+              busy={busy === 'accept'}
+              disabled={busy === 'decline'}
+              onClick={() => void respond('accept')}
+            />
+          </div>
+          {video ? <Button variant="ghost" disabled={Boolean(busy)} onClick={() => void respond('accept', false)}>Answer without video</Button> : null}
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 /* Call screens: outgoing, voicemail, in call, ended, and the incoming-call sheet. */
 
 .screen {
+  position: relative;
   display: flex;
   min-height: 100dvh;
   flex-direction: column;
@@ -43,6 +44,75 @@
   align-items: flex-end;
   justify-content: center;
   gap: var(--space-block);
+}
+
+/* Five controls fit a phone's width. */
+@media (max-width: 480px) {
+  .callControls {
+    gap: var(--space-group);
+  }
+}
+
+@media (max-width: 374px) {
+  .callControls {
+    --ring-call-control: 52px;
+
+    gap: var(--space-tight);
+  }
+}
+
+.answers {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-group);
+}
+
+/* With a camera on, the video takes the room: the header is one line, and the spacing is tighter. */
+.onVideo {
+  gap: var(--space-group);
+  padding-top: var(--space-section);
+  padding-bottom: calc(var(--space-section) + env(safe-area-inset-bottom));
+}
+
+.onVideo .callHeader {
+  flex-flow: row wrap;
+  justify-content: center;
+  gap: var(--space-related) var(--space-inset);
+}
+
+.videoBody {
+  display: grid;
+  width: 100%;
+  max-width: 1280px;
+  min-height: 0;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--space-inset);
+}
+
+.videoBody[data-reading] {
+  grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+}
+
+/* Opened to be read, so only its very top fades. */
+.videoBody .transcript {
+  justify-self: center;
+  mask-image: linear-gradient(to bottom, transparent 0, black var(--space-block));
+}
+
+.videoFoot {
+  display: flex;
+  width: 100%;
+  max-width: 1280px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-group);
+}
+
+.videoNote {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 
 .endActions {
@@ -133,6 +203,10 @@
   background: var(--ring-beige);
   color: var(--foreground);
   font-weight: 500;
+}
+
+.handoff[data-covered] {
+  visibility: hidden;
 }
 
 .callHeader {
@@ -341,7 +415,12 @@
   gap: var(--space-related);
 }
 
-.silence {
+/* Answer without video, and Silence. */
+.quieter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-related);
   margin-top: calc(-1 * var(--space-related));
 }
 
@@ -353,6 +432,15 @@
 @media (min-width: 900px) {
   .screen {
     padding-top: var(--space-page);
+  }
+
+  .onVideo {
+    padding-top: var(--space-section);
+  }
+
+  .videoBody[data-reading] {
+    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-rows: minmax(0, 1fr);
   }
 }
 

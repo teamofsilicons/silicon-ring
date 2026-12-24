@@ -8,23 +8,25 @@ import styles from './get-apps.module.css';
 const RELEASES = 'https://github.com/teamofsilicons/silicon-ring/releases/latest';
 const FILE = `${RELEASES}/download`;
 
-type Platform = 'mac' | 'android' | 'windows' | 'linux';
+type Platform = 'ios' | 'mac' | 'android' | 'windows' | 'linux';
 
-/** The native apps, each linked to the latest release's file. Linux has several, so it opens the release. */
+/** The native apps: iPhone and iPad on the App Store, the others each linked to the latest release's file. Linux has
+ * several, so it opens the release. */
 const APPS: { platform: Platform; label: string; href: string }[] = [
-  { platform: 'mac', label: 'Mac', href: `${FILE}/Ring-macOS-1.0.0.dmg` },
-  { platform: 'android', label: 'Android', href: `${FILE}/Ring-android-1.0.0.apk` },
+  { platform: 'ios', label: 'iPhone and iPad', href: 'https://apps.apple.com/app/id6826651770' },
+  { platform: 'mac', label: 'Mac', href: `${FILE}/Ring-macOS-1.1.0.dmg` },
+  { platform: 'android', label: 'Android', href: `${FILE}/Ring-android-1.1.0.apk` },
   { platform: 'windows', label: 'Windows', href: `${FILE}/Ring-windows-x64.msi` },
   { platform: 'linux', label: 'Linux', href: RELEASES },
 ];
 
-/** The visitor's platform, or null where there is no app to offer (iPhone, iPad) or it can't tell. */
+/** The visitor's platform, or null where it can't tell. */
 function detect(): Platform | null {
   const ua = navigator.userAgent;
   if (/Android/i.test(ua)) return 'android';
-  if (/iPhone|iPad|iPod/i.test(ua)) return null;
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
   // iPadOS asks for desktop sites with a Mac user agent; only the touch points give it away.
-  if (/Macintosh/i.test(ua)) return navigator.maxTouchPoints > 1 ? null : 'mac';
+  if (/Macintosh/i.test(ua)) return navigator.maxTouchPoints > 1 ? 'ios' : 'mac';
   if (/Windows/i.test(ua)) return 'windows';
   if (/Linux|X11/i.test(ua)) return 'linux';
   return null;

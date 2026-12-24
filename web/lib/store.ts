@@ -1,6 +1,6 @@
 import { ApiError, api, errorMessage, fullTranscript, isUnauthenticated } from './api';
-import { browserDeviceName, deviceLabel, label, myParticipant } from './format';
-import { CallMedia, type MediaStatus } from './media';
+import { browserDeviceName, callNames, deviceLabel, label, myParticipant } from './format';
+import { CallMedia, type CameraFeed, type MediaStatus } from './media';
 import {
   closeNotifications, pushPermission, pushToken, requestNotifications, showPageNotification, unsubscribePush, type PushState,
 } from './push';
@@ -10,7 +10,9 @@ import {
   resetRecordingNoticeOffer, type RecordingNoticeAction, type RecordingNoticeRequest,
 } from './recording-notice';
 import { sounds, type LoopSound } from './sounds';
-import type { Account, Call, CallState, DeviceRef, DeviceUpdate, Invitation, MediaGrant, Me, Meta, RealtimeEvent, TranscriptEntry } from './types';
+import type {
+  Account, Call, CallState, DeviceRef, DeviceUpdate, HandoffOffer, Invitation, MediaGrant, Me, Meta, RealtimeEvent, TranscriptEntry,
+} from './types';
 
 export const APP_VERSION = process.env.NEXT_PUBLIC_RING_VERSION ?? '1.0.0';
 
@@ -36,6 +38,17 @@ export interface MediaState {
   speaking: string[];
   audioBlocked: boolean;
   micError: string | null;
+  /** The person wants their camera on; it shows in `cameras` once it has started. */
+  camera: boolean;
+  cameraError: string | null;
+  /** Everyone whose camera is on, this browser's own included. */
+  cameras: CameraFeed[];
+}
+
+/** An offer to move a call to another of the account's devices, until that device takes it. */
+export interface StandingOffer extends HandoffOffer {
+  /** Asked from this tab, which then shows how it goes. */
+  mine: boolean;
 }
 
 /**
@@ -63,6 +76,8 @@ export interface RingState {
   media: MediaState | null;
   /** Calls this tab carried until they moved to another of the account's devices, with that device's name. */
   movedTo: Record<string, string>;
+  /** Offers standing on the account's calls, by ringid (the server keeps one per call). */
+  offers: Record<string, StandingOffer>;
   resume: Resume | null;
   /** Invitations this tab stopped showing (answered, declined or silenced here, or stopped elsewhere). */
   dismissed: Record<string, true>;
@@ -83,6 +98,11 @@ export interface RingState {
 export interface IncomingRing {
   call: Call;
   invitation: Invitation;
+}
+
+export interface OfferedCall {
+  call: Call;
+  offer: HandoffOffer;
 }
 
 const LIVE_STATES = new Set(['ringing', 'active', 'voicemail']);
@@ -107,6 +127,27 @@ export function incomingRings(state: Pick<RingState, 'calls' | 'me' | 'dismissed
   return rings.sort((a, b) => Date.parse(a.invitation.created_at) - Date.parse(b.invitation.created_at));
 }
 
+/** The call another of the account's devices asks this browser to take, while the offer stands. */
+export function offeredHere(state: Pick<RingState, 'calls' | 'me' | 'offers' | 'now'>): OfferedCall | null {
+  for (const offer of Object.values(state.offers)) {
+    const call = state.calls[offer.ringid];
+    if (!call || offer.to.device_id !== state.me?.device.device_id || Date.parse(offer.expires_at) <= state.now) continue;
+    return { call, offer };
+  }
+  return null;
+}
+
+/** The offer of this call to another device, on the browser that asked or carries the call. */
+export function offeredAway(state: Pick<RingState, 'me' | 'offers'>, ringid: string): HandoffOffer | null {
+  const offer = state.offers[ringid];
+  const here = state.me?.device.device_id;
+  if (!offer || offer.to.device_id === here) return null;
+  return offer.mine || offer.from.device_id === here ? offer : null;
+}
+
+/** The tag of the notification that offers a call here, apart from the ringing one (tagged with the ringid). */
+const offerTag = (ringid: string) => `${ringid}:handoff`;
+
 function initialState(): RingState {
   return {
     status: 'loading',
@@ -117,6 +158,7 @@ function initialState(): RingState {
     transcripts: {},
     media: null,
     movedTo: {},
+    offers: {},
     resume: null,
     dismissed: {},
     unreadVoicemail: 0,
@@ -314,6 +356,8 @@ export class RingStore {
     for (const ring of incomingRings(previous)) {
       if (!ringing.has(ring.invitation.invitation_id)) void closeNotifications(ring.call.ringid);
     }
+    const offered = offeredHere(previous)?.offer.ringid;
+    if (offered && offeredHere(state)?.offer.ringid !== offered) void closeNotifications(offerTag(offered));
     this.scheduleExpiry(rings);
 
     if (state.recordingNotice && (state.calls !== previous.calls || state.now !== previous.now || state.media !== previous.media)) {
@@ -328,9 +372,13 @@ export class RingStore {
   private scheduleExpiry(rings: IncomingRing[]) {
     if (this.expiryTimer) clearTimeout(this.expiryTimer);
     this.expiryTimer = null;
-    if (!rings.length) return;
-    const next = Math.min(...rings.map(ring => Date.parse(ring.invitation.expires_at)));
-    this.expiryTimer = setTimeout(() => this.set({ now: this.serverNow() }), Math.max(250, next - this.serverNow() + 50));
+    const ends = [...rings.map(ring => ring.invitation.expires_at), ...Object.values(this.state.offers).map(offer => offer.expires_at)];
+    if (!ends.length) return;
+    const next = Math.min(...ends.map(end => Date.parse(end)));
+    this.expiryTimer = setTimeout(() => {
+      this.set({ now: this.serverNow() });
+      this.expireOffers();
+    }, Math.max(250, next - this.serverNow() + 50));
   }
 
   /** `ready` and `pong` are sent the moment they are due, so their `at` is a fair reading of the server's clock. */
@@ -371,9 +419,26 @@ export class RingStore {
         }
         break;
       }
-      case 'call.handoff':
-        this.handleHandoff(event.data.ringid, event.data.device_id, event.data.device ?? null);
+      case 'call.handoff': {
+        const { ringid, device_id, device } = event.data;
+        const asked = this.state.offers[ringid]?.mine ?? false;
+        this.dropOffer(ringid);
+        this.handleHandoff(ringid, device_id, device ?? null, asked);
         break;
+      }
+      case 'call.handoff_offered':
+        this.upsertCall(event.data.call);
+        this.putOffer(event.data.offer, false);
+        this.notifyOffer(event.data.offer.ringid);
+        break;
+      case 'call.handoff_withdrawn': {
+        const { ringid, by } = event.data;
+        const offer = offeredAway(this.state, ringid);
+        this.dropOffer(ringid);
+        // Taken back from this browser itself, there is nothing to tell.
+        if (offer && by?.device_id !== this.state.me?.device.device_id) this.notifyNotTaken(offer);
+        break;
+      }
       case 'transcript.entry':
         this.addEntries(event.data.ringid, [event.data.entry]);
         break;
@@ -494,18 +559,23 @@ export class RingStore {
     if (previous && CALL_STAGE[call.state] < CALL_STAGE[previous.state]) return;
     this.set(state => ({ calls: { ...state.calls, [call.ringid]: call } }));
     if (this.state.resume?.ringid === call.ringid && !this.carriedHere(call)) this.set({ resume: null });
+    const mine = myParticipant(call, this.state.me?.account.uuid);
+    const offer = this.state.offers[call.ringid];
+    if (offer && (call.state === 'ended' || mine?.state === 'left' || mine?.device?.device_id === offer.to.device_id)) this.dropOffer(call.ringid);
     const media = this.state.media;
     if (media?.ringid === call.ringid) {
-      const mine = myParticipant(call, this.state.me?.account.uuid);
       const over = call.state === 'ended' || mine?.state === 'left';
       if (over) this.endMedia(true);
+      // Voicemail takes sound only.
+      else if (call.state === 'voicemail' && media.camera) void this.setCamera(false);
     }
     if (previous?.state !== call.state || call.state === 'ended') {
       this.set(state => ({ revision: { ...state.revision, calls: state.revision.calls + 1 } }));
     }
   }
 
-  private handleHandoff(ringid: string, deviceId: string, device: DeviceRef | null) {
+  /** `asked`: this tab asked the device to take the call, which may have been on a third one. */
+  private handleHandoff(ringid: string, deviceId: string, device: DeviceRef | null, asked: boolean) {
     const me = this.state.me;
     if (!me || deviceId === me.device.device_id) return;
     const targetIn = (call: Call | undefined) => {
@@ -518,16 +588,71 @@ export class RingStore {
     if (moved) {
       this.endMedia(false);
       this.set(state => ({ movedTo: { ...state.movedTo, [ringid]: deviceLabel(target) } }));
-      if (target) this.notice({ type: 'info', title: `Moved to ${deviceLabel(target)}` });
     }
+    const tell = moved || asked;
+    if (tell && target) this.notice({ type: 'info', title: `Moved to ${deviceLabel(target)}` });
     void api.call(ringid).then(fresh => {
       this.upsertCall(fresh);
       return targetIn(fresh);
     }, () => null).then(named => {
       // The handoff event can arrive before the call update that names the new device.
-      if (!moved || target) return;
+      if (!tell || target) return;
       if (named && this.state.movedTo[ringid]) this.set(state => ({ movedTo: { ...state.movedTo, [ringid]: deviceLabel(named) } }));
       this.notice({ type: 'info', title: `Moved to ${deviceLabel(named)}` });
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------------ moving a call
+
+  private putOffer(offer: HandoffOffer, mine: boolean) {
+    // The answer to our own request can come after the other device already took the call.
+    if (myParticipant(this.state.calls[offer.ringid], this.state.me?.account.uuid)?.device?.device_id === offer.to.device_id) return;
+    this.set(state => {
+      const current = state.offers[offer.ringid];
+      const kept = current?.to.device_id === offer.to.device_id && current.mine;
+      return { now: this.serverNow(), offers: { ...state.offers, [offer.ringid]: { ...offer, mine: mine || kept } } };
+    });
+  }
+
+  private dropOffer(ringid: string) {
+    if (!this.state.offers[ringid]) return;
+    this.set(state => {
+      const offers = { ...state.offers };
+      delete offers[ringid];
+      return { offers };
+    });
+  }
+
+  private expireOffers() {
+    for (const offer of Object.values(this.state.offers)) {
+      if (Date.parse(offer.expires_at) > this.serverNow()) continue;
+      const away = offeredAway(this.state, offer.ringid);
+      this.dropOffer(offer.ringid);
+      if (away) this.notifyNotTaken(away);
+    }
+  }
+
+  private notifyNotTaken(offer: HandoffOffer) {
+    this.notice({ type: 'info', title: `${deviceLabel(offer.to)} didn’t take the call` });
+  }
+
+  /**
+   * A call offered to this browser while its tab is hidden. The server pushes offers only to a browser with no Ring tab
+   * open (public/sw.js shows those), so this one shows with Web Push on as well.
+   */
+  private notifyOffer(ringid: string) {
+    const offered = offeredHere(this.state);
+    if (document.visibilityState !== 'hidden' || offered?.offer.ringid !== ringid) return;
+    const { call, offer } = offered;
+    void showPageNotification(`Continue your call with ${callNames(call, this.state.me?.account.uuid)} here?`, {
+      body: `It’s on ${deviceLabel(offer.from)} now.`,
+      tag: offerTag(ringid),
+      icon: '/icons/icon-192.png',
+      badge: '/icons/badge-96.png',
+      requireInteraction: true,
+      // Same shape as the push notifications in public/sw.js, so its Take call and Not now handling applies.
+      data: { kind: 'handoff', ringid, expires_at: offer.expires_at },
+      actions: [{ action: 'take', title: 'Take call' }, { action: 'dismiss', title: 'Not now' }],
     });
   }
 
@@ -537,7 +662,7 @@ export class RingStore {
     if (!incomingRings(this.state).some(ring => ring.invitation.invitation_id === invitation.invitation_id)) return;
     if (document.visibilityState !== 'hidden' || this.state.pushActive) return;
     const others = call.participants.filter(p => p.state === 'joined' && p.account.uuid !== invitation.from.uuid).map(p => label(p.account));
-    const lead = invitation.from.kind === 'silicon' ? 'Silicon calling you' : 'Calling you';
+    const lead = invitation.from.kind === 'silicon' ? 'Silicon calling you' : call.video ? 'Video calling you' : 'Calling you';
     void showPageNotification(label(invitation.from), {
       body: others.length ? `${lead} with ${others.join(', ')} · ${invitation.from.id}` : `${lead} · ${invitation.from.id}`,
       tag: call.ringid,
@@ -634,6 +759,8 @@ export class RingStore {
       onSpeakers: speaking => this.updateMedia({ speaking }),
       onAudioBlocked: audioBlocked => this.updateMedia({ audioBlocked }),
       onMicrophoneError: micError => this.updateMedia({ micError }),
+      onCameras: cameras => this.updateMedia({ cameras }),
+      onCameraError: cameraError => this.updateMedia({ camera: false, cameraError }),
       onLost: () => {
         const ringid = this.state.media?.ringid;
         if (ringid) void this.rejoin(ringid);
@@ -653,16 +780,23 @@ export class RingStore {
     this.set(state => (state.media ? { media: { ...state.media, ...patch } } : {}));
   }
 
-  private async connectMedia(ringid: string, grant: MediaGrant) {
-    const muted = this.state.media?.ringid === ringid ? this.state.media.muted : false;
+  /** Joins with a grant, muted or with the camera on as `start` says, else as the call already was in this tab. */
+  private async connectMedia(ringid: string, grant: MediaGrant, start: { muted?: boolean; camera?: boolean } | null = null) {
+    const current = this.state.media?.ringid === ringid ? this.state.media : null;
+    const muted = start?.muted ?? current?.muted ?? false;
+    const camera = (start?.camera ?? current?.camera ?? false) && this.state.calls[ringid]?.state !== 'voicemail';
     this.releaseMediaLock ??= holdMediaLock();
     this.set(state => {
       const movedTo = { ...state.movedTo };
       delete movedTo[ringid];
-      return { movedTo, resume: null, media: { ringid, status: 'connecting', muted, speaking: [], audioBlocked: false, micError: null } };
+      return {
+        movedTo,
+        resume: null,
+        media: { ringid, status: 'connecting', muted, speaking: [], audioBlocked: false, micError: null, camera, cameraError: null, cameras: [] },
+      };
     });
     try {
-      await this.mediaEngine().connect(grant, muted);
+      await this.mediaEngine().connect(grant, { muted, camera });
     } catch (error) {
       if (this.state.media?.ringid !== ringid) return;
       this.updateMedia({ status: 'disconnected' });
@@ -690,7 +824,7 @@ export class RingStore {
         try {
           const result = await api.media(ringid);
           this.upsertCall(result.call);
-          if (result.media) await this.connectMedia(ringid, result.media);
+          if (result.media) await this.connectMedia(ringid, result.media, result.handoff);
           return;
         } catch (error) {
           if (error instanceof ApiError && !error.retryable) {
@@ -786,19 +920,22 @@ export class RingStore {
 
   // ------------------------------------------------------------------------------------------------ actions
 
-  /** Places a call. Null when the person chose Not now on the recording notice. */
-  async startCall(to: string, idempotencyKey: string): Promise<Call | null> {
+  /** Places a call, with the camera on for a video call. Null when the person chose Not now on the recording notice. */
+  async startCall(to: string, idempotencyKey: string, video = false): Promise<Call | null> {
     if (this.state.media) throw new Error('You’re already on a call. Hang up first.');
     if (!(await this.waitForRecordingNotice({ kind: 'place', to }))) return null;
     if (this.state.media) throw new Error('You’re already on a call. Hang up first.');
-    const created = await api.createCall(to, idempotencyKey);
+    const created = await api.createCall(to, video, idempotencyKey);
     this.upsertCall(created.call);
-    if (created.media) void this.connectMedia(created.call.ringid, created.media);
+    if (created.media) void this.connectMedia(created.call.ringid, created.media, { camera: video });
     return created.call;
   }
 
-  /** Answers a ring here. Null when the person chose Not now on the recording notice, or the ring stopped meanwhile. */
-  async accept(ringid: string, invitationId?: string): Promise<Call | null> {
+  /**
+   * Answers a ring here, with the camera on when `video`. Null when the person chose Not now on the recording notice, or
+   * the ring stopped meanwhile.
+   */
+  async accept(ringid: string, invitationId?: string, video = false): Promise<Call | null> {
     if (!(await this.waitForRecordingNotice({ kind: 'answer', ringid, invitationId }))) return null;
     const current = this.state.media;
     if (current && current.ringid !== ringid) await this.leave(current.ringid);
@@ -812,7 +949,7 @@ export class RingStore {
     if (invitationId) this.set(state => ({ dismissed: { ...state.dismissed, [invitationId]: true } }));
     this.upsertCall(result.call);
     // The call screen opens right away and shows "Connecting…" while LiveKit joins.
-    if (result.media) void this.connectMedia(ringid, result.media);
+    if (result.media) void this.connectMedia(ringid, result.media, { camera: video });
     void this.syncTranscript(ringid);
     return result.call;
   }
@@ -854,7 +991,10 @@ export class RingStore {
     return result.invitation;
   }
 
-  /** Moves a call to this browser. False when the person chose Not now on the recording notice. */
+  /**
+   * Moves a call to this browser, muted and with the camera on as it was on the other device. False when the person chose
+   * Not now on the recording notice.
+   */
   async switchHere(ringid: string) {
     const current = this.state.media;
     if (current && current.ringid !== ringid) throw new Error('Hang up your other call first.');
@@ -864,12 +1004,25 @@ export class RingStore {
     try {
       const result = await api.media(ringid);
       this.upsertCall(result.call);
-      if (result.media) await this.connectMedia(ringid, result.media);
+      if (result.media) await this.connectMedia(ringid, result.media, result.handoff);
     } finally {
       this.rejoining.delete(ringid);
     }
     void this.syncTranscript(ringid);
     return true;
+  }
+
+  /** Asks another of the account's devices to take a call. It stays where it is until that device does. */
+  async offerCall(ringid: string, deviceId: string) {
+    const result = await api.offerHandoff(ringid, deviceId);
+    this.upsertCall(result.call);
+    this.putOffer(result.offer, true);
+  }
+
+  /** Cancel (on the device that asked) or Not now (on the one asked). The offer is off the screen right away. */
+  async withdrawOffer(ringid: string) {
+    this.dropOffer(ringid);
+    await api.withdrawHandoff(ringid);
   }
 
   /** Rejoin call: takes back a call this browser carried before the page reloaded. Run it from a click. */
@@ -891,6 +1044,26 @@ export class RingStore {
     } catch {
       this.updateMedia({ muted: true });
     }
+  }
+
+  /** Turns this browser's camera on or off, on any call. A camera that can't start leaves the call as it was. */
+  async setCamera(on: boolean) {
+    this.updateMedia({ camera: on, cameraError: null });
+    await this.media?.setCamera(on);
+  }
+
+  dismissCameraError() {
+    this.updateMedia({ cameraError: null });
+  }
+
+  /** Changes to the camera with this device id, or on a phone to the one on its other side. */
+  async switchCamera(deviceId?: string) {
+    await this.media?.switchCamera(deviceId);
+  }
+
+  /** Plays a camera from `media.cameras` in a video element, until the returned function is called. */
+  showCamera(trackSid: string, element: HTMLVideoElement) {
+    return this.media?.showCamera(trackSid, element);
   }
 
   async startAudio() {

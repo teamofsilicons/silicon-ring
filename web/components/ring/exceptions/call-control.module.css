@@ -47,7 +47,7 @@
   opacity: 0.75;
 }
 
-.neutral:hover:not(:disabled) {
+.neutral:hover:not(:disabled, [data-pressed]) {
   background: var(--ring-beige);
 }
 

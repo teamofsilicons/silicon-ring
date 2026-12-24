@@ -107,6 +107,10 @@
   white-space: nowrap;
 }
 
+.rowActions {
+  display: flex;
+}
+
 .preview {
   display: -webkit-box;
   overflow: hidden;

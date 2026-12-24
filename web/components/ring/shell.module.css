@@ -107,6 +107,10 @@
   color: var(--foreground);
 }
 
+.banner[data-covered] {
+  visibility: hidden;
+}
+
 .bannerText {
   display: inline-flex;
   min-width: 0;

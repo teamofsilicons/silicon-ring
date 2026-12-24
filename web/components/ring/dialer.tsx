@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Phone, UserPlus } from 'lucide-react';
+import { Phone, UserPlus, Video } from 'lucide-react';
 import { Badge } from '@teamofsilicons/silicon-ui/badge';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { Dialog, DialogContent } from '@teamofsilicons/silicon-ui/dialog';
@@ -12,7 +12,7 @@ import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { ApiError, api, errorMessage, newIdempotencyKey } from '@/lib/api';
 import { actorRef, label, when } from '@/lib/format';
 import type { Account, AccountLookup, RecentPerson } from '@/lib/types';
-import { useIncomingRings } from './hooks';
+import { useFeature, useIncomingRings, useOfferedHere } from './hooks';
 import { PersonAvatar, Pixel, SiliconBadge } from './identity';
 import { useRingStore } from './ring-context';
 import styles from './dialer.module.css';
@@ -28,12 +28,15 @@ export function useDialer() {
 export function DialerProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<DialerMode | null>(null);
   const open = useCallback((next: DialerMode = { kind: 'call' }) => setMode(next), []);
-  // An incoming call takes over the screen: a modal dialer left open would trap focus and clicks under the sheet.
-  const ringing = useIncomingRings().length > 0;
-  const [wasRinging, setWasRinging] = useState(ringing);
-  if (ringing !== wasRinging) {
-    setWasRinging(ringing);
-    if (ringing) setMode(null);
+  // An incoming call takes over the screen, and a call offered from another device asks over it: a modal dialer left open
+  // would trap focus and clicks under them.
+  const rings = useIncomingRings().length > 0;
+  const offered = useOfferedHere() !== null;
+  const interrupted = rings || offered;
+  const [wasInterrupted, setWasInterrupted] = useState(interrupted);
+  if (interrupted !== wasInterrupted) {
+    setWasInterrupted(interrupted);
+    if (interrupted) setMode(null);
   }
   return (
     <DialerContext.Provider value={open}>
@@ -69,6 +72,7 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const key = useRef(newIdempotencyKey());
   const ref = actorRef(text);
+  const video = useFeature('video') && mode.kind === 'call';
 
   useEffect(() => {
     if (!ref) return;
@@ -107,12 +111,12 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
 
   const exclude = useMemo(() => new Set(mode.kind === 'invite' ? mode.exclude : []), [mode]);
 
-  async function dial(target: string, account?: Account) {
+  async function dial(target: string, account?: Account, withVideo = false) {
     if (busy) return;
-    setBusy(target);
+    setBusy(withVideo ? `video:${target}` : target);
     try {
       if (mode.kind === 'call') {
-        const call = await store.startCall(target, key.current);
+        const call = await store.startCall(target, key.current, withVideo);
         // Not now on the recording notice: the dialer stays as it was.
         if (!call) return;
         onDone();
@@ -164,15 +168,28 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
                   <Badge size="sm" tone={lookup.result.on_ring ? 'success' : 'neutral'}>{lookup.result.on_ring ? 'ON RING' : 'NOT ON RING YET'}</Badge>
                 </div>
               </div>
-              <Button
-                variant="primary"
-                loading={busy === lookup.result.account.id}
-                disabled={Boolean(busy) || exclude.has(lookup.result.account.uuid)}
-                onClick={() => void dial(lookup.result.account.id, lookup.result.account)}
-              >
-                <ActionIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-                {actionLabel}
-              </Button>
+              <span className={styles.actions}>
+                {video && lookup.result.account.kind === 'carbon' ? (
+                  <Button
+                    variant="secondary"
+                    loading={busy === `video:${lookup.result.account.id}`}
+                    disabled={Boolean(busy)}
+                    onClick={() => void dial(lookup.result.account.id, lookup.result.account, true)}
+                  >
+                    <Video size={16} strokeWidth={1.75} aria-hidden="true" />
+                    Video call
+                  </Button>
+                ) : null}
+                <Button
+                  variant="primary"
+                  loading={busy === lookup.result.account.id}
+                  disabled={Boolean(busy) || exclude.has(lookup.result.account.uuid)}
+                  onClick={() => void dial(lookup.result.account.id, lookup.result.account)}
+                >
+                  <ActionIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  {actionLabel}
+                </Button>
+              </span>
             </div>
           ) : null}
           {lookup.state === 'missing' ? <p className={styles.note}>No one on Silicon Accounts has the id <strong>{lookup.ref}</strong>.</p> : null}
@@ -198,16 +215,30 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
                   </span>
                   <Pixel keepCase>{person.account.id} · {when(person.last_call_at)}</Pixel>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${actionLabel} ${label(person.account)}`}
-                  loading={busy === person.account.id}
-                  disabled={Boolean(busy)}
-                  onClick={() => void dial(person.account.id, person.account)}
-                >
-                  <ActionIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-                </Button>
+                <span className={styles.personActions}>
+                  {video && person.account.kind === 'carbon' ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Video call ${label(person.account)}`}
+                      loading={busy === `video:${person.account.id}`}
+                      disabled={Boolean(busy)}
+                      onClick={() => void dial(person.account.id, person.account, true)}
+                    >
+                      <Video size={16} strokeWidth={1.75} aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${actionLabel} ${label(person.account)}`}
+                    loading={busy === person.account.id}
+                    disabled={Boolean(busy)}
+                    onClick={() => void dial(person.account.id, person.account)}
+                  >
+                    <ActionIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  </Button>
+                </span>
               </li>
             ))}
           </ul>

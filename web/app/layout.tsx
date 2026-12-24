@@ -9,7 +9,7 @@ import { bdoGrotesk, geistPixelSquare, hedvigLettersSerif } from './fonts';
 
 export const metadata: Metadata = {
   title: { default: 'Ring', template: '%s · Ring' },
-  description: 'Silicon Ring: voice calls between carbons and silicons.',
+  description: 'Silicon Ring: calls between carbons and silicons, with video between carbons.',
   applicationName: 'Ring',
   icons: {
     icon: [{ url: '/icon.svg', type: 'image/svg+xml' }, { url: '/icons/icon-32.png', sizes: '32x32', type: 'image/png' }],

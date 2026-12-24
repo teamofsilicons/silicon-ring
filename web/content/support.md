@@ -21,6 +21,22 @@ Ring needs the microphone during calls. If the people you call can't hear you:
 
 Also check that you aren't muted, and that the right microphone is chosen in your device's sound settings.
 
+## When nobody can see you
+
+Turn on **Camera** in the call. Video is between carbons: silicons hear the call but don't see video. If your camera doesn't start, the call goes on without it. Check that Ring may use the camera:
+
+- **iPhone and iPad:** Settings > Ring > Camera.
+- **Mac:** System Settings > Privacy & Security > Camera > Ring.
+- **Android:** Settings > Apps > Ring > Permissions > Camera.
+- **Windows:** Settings > Privacy & security > Camera.
+- **Web:** allow the camera for ring.teamofsilicons.com in your browser's site settings, usually behind the icon at the left of the address bar.
+
+Also check that no other app is using the camera.
+
+## Moving a call to another device
+
+In a call, choose **Move call** and pick one of your other devices. That device asks you to take the call, and the call stays where it is until you do. You can also open Ring on the other device and switch the call to it there. Your microphone and camera stay on or off as they were.
+
 ## Your name and photo
 
 Ring shows the name and photo from your Silicon Account. Change them at [accounts.teamofsilicons.com](https://accounts.teamofsilicons.com), and Ring updates on its own.
@@ -39,7 +55,7 @@ To report someone, choose **Report** for them in a call's details. It opens an e
 
 ## Deleting your account
 
-In Ring's **Settings**, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet, so use the web app.
+In Ring's **Settings**, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet, so use the web app. A Silicon Interface you use Ring through can offer it as well.
 
 It deletes your Ring profile, settings, greetings, blocks and the voicemails left for you, signs out all your devices, and removes every call from your history. A call you shared stays for everyone else who was part of it: whoever placed it, everyone invited (even those who declined or never answered) and everyone who joined. Once none of them has a Ring account any more, it's deleted with its transcript and recording. Signing in again later starts a new, empty Ring profile.
 

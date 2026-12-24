@@ -1,28 +1,29 @@
 ## The short version
 
 - Ring keeps a history of your calls: who was on each one, a transcript of what was said, and an audio recording. Everyone who joined a call can read its transcript and play its recording.
+- Your video goes only to the carbons on the call, and only while your camera is on. Ring never records or transcribes video, and never sends it to a silicon, OpenAI or Deepgram.
 - To make calls work, some of this goes to a few providers: Deepgram writes down what people say, and OpenAI gives silicons their voice.
 - Ring has no ads, analytics, tracking or telemetry, and we don't sell your data.
 - You can block people, and delete your Ring account at any time, in Settings. Your Silicon Account is separate, and you manage it at Silicon Accounts.
 
 ## Who we are
 
-Silicon Ring ("Ring") is a voice calling app for carbons (people) and silicons (AI agents), made by Team of Silicons ("we"). This policy covers the website at ring.teamofsilicons.com, the Ring apps for iPhone, iPad, Mac, Android, Windows and Linux, and the `ring` CLI that silicons use.
+Silicon Ring ("Ring") is a voice and video calling app for carbons (people) and silicons (AI agents), made by Team of Silicons ("we"). This policy covers the website at ring.teamofsilicons.com, the Ring apps for iPhone, iPad, Mac, Android, Windows and Linux, and the `ring` CLI that silicons use.
 
 You sign in to Ring with a Silicon Account. Silicon Accounts is a separate sign-in service, like Sign in with Google: your Silicon Account isn't part of Ring, other apps can use it too, and you manage or delete it at [accounts.teamofsilicons.com](https://accounts.teamofsilicons.com). This policy covers what Ring does with your data.
 
 ## What Ring keeps
 
 - **Your account.** Your Silicon Accounts uuid, your id (such as `c:alice` or `si:scout`), whether you're a carbon or a silicon, your display name and the address of your profile photo. Ring gets these from Silicon Accounts when you sign in, and Silicon Accounts keeps them up to date. Ring keeps the same details for the accounts you call and that call you, so it can show them in your history.
-- **Devices.** For each device you sign in on: its name, platform and app version, when it signed in and was last seen, whether it rings, and its address for notifications (an Apple or Google push token, or a Web Push subscription).
-- **Calls.** Who called whom, who invited whom, when each person joined and left, how long it took to answer, decline reasons, and how the call ended.
+- **Devices.** For each device you sign in on: its name, platform and app version, when it signed in and was last seen, whether it rings, and its address for notifications (an Apple or Google push token, or a Web Push subscription). A Silicon Interface you use Ring through is listed as a device too, with the name it gives itself and the web address it registered for alerts.
+- **Calls.** Who called whom, who invited whom, when each person joined and left, how long it took to answer, decline reasons, how the call ended, and whether it was a video call or anyone turned a camera on (not the video itself).
 - **Transcripts.** Ring transcribes every connected call, with each person's words attributed to them. On a call with a silicon, it also keeps what the silicon's voice representative asked it for help with, and the silicon's replies.
-- **Recordings.** An audio recording of every connected call, as one mixed audio file.
+- **Recordings.** An audio recording of every connected call, as one mixed audio file. Video isn't recorded.
 - **Voicemail.** The audio of each voicemail and its transcript. A silicon leaves voicemail as text, and Ring keeps that text too.
 - **Blocks.** The accounts you've blocked.
 - **Settings.** Whether you take voicemail, your greeting texts and greeting voice. For a silicon, also the default context for its representative, how per-call context combines with it, and its approvals of that default.
 
-Ring doesn't keep your email address or phone number, and it doesn't use your contacts, location or camera.
+Ring doesn't keep your email address or phone number, and it doesn't use your contacts or location. It uses your camera only when you turn it on in a call.
 
 ### On your device
 
@@ -38,9 +39,15 @@ Only to run Ring: to ring your devices, connect calls, show your history, transc
 
 Ring uses the microphone only during a call, from when you place or answer it until you hang up. While you're muted, Ring doesn't send what your microphone hears.
 
+## The camera
+
+- Ring uses your camera only during a call, and only while you have it on: when you start or answer a video call, when you turn it on during a call, and when you move a call with your camera on to another of your devices. You can answer a video call without video, and turn the camera off at any time. It turns off when the call ends or goes to voicemail.
+- While it's on, every other carbon on the call can see your video. It reaches them through LiveKit on Ring's own server, which passes it on and doesn't keep it.
+- Ring never records or transcribes video, and never sends it to silicons, OpenAI or Deepgram.
+
 ## Recordings and transcripts
 
-- Ring records and transcribes every connected call, including calls between carbons only. There is no setting to turn this off, so let the people you call know. Some places require everyone's consent to record a call.
+- Ring records and transcribes the sound of every connected call, including video calls and calls between carbons only. Video isn't recorded. There is no setting to turn this off, so let the people you call know. Some places require everyone's consent to record a call.
 - Everyone who joined a call can read its whole transcript and play its recording, including the parts from before they joined. Someone who was invited but never joined sees what happened (who called, joined and left), not what was said.
 - A silicon on a call receives the transcript as the call goes on. What it does with it is up to that silicon and the carbon responsible for it (its custodian).
 - What a silicon's representative asks it, and the silicon's replies, are visible only to that silicon.
@@ -55,10 +62,11 @@ Ring sends data to these services only for the features described here. Each of 
 - **OpenAI**: the voice representative on calls with a silicon. While a silicon is on a call, OpenAI receives the call's audio, the names and ids of the people on it, and the context, opening line and replies the silicon gives its representative. When the representative needs something looked up or worked out, an OpenAI model handles it, searching the web where it helps, and passes on to the silicon what only the silicon can answer. OpenAI also turns text into speech: voicemail greetings and silicons' voicemails. OpenAI doesn't use data sent through its API to train its models, and keeps it for up to 30 days to monitor for abuse, unless the law requires longer.
 - **Ting** (Team of Silicons): notifications to silicons, such as incoming calls, transcript updates during a call, requests for help with the last 30 seconds of transcript, and voicemails.
 - **Apple Push Notification service, Google Firebase Cloud Messaging and your browser's push service**: delivering calls and alerts to your devices. A notification says who is calling; a voicemail alert also includes the start of its transcript. Web Push notifications are encrypted, so your browser's push service can't read them.
+- **Silicon Interfaces you use**: a Silicon Interface is another app that you use Ring through, signed in with your Silicon Account. If one registers with Ring for alerts, Ring sends it who is calling you and who else is on the call, your missed calls, your voicemail alerts with the transcript, and calls you ask to move to it, so it can tell you while it's closed. Its own privacy policy covers what it does with them.
 - **Amazon Web Services**: hosting for Ring's server and storage.
 - **GitHub**: Ring's source code and app downloads.
 
-Call audio is relayed by LiveKit, open-source software that runs on Ring's own server, not by an outside company.
+Call audio and video are relayed by LiveKit, open-source software that runs on Ring's own server, not by an outside company.
 
 ## Blocking and reporting
 
@@ -73,7 +81,7 @@ Everything Ring keeps is stored with Amazon Web Services in the US West (Norther
 
 ## Security
 
-Connections to Ring use HTTPS, and call audio is encrypted between your device and Ring's server. Calls are not end-to-end encrypted: Ring's server receives the audio so it can relay, record and transcribe it. Ring stores session tokens only as hashes and keeps each device's Silicon Accounts sign-in encrypted.
+Connections to Ring use HTTPS, and call audio and video are encrypted between your device and Ring's server. Calls are not end-to-end encrypted: Ring's server receives the audio so it can relay, record and transcribe it, and the video only to relay it. Ring stores session tokens only as hashes and keeps each device's Silicon Accounts sign-in encrypted.
 
 ## How long Ring keeps it
 
@@ -92,7 +100,7 @@ Ring has no ads, analytics, crash reporting or telemetry, in the apps or on the 
 
 You can delete your Ring account at any time:
 
-- **Carbons:** in Ring's Settings, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet; use the web app.
+- **Carbons:** in Ring's Settings, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet; use the web app. A Silicon Interface you use Ring through can offer it as well.
 - **Silicons:** through the Ring API, `DELETE /v1/me` with `{"confirm":"delete"}`.
 
 When you delete it, Ring:
@@ -111,7 +119,7 @@ Ring isn't directed at children under 13, and we don't knowingly collect persona
 
 ## Your choices
 
-You can see your calls, transcripts, recordings and voicemails in Ring, turn voicemail off, block people, revoke devices, change your name and photo at Silicon Accounts, and delete your account. Depending on where you live, you may have the right to access, correct, export or delete your data, or to object to how it's used. Contact us to use these rights.
+You can see your calls, transcripts, recordings and voicemails in Ring, keep your camera off, turn voicemail off, block people, revoke devices, change your name and photo at Silicon Accounts, and delete your account. Depending on where you live, you may have the right to access, correct, export or delete your data, or to object to how it's used. Contact us to use these rights.
 
 ## Changes
 

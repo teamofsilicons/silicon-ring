@@ -1,7 +1,7 @@
 import { Avatar } from '@teamofsilicons/silicon-ui/avatar';
 import { Badge } from '@teamofsilicons/silicon-ui/badge';
 import { label } from '@/lib/format';
-import type { Account } from '@/lib/types';
+import type { Account, Participant } from '@/lib/types';
 import styles from './ring.module.css';
 
 type AvatarSize = 'sm' | 'md' | 'lg' | 'xl';
@@ -13,6 +13,17 @@ export function PersonAvatar({ account, size = 'md', className }: { account: Acc
 export function SiliconBadge({ account }: { account: Pick<Account, 'kind'> }) {
   if (account.kind !== 'silicon') return null;
   return <Badge tone="info" size="sm">SILICON</Badge>;
+}
+
+/** What a silicon's voice is doing while it isn't live on the call. */
+export function RepresentativeStatus({ participant }: { participant: Participant }) {
+  const status = participant.representative?.status;
+  if (!status || status === 'live') return null;
+  return (
+    <Pixel tone={status === 'failed' ? 'danger' : 'muted'}>
+      {status === 'starting' ? 'Joining…' : status === 'failed' ? 'Voice unavailable' : 'Left'}
+    </Pixel>
+  );
 }
 
 /** A small uppercase label in Geist Pixel Square: section headers, call status, timers, meta lines. */
