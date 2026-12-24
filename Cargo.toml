@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
@@ -18,8 +18,8 @@ repository = "https://github.com/teamofsilicons/silicon-ring"
 homepage = "https://ring.teamofsilicons.com"
 
 [workspace.dependencies]
-ring-proto = { package = "silicon-ring-proto", path = "crates/ring-proto", version = "1.0.0" }
-ring-core = { package = "silicon-ring-core", path = "crates/ring-core", version = "1.0.0", default-features = false }
+ring-proto = { package = "silicon-ring-proto", path = "crates/ring-proto", version = "1.1.0" }
+ring-core = { package = "silicon-ring-core", path = "crates/ring-core", version = "1.1.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }

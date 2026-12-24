@@ -445,6 +445,31 @@ impl Client {
         .await
     }
 
+    /// `POST /v1/calls/{ringid}/handoff`: ask another of this account's devices to take the call.
+    pub async fn offer_handoff(&self, ringid: &str, device_id: &str) -> Result<OfferedHandoff> {
+        let body = OfferHandoff {
+            device_id: device_id.to_owned(),
+        };
+        self.request(
+            Method::POST,
+            &["v1", "calls", ringid, "handoff"],
+            Req::json(&body),
+        )
+        .await
+    }
+
+    /// `DELETE /v1/calls/{ringid}/handoff`: take back an offer, or turn one down.
+    pub async fn withdraw_handoff(&self, ringid: &str) -> Result<Call> {
+        let envelope: CallEnvelope = self
+            .request(
+                Method::DELETE,
+                &["v1", "calls", ringid, "handoff"],
+                Req::default(),
+            )
+            .await?;
+        Ok(envelope.call)
+    }
+
     pub async fn transcript(
         &self,
         ringid: &str,

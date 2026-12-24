@@ -8,6 +8,7 @@ use tokio::sync::OwnedMutexGuard;
 use tokio::task::AbortHandle;
 
 use crate::accounts::Accounts;
+use crate::calls::handoff::Offers;
 use crate::config::Config;
 use crate::db::Db;
 use crate::interface::InterfaceTokens;
@@ -37,6 +38,7 @@ pub struct App {
     pub timers: Timers,
     pub limiter: RateLimiter,
     pub interfaces: InterfaceTokens,
+    pub offers: Offers,
 }
 
 /// One async mutex per key (call id, session id), created on demand and dropped when unused.

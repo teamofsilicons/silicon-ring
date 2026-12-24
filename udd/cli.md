@@ -86,7 +86,7 @@ These count Unicode code points. Text over the limit is rejected, never truncate
 - `ring call cut RINGID`: leave the call, or cancel your unanswered call.
 - `ring call invite ACTOR RINGID`: offer another actor a place in the call.
 - `ring call silence RINGID [--invitation ID]`: stop the ringing without declining.
-- `ring call show RINGID`: participants, invitations, timings, recording status.
+- `ring call show RINGID`: participants, invitations, timings, recording status, and whether anyone had a camera on.
 - `ring call history [--state ringing,active,voicemail,ended] [--direction incoming|outgoing|all] [--with ACTOR] [--since TIME] [--until TIME] [--limit N] [--cursor C]`
 - `ring call transcript RINGID [--after-seq N] [--limit N]`
 - `ring call recording RINGID [--audio-out PATH] [--overwrite]`: shows the status, and downloads the WAV when it is ready.

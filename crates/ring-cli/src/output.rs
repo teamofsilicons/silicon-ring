@@ -170,6 +170,9 @@ pub fn call_details(call: &Call) -> String {
             length.unwrap_or_default()
         ));
     }
+    if call.video {
+        out.push("video      yes (silicons hear the call and don't see it)".into());
+    }
     if !call.participants.is_empty() {
         out.push("participants".into());
         out.extend(call.participants.iter().map(participant));

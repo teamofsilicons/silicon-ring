@@ -32,6 +32,8 @@ pub struct Config {
     pub s3_prefix: String,
     pub aws_region: String,
     pub web_dir: Option<PathBuf>,
+    /// Development only: Interface webhooks may go to private addresses and over http.
+    pub webhook_allow_private: bool,
 }
 
 pub struct ApnsConfig {
@@ -200,6 +202,7 @@ impl Config {
             s3_prefix: var("RING_S3_PREFIX").unwrap_or_default(),
             aws_region: var("AWS_REGION").unwrap_or_else(|| "us-west-1".into()),
             web_dir: var("RING_WEB_DIR").map(PathBuf::from),
+            webhook_allow_private: var("RING_WEBHOOK_ALLOW_PRIVATE").as_deref() == Some("1"),
         })
     }
 

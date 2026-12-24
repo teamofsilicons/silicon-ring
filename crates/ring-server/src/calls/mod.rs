@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod engine;
+pub mod handoff;
 
 use std::collections::{HashMap, HashSet};
 
@@ -47,6 +48,7 @@ pub struct CallRow {
     pub recording_status: RecordingStatus,
     pub recording_duration_ms: Option<i64>,
     pub recording_key: Option<String>,
+    pub video: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -187,7 +189,7 @@ impl CallData {
 }
 
 const CALL_COLUMNS: &str = "ringid, state, created_by, created_at, answered_at, ended_at, end_reason, voicemail_id, voicemail_reason, \
-     decline_reason, recording_status, recording_duration_ms, recording_key";
+     decline_reason, recording_status, recording_duration_ms, recording_key, video";
 
 fn row_to_call(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRow> {
     let state: String = r.get(1)?;
@@ -207,6 +209,7 @@ fn row_to_call(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRow> {
         recording_status: enum_from(&recording).unwrap_or(RecordingStatus::None),
         recording_duration_ms: r.get(11)?,
         recording_key: r.get(12)?,
+        video: r.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -326,6 +329,7 @@ pub fn device_ref(conn: &Connection, device_id: &str) -> rusqlite::Result<Device
         device_id: device_id.to_string(),
         name: row.as_ref().and_then(|r| r.name.clone()),
         platform: row.as_ref().and_then(|r| r.platform),
+        app: row.as_ref().and_then(|r| r.app_name()),
     })
 }
 
@@ -424,6 +428,7 @@ fn render_all(conn: &Connection, data: &CallData) -> rusqlite::Result<Call> {
             duration_ms: data.call.recording_duration_ms.map(|d| d.max(0) as u64),
         },
         voicemail_id: data.call.voicemail_id.clone(),
+        video: data.call.video,
     })
 }
 

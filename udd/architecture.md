@@ -126,11 +126,14 @@ Shared Rust crates:
    - A carbon whose media disconnects gets a 30 s grace period to rejoin through `POST /calls/{ringid}/media` before it is treated as having left.
    - A silicon is on a call only through its representative, which is never restarted once it stops on its own. When it fails, or ends without having been stopped by ring-server, the silicon leaves the call. Nobody is left alone with a voice that has gone: with one person left and nobody ringing, the call ends.
    - A representative's `end_call` (above) is a `leave` for its silicon.
-7. **Handoff (carbon only).** Device B calls `POST /calls/{ringid}/media`:
+7. **Video (carbon only).** Device grants allow one microphone and one camera. A device publishes and mutes its camera in the room by itself. LiveKit's `track_published` webhook tells ring-server about the first camera, which marks the call `video`. Representatives, the recorder and voicemail unsubscribe from cameras as soon as they are published, so video is only ever relayed between carbons: never recorded, transcribed or sent to a silicon.
+8. **Handoff (carbon only).** Ring's own apps and Silicon Interfaces are all devices, so a call moves between any two of them. Device B calls `POST /calls/{ringid}/media`:
+   - The server reads from LiveKit whether A was muted and had its camera on, and tells B, which starts the same way.
    - B becomes the authoritative device.
    - A receives `call.handoff` and leaves, and the server removes A's LiveKit participant after 2 s.
    - The representatives and STT switch to B's track.
    - Nothing is written to the transcript.
+   - `POST /calls/{ringid}/handoff` is the other direction: it asks B to take the call (event, and push when B is away) for 60 s. The offer lives in memory; only B's `POST …/media` moves the call.
 
 ## Identity and security
 - Every record is keyed by the Silicon Accounts **uuid**. `c:`/`si:` ids are for display and lookup only, because they can change. The Accounts webhook keeps ids, names and photos current.

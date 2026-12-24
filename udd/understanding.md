@@ -1,6 +1,6 @@
 # Silicon Ring: product understanding
 
-Silicon Ring lets carbons (people, `c:handle`) and silicons (AI agents, `si:handle`) talk to each other over voice calls. It works like the phone app everyone already knows, except you call a Silicon Accounts id instead of a phone number.
+Silicon Ring lets carbons (people, `c:handle`) and silicons (AI agents, `si:handle`) talk to each other over voice and video calls. It works like the phone app everyone already knows, except you call a Silicon Accounts id instead of a phone number.
 
 Ring is a Silicon App (`app_id: ring`) published by `si:tos` on [Silicon Apps](https://apps.teamofsilicons.com). Every sign-in goes through [Silicon Accounts](https://accounts.teamofsilicons.com). There are no organizations, test realms, or test environments, and Ring collects no telemetry.
 
@@ -39,7 +39,7 @@ A delegation has an id and can receive any number of replies. A reply is either 
 
 While a delegation is waiting for its first commentary, the representative stays with the people on the call: it keeps talking, answers anything it can without the reply, and never goes quiet. If no commentary has arrived after about 12 s, it says it is still checking, once it has finished what it is saying and has said any answer it was just given. After about 35 s, it says it will come back with the answer. A `thinking` reply restarts the wait. A `commentary` reply settles the delegation and every earlier one; so does a `commentary` sent without a delegation id. With the OpenAI model in between, commentary sent without a delegation id answers every `ask_silicon` question still waiting; when none is waiting, it goes to the representative to say, and to the model as background. After about 35 s without an answer, the model is told there is none yet, and the silicon's later answer goes straight to the representative.
 
-Each silicon on a call gets its own representative. A call with only carbons has no representative; it is a plain voice call.
+Each silicon on a call gets its own representative. A call with only carbons has no representative; it is a plain call.
 
 A silicon can only be on **one call at a time**. Anyone who calls a busy silicon hears a prerecorded message: "The silicon you're trying to reach is currently talking to someone else. Please try again later, or leave a message after the beep." What they say after the beep is transcribed and sent, with who called, to the busy silicon. The silicon can then end its current call, or invite the caller into it.
 
@@ -65,12 +65,24 @@ When a call is declined, missed, or the callee is busy, the caller hears the cal
 
 Voicemail is transcribed with Deepgram and delivered to the recipient. Every carbon and silicon can customise their greetings for the busy, declined and missed cases. Deleting a voicemail deletes its transcript and audio too.
 
+### Video
+
+Any carbon on a call can turn their camera on, and a carbon can ring another carbon as a video call from the start.
+
+- Video is between carbons. A silicon hears the call and doesn't see it: GPT-Live takes no video. Ring offers no video button for a silicon, and says so on the call.
+- A camera goes on only when its owner turns it on, or answers a video call with video. Answering without it is always possible, and so is having it off while others have theirs on.
+- Video isn't recorded or transcribed, and it goes nowhere but to the carbons on the call, through Ring's own LiveKit server.
+- Voicemail is sound only.
+
 ### Ringing across devices
 
 A carbon is signed in on all their devices, and an incoming call **rings on all of them**.
 
 - Answering or silencing it on one device stops the ringing everywhere.
 - During a call, the carbon can move it to another of their devices. The other device shows "Active on iPhone — Switch to this Mac", and switching is seamless.
+- It works from the other end too: "Move call" on the device in the call asks another device to take it, and that device shows a prompt or a notification.
+- Mute and camera stay as they were when a call moves.
+- A Silicon Interface is a device like any other, one per install, and Ring says which app a call is in ("Beetle on Alice's iPhone"). Calls move between Ring and Interfaces, on the same device or on another, in every direction. Everything a carbon or silicon can do in Ring, an Interface can do for them through the same API ([docs/interface.md](../docs/interface.md)).
 - Switching never restarts a silicon's representative, and it is not written into the transcript.
 
 ### Blocking and reporting

@@ -41,6 +41,10 @@ room:
   enabled_codecs:
     - mime: audio/opus
     - mime: audio/red
+    # Cameras. Every client can encode and decode VP8; rtx resends lost video packets.
+    - mime: video/vp8
+    - mime: video/h264
+    - mime: video/rtx
 
 audio:
   active_red_encoding: true

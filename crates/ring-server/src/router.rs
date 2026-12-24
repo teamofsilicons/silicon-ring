@@ -62,6 +62,10 @@ pub fn build(app: AppState) -> Router {
         )
         .route("/v1/calls/{ringid}/media", post(calls::media))
         .route(
+            "/v1/calls/{ringid}/handoff",
+            post(calls::offer_handoff).delete(calls::withdraw_handoff),
+        )
+        .route(
             "/v1/calls/{ringid}/transcript",
             get(transcript::get_transcript),
         )
@@ -147,6 +151,7 @@ fn cors(app: &AppState) -> CorsLayer {
             header::CONTENT_TYPE,
             HeaderName::from_static("x-ring-client"),
             HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static(crate::extract::DEVICE_HEADER),
         ])
         .max_age(Duration::from_secs(600))
 }
@@ -187,6 +192,7 @@ async fn meta(State(app): State<AppState>) -> Json<Meta> {
         voices: ring_proto::natural_voices(),
         default_voice: ring_proto::DEFAULT_VOICE.into(),
         webpush_public_key: app.config.vapid.as_ref().map(|v| v.public_key.clone()),
+        features: ring_proto::features::ALL.map(String::from).to_vec(),
     })
 }
 

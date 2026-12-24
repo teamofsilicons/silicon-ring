@@ -171,6 +171,9 @@ pub async fn livekit_webhook(
             "participant_left" | "participant_connection_aborted" => {
                 engine::media_left(&app, &event.room, identity)
             }
+            "track_published" if event.camera => {
+                engine::camera_published(&app, &event.room, identity).await
+            }
             _ => {}
         }
     }

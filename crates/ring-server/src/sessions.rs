@@ -42,13 +42,36 @@ pub struct SessionRow {
     pub last_seen_at: Option<i64>,
     pub expires_at: i64,
     pub revoked_at: Option<i64>,
+    /// A Silicon Interface's device (see `interface`).
+    pub interface: bool,
+    /// The name an Interface gave itself.
+    pub app: Option<String>,
 }
+
+impl SessionRow {
+    /// The app on this device, as `Device.app` names it.
+    pub fn app_name(&self) -> Option<String> {
+        if self.interface {
+            self.app.clone()
+        } else {
+            Some(RING_APP.to_string())
+        }
+    }
+}
+
+/// `Device.app` of Ring's own apps. No Interface may call itself this.
+const RING_APP: &str = "Ring";
 
 pub fn parse_platform(s: &str) -> Option<Platform> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
 }
 
-const SESSION_COLUMNS: &str = "s.device_id, s.account_uuid, s.name, s.platform, s.app_version, s.ring_enabled, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at";
+const SESSION_COLUMNS: &str = "s.device_id, s.account_uuid, s.name, s.platform, s.app_version, s.ring_enabled, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at, s.interface, s.app";
+
+/// A session still in use: not revoked, and either not expired or an Interface's that asked to be
+/// told about calls by webhook. `?2` is now.
+const LIVE: &str = "s.revoked_at IS NULL AND (s.expires_at > ?2 OR (s.webhook_until > ?2
+     AND EXISTS (SELECT 1 FROM push_tokens w WHERE w.device_id = s.device_id AND w.kind = 'webhook')))";
 
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
     let platform: Option<String> = row.get(3)?;
@@ -63,6 +86,8 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
         last_seen_at: row.get(7)?,
         expires_at: row.get(8)?,
         revoked_at: row.get(9)?,
+        interface: row.get::<_, i64>(10)? != 0,
+        app: row.get(11)?,
     })
 }
 
@@ -94,10 +119,10 @@ pub fn by_device(conn: &Connection, device_id: &str) -> rusqlite::Result<Option<
     .optional()
 }
 
-/// Live (not revoked, not expired) sessions of an account.
+/// Live sessions of an account.
 pub fn live_for_account(conn: &Connection, uuid: &str) -> rusqlite::Result<Vec<SessionRow>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {SESSION_COLUMNS} FROM sessions s WHERE s.account_uuid = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2 ORDER BY s.created_at"
+        "SELECT {SESSION_COLUMNS} FROM sessions s WHERE s.account_uuid = ?1 AND {LIVE} ORDER BY s.created_at"
     ))?;
     let rows = stmt.query_map(params![uuid, now_ms()], row_to_session)?;
     rows.collect()
@@ -130,6 +155,7 @@ pub fn render_device(
         name: row.name.clone(),
         platform: row.platform,
         app_version: row.app_version.clone(),
+        app: row.app_name(),
         created_at: time(row.created_at),
         last_seen_at: row.last_seen_at.map(time),
         online: app.hub.is_online(&row.device_id),
@@ -649,7 +675,20 @@ pub async fn revoke_account(
 /// `membership.signed_out` reports that one (or every) Accounts sign-in of an account ended, for
 /// example when Ring itself revoked one device. Each Ring session is its own sign-in, so only the
 /// sessions whose refresh token Accounts now reports inactive are ended.
+///
+/// Ring holds no refresh token of an Interface's, so it cannot tell whether that sign-in is the one
+/// that ended. An Interface is therefore told nothing more by webhook once the token Ring last saw
+/// expires, until it shows a live one again.
 pub async fn revoke_ended_sign_ins(app: &AppState, uuid: &str, signed_in_before: Option<i64>) {
+    let stopped = app.db.with(|c| {
+        c.execute(
+            "UPDATE sessions SET webhook_until = MIN(webhook_until, expires_at) WHERE account_uuid = ?1 AND interface = 1",
+            [uuid],
+        )
+    });
+    if let Err(error) = stopped {
+        tracing::error!(%error, "could not limit an Interface's webhooks after a sign-out");
+    }
     let devices: Vec<String> = app
         .db
         .with(|c| {
@@ -686,12 +725,21 @@ struct WebPushKeys {
     auth: String,
 }
 
-fn validate_push(reg: &PushRegistration) -> ApiResult<()> {
+/// Checks a registration and returns the token to store.
+fn check_push(app: &App, auth: &Auth, reg: &PushRegistration) -> ApiResult<String> {
     let token = reg.token.trim();
     if token.is_empty() || token.len() > 4096 {
         return Err(ApiError::invalid("push token is empty or too long."));
     }
     match reg.kind {
+        PushKind::Webhook => {
+            if !auth.session.interface {
+                return Err(ApiError::invalid(
+                    "The webhook push kind is for Silicon Interfaces.",
+                ));
+            }
+            return crate::webhook::store(app, token);
+        }
         PushKind::ApnsVoip | PushKind::Apns => {
             if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(ApiError::invalid("APNs tokens are hex strings."));
@@ -716,7 +764,25 @@ fn validate_push(reg: &PushRegistration) -> ApiResult<()> {
             }
         }
     }
-    Ok(())
+    Ok(token.to_string())
+}
+
+/// The name an Interface gives itself on its device.
+fn check_app(auth: &Auth, name: Option<String>) -> ApiResult<Option<String>> {
+    let Some(name) = clean(name) else {
+        return Ok(None);
+    };
+    if !auth.session.interface {
+        return Err(ApiError::invalid("app is for Silicon Interfaces."));
+    }
+    check_len("app", &name, limits::DEVICE_APP)?;
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::invalid("app must be plain text."));
+    }
+    if name.eq_ignore_ascii_case(RING_APP) {
+        return Err(ApiError::invalid("app must be your Interface's own name."));
+    }
+    Ok(Some(name))
 }
 
 pub async fn update_current(
@@ -728,6 +794,7 @@ pub async fn update_current(
     if let Some(name) = &name {
         check_len("name", name, limits::DEVICE_NAME)?;
     }
+    let app_name = check_app(&auth, update.app)?;
     if let Some(version) = &update.app_version
         && version.len() > 64
     {
@@ -747,26 +814,28 @@ pub async fn update_current(
             "Silicons are notified through Ting, not push.",
         ));
     }
-    if let Some(push) = &update.push {
-        if push.len() > 8 {
+    let push = match &update.push {
+        None => None,
+        Some(push) if push.len() > 8 => {
             return Err(ApiError::invalid("Too many push registrations."));
         }
-        for reg in push {
-            validate_push(reg)?;
-        }
-    }
+        Some(push) => Some(
+            push.iter()
+                .map(|reg| Ok((reg, check_push(&app, &auth, reg)?)))
+                .collect::<ApiResult<Vec<_>>>()?,
+        ),
+    };
     let device_id = auth.device_id().to_string();
     let now = now_ms();
     app.db.tx(|tx| -> rusqlite::Result<()> {
         tx.execute(
             "UPDATE sessions SET name = COALESCE(?2, name), platform = COALESCE(?3, platform), app_version = COALESCE(?4, app_version),
-               ring_enabled = COALESCE(?5, ring_enabled), last_seen_at = ?6 WHERE device_id = ?1",
-            params![device_id, name, update.platform.map(|p| p.as_str()), update.app_version, update.ring_enabled.map(|b| b as i64), now],
+               ring_enabled = COALESCE(?5, ring_enabled), last_seen_at = ?6, app = COALESCE(?7, app) WHERE device_id = ?1",
+            params![device_id, name, update.platform.map(|p| p.as_str()), update.app_version, update.ring_enabled.map(|b| b as i64), now, app_name],
         )?;
-        if let Some(push) = &update.push {
+        if let Some(push) = &push {
             tx.execute("DELETE FROM push_tokens WHERE device_id = ?1", [&device_id])?;
-            for reg in push {
-                let token = reg.token.trim();
+            for (reg, token) in push {
                 // A token belongs to one install; drop it from any older session that still holds it.
                 tx.execute("DELETE FROM push_tokens WHERE token = ?1 AND device_id != ?2", params![token, device_id])?;
                 let environment = match reg.kind {
@@ -872,11 +941,11 @@ pub struct PushTarget {
 }
 
 pub fn push_targets(conn: &Connection, uuid: &str) -> rusqlite::Result<Vec<PushTarget>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT s.device_id, s.platform, s.ring_enabled, p.kind, p.token, p.environment
-         FROM sessions s JOIN push_tokens p ON p.device_id = s.device_id
-         WHERE s.account_uuid = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2",
-    )?;
+             FROM sessions s JOIN push_tokens p ON p.device_id = s.device_id
+             WHERE s.account_uuid = ?1 AND {LIVE} AND (s.expires_at > ?2 OR p.kind = 'webhook')"
+    ))?;
     let rows = stmt.query_map(params![uuid, now_ms()], |r| {
         let platform: Option<String> = r.get(1)?;
         let kind: String = r.get(3)?;

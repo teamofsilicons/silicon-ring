@@ -19,6 +19,8 @@ use crate::util::{looks_like_session_token, now_ms, sha256_hex};
 pub const SESSION_COOKIE: &str = "ring_session";
 pub const LOGIN_COOKIE: &str = "ring_login";
 pub const CLIENT_HEADER: &str = "x-ring-client";
+/// Which of an Interface's installs is asking, with an Accounts access token.
+pub const DEVICE_HEADER: &str = "x-ring-device";
 
 /// `Json<T>` whose rejection is the contract's `400 invalid_input`.
 pub struct ApiJson<T>(pub T);
@@ -154,7 +156,7 @@ impl FromRequestParts<AppState> for Auth {
         if via_cookie && is_mutation(&parts.method) && !parts.headers.contains_key(CLIENT_HEADER) {
             return Err(ApiError::csrf());
         }
-        authenticate_any(app, &token, via_cookie).await
+        authenticate_any(app, &parts.headers, &token, via_cookie).await
     }
 }
 
@@ -169,11 +171,13 @@ pub fn is_mutation(method: &Method) -> bool {
 /// Bearer token.
 pub async fn authenticate_any(
     app: &AppState,
+    headers: &HeaderMap,
     token: &str,
     via_cookie: bool,
 ) -> Result<Auth, ApiError> {
     if !via_cookie && crate::interface::looks_like_access_token(token) {
-        return crate::interface::authenticate(app, token).await;
+        let install = crate::interface::install(headers)?;
+        return crate::interface::authenticate(app, token, install).await;
     }
     authenticate(app, token, via_cookie)
 }

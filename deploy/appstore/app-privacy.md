@@ -4,6 +4,8 @@ These are the answers for Silicon Ring 1.0 on iPhone and iPad, worked out from t
 
 This round changes no answer: no new data type, no new third party, and nothing used for tracking.
 
+1.1.0 adds video and changes no answer either. Video is relayed live through Ring's own LiveKit server to the people on the call and kept nowhere: it is not recorded, and the server-side participants refuse it (`refuse_video` in `crates/ring-media/src/room.rs`). Apple counts data as collected only when it is kept longer than it takes to serve the request in real time, so "Photos or Videos" stays unticked. What Ring keeps is whether a call had video (`calls.video`), part of the call history already declared.
+
 ## Short version
 
 | Question | Answer |

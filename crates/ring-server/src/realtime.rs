@@ -185,7 +185,7 @@ pub async fn ws(
     let Some((token, via_cookie)) = session_token(&headers) else {
         return ApiError::unauthenticated().into_response();
     };
-    let auth = match authenticate_any(&app, &token, via_cookie).await {
+    let auth = match authenticate_any(&app, &headers, &token, via_cookie).await {
         Ok(auth) => auth,
         Err(e) => return e.into_response(),
     };
@@ -226,6 +226,13 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
         .send(Message::Text(ready.as_ref().into()))
         .await
         .is_ok();
+    for event in crate::calls::handoff::waiting(&app, &uuid, &device_id) {
+        alive = alive
+            && sink
+                .send(Message::Text(frame(&event).as_ref().into()))
+                .await
+                .is_ok();
+    }
 
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
@@ -279,7 +286,7 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
                 break;
             },
             _ = introspect.tick() => {
-                if !check_live(&app, &device_id, &uuid).await || crate::interface::lapsed(&app, &device_id, &uuid) {
+                if !check_live(&app, &device_id, &uuid).await || crate::interface::lapsed(&app, &device_id) {
                     let revoked = frame(&Event::SessionRevoked {});
                     let _ = sink.send(Message::Text(revoked.as_ref().into())).await;
                     let _ = sink.send(Message::Close(Some(CloseFrame { code: 4401, reason: "session revoked".into() }))).await;

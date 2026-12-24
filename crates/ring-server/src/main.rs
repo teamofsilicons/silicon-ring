@@ -26,6 +26,7 @@ mod transcript;
 mod util;
 mod voicemail;
 mod web;
+mod webhook;
 mod webpush;
 
 use std::net::SocketAddr;
@@ -104,6 +105,7 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sy
         timers: app::Timers::default(),
         limiter: ratelimit::RateLimiter::default(),
         interfaces: interface::InterfaceTokens::default(),
+        offers: calls::handoff::Offers::default(),
         accounts,
         push,
         s3,

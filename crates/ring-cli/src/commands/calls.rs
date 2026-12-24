@@ -113,6 +113,8 @@ async fn init(
         context: context.context.clone(),
         context_mode: context.context_mode.map(Into::into),
         approval_id: None,
+        // Silicons have no camera; the server refuses video from them.
+        video: false,
     };
     let created = match signed.client.create_call(&request, Some(&key)).await {
         Ok(created) => created,

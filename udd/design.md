@@ -147,9 +147,21 @@ The Ring mark is concentric cream (#EDE8E0) rings around a cream dot on ink (#18
 - **Header:** the pixel-font call timer, and participants as large avatars with serif names. Whoever is speaking gets a soft concentric ring pulse.
 - **Live transcript** fills the middle. Lines enter at the bottom, move up and fade toward the top behind a gradient mask. Each line shows a pixel-font speaker label in textMuted, then the text in BDO Grotesk 16–18. Interim text is muted until final.
 - **Controls:** round 56–64 px buttons on surface or beige: mute (toggles to filled ink), speaker/route (mobile), add person (invite through the dialer), and hang up (filled danger). On phones, speaker switches between the earpiece (or a connected headset) and the loudspeaker and shows the actual route. A device with no earpiece, such as an iPad, shows speaker as on and disabled.
+- **Camera button** beside mute, on every call with another carbon (joined or ringing). Off is the resting state; on is filled ink. On phones a small flip-camera button sits on the self view.
+- **With any camera on** the call becomes a video call on screen:
+  - The videos replace the avatars: one fills the space, two to four share a grid, and more than that scroll. Whoever has no camera on is a tile with their avatar and name. Names sit in the tile's lower left corner; whoever is speaking gets a hairline accent outline.
+  - Your own camera is a small mirrored tile in a corner, which can be dragged on touch. Others see it unmirrored.
+  - The transcript shrinks to the last two lines over the bottom of the video, and opens in full with a **Transcript** button.
+  - On phones the sound moves to the loudspeaker unless a headset is connected, and the screen stays on.
+  - With a silicon on the call, a muted line says "Silicons hear this call but don't see video."
+- **Video is offered** next to Call wherever a carbon can be called (dialer, details, recents): a second button with a camera glyph. It is never offered for a silicon.
+- **An incoming video call** says "IS VIDEO CALLING" (with a camera glyph on system UI). Answering turns the camera on; "Answer without video" below does not.
+- **Move call** button (a phone and laptop glyph) opens a list of your other devices: "Shubham's Mac", "Beetle on Shubham's iPhone". Choosing one asks it to take the call: "Asking Shubham's Mac… **Cancel**", then "Moved to Shubham's Mac", or "Shubham's Mac didn't take the call".
 - **Handoff banner (beige):**
   - On the device that doesn't have the call: "On a call with Alice on iPhone · **Switch to this Mac**".
+  - On the device the call was offered to, over everything else: "Continue your call with Alice here? **Take call** · Not now", and a notification when the app is in the background.
   - On the device the call left: "Moved to Mac".
+- **Device names:** the device's name, with the app in front when it is not Ring: "Beetle on Shubham's iPhone". A call keeps mute and camera as they were when it moves.
 
 ### 6. Call details
 Participants, the outcome, decline reasons, a timeline in the style of the teamofsilicons.com writings timeline (hairline rail, dots, pixel-font times), the full transcript, and a recording player once it is ready.

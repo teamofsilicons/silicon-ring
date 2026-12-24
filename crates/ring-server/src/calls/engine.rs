@@ -6,9 +6,9 @@ use std::time::Duration;
 use ring_proto::internal::ToMedia;
 use ring_proto::{
     AcceptCall, AccountKind, Call, CallState, CallWithMedia, ContextAction, CreateCall,
-    CreatedCall, DeclineCall, EndReason, EntryKind, Event, InvitationState, InviteToCall,
-    InvitedCall, MediaGrant, Platform, RepresentativeStatus, RingingStoppedReason, VoicemailReason,
-    limits,
+    CreatedCall, DeclineCall, EndReason, EntryKind, Event, HandedOff, InvitationState,
+    InviteToCall, InvitedCall, MediaGrant, Platform, RepresentativeStatus, RingingStoppedReason,
+    VoicemailReason, limits,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -391,6 +391,7 @@ pub fn end_call_tx(
     });
     fx.delete_room = true;
     fx.call_ended = true;
+    app.offers.call_ended(ringid);
     app.timers.cancel_prefix(&format!("grace:{ringid}:"));
     app.timers.cancel(&format!("voicemail:{ringid}"));
     tracing::info!(ringid, reason = enum_str(&reason), "call ended");
@@ -567,6 +568,9 @@ pub async fn create(app: &AppState, auth: &Auth, req: CreateCall) -> ApiResult<C
     if !silicon && auth.session.platform == Some(Platform::Cli) {
         return Err(ApiError::forbidden("Carbons call from the Ring apps."));
     }
+    if silicon && req.video {
+        return Err(ApiError::invalid("Silicons call with voice only."));
+    }
     let start = clean(req.start);
     if let Some(start) = &start {
         check_len("start", start, limits::START)?;
@@ -633,8 +637,8 @@ pub async fn create(app: &AppState, auth: &Auth, req: CreateCall) -> ApiResult<C
         let busy = !hidden && !gone && callee.kind == AccountKind::Silicon && reserved_elsewhere(tx, &callee.uuid, &ringid)?;
         let now = now_ms();
         tx.execute(
-            "INSERT INTO calls (ringid, state, created_by, created_at) VALUES (?1, 'ringing', ?2, ?3)",
-            params![ringid, caller.uuid, now],
+            "INSERT INTO calls (ringid, state, created_by, created_at, video) VALUES (?1, 'ringing', ?2, ?3, ?4)",
+            params![ringid, caller.uuid, now, req.video as i64],
         )?;
         tx.execute(
             "INSERT INTO participants (ringid, account_uuid, state, joined_at, device_id, media_identity, rep_voice, rep_context, rep_start)
@@ -769,7 +773,7 @@ fn invitation_for<'a>(
     Ok(inv)
 }
 
-fn load_for(app: &AppState, ringid: &str, uuid: &str) -> ApiResult<CallData> {
+pub fn load_for(app: &AppState, ringid: &str, uuid: &str) -> ApiResult<CallData> {
     let data = app
         .db
         .with(|c| load(c, ringid))?
@@ -922,7 +926,11 @@ pub async fn accept(
     }
     let (_, call) =
         super::load_rendered(app, ringid, &account.uuid)?.ok_or_else(ApiError::internal)?;
-    Ok(CallWithMedia { call, media })
+    Ok(CallWithMedia {
+        call,
+        media,
+        handoff: None,
+    })
 }
 
 pub async fn decline(
@@ -1107,6 +1115,7 @@ fn leave_tx(
                 }
             }
             app.timers.cancel(&format!("grace:{ringid}:{uuid}"));
+            app.offers.take(ringid, uuid);
             let after = load(tx, ringid)?.ok_or_else(ApiError::internal)?;
             fx.media.push(ToMedia::RosterChanged {
                 ringid: ringid.to_string(),
@@ -1298,10 +1307,28 @@ pub async fn media(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<CallW
             tracing::error!(%error, "could not mint a media grant");
             ApiError::internal()
         })?;
+    let moving = participant.device_id.as_deref() != Some(device_id.as_str());
+    // Asked before anything changes: the old device leaves as soon as it hears of the handoff.
+    let before = match participant.media_identity.as_deref().filter(|_| moving) {
+        Some(identity) => app.livekit.on_device(ringid, identity).await,
+        None => None,
+    }
+    .unwrap_or_default();
     app.timers
         .cancel(&format!("grace:{ringid}:{}", account.uuid));
     let mut fx = Effects::default();
-    if participant.device_id.as_deref() != Some(device_id.as_str()) {
+    let mut handoff = None;
+    if moving {
+        let from = match participant.device_id.as_deref() {
+            Some(old) => Some(app.db.with(|c| super::device_ref(c, old))?),
+            None => None,
+        };
+        handoff = Some(HandedOff {
+            from,
+            muted: before.muted,
+            camera: before.camera,
+        });
+        app.offers.take(ringid, &account.uuid);
         let old_identity = participant.media_identity.clone();
         let device = app.db.with(|c| {
             c.execute(
@@ -1344,6 +1371,7 @@ pub async fn media(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<CallW
     Ok(CallWithMedia {
         call,
         media: Some(grant),
+        handoff,
     })
 }
 
@@ -1448,6 +1476,32 @@ pub async fn finish_voicemail(app: &AppState, ringid: &str) {
 pub fn media_joined(app: &AppState, ringid: &str, identity: &str) {
     if let Some((uuid, _)) = livekit::parse_carbon_identity(identity) {
         app.timers.cancel(&format!("grace:{ringid}:{uuid}"));
+    }
+}
+
+/// Someone turned a camera on: from now on the call counts as a video call.
+pub async fn camera_published(app: &AppState, ringid: &str, identity: &str) {
+    if livekit::parse_carbon_identity(identity).is_none() {
+        return;
+    }
+    let _guard = app.call_locks.lock(ringid).await;
+    let changed = app.db.with(|c| {
+        c.execute(
+            "UPDATE calls SET video = 1 WHERE ringid = ?1 AND video = 0 AND state != 'ended'",
+            [ringid],
+        )
+    });
+    drop(_guard);
+    match changed {
+        Ok(0) => {}
+        Ok(_) => {
+            let fx = Effects {
+                call_updated: true,
+                ..Default::default()
+            };
+            fx.apply(app, ringid).await;
+        }
+        Err(error) => tracing::error!(%error, "could not mark a video call"),
     }
 }
 

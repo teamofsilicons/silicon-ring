@@ -22,12 +22,16 @@ pub mod limits {
     pub const VOICEMAIL_TEXT: usize = 600;
     pub const GREETING: usize = 300;
     pub const DEVICE_NAME: usize = 80;
+    /// The name an Interface gives itself on its devices (`Device.app`).
+    pub const DEVICE_APP: usize = 40;
     /// Separator used when merging default and supplied context.
     pub const CONTEXT_SEPARATOR: &str = "\n\n";
 }
 
 /// Ringing timeout for every invitation.
 pub const RINGING_SECONDS: u64 = 60;
+/// How long an offer to move a call to another device stands (`POST /v1/calls/{ringid}/handoff`).
+pub const HANDOFF_OFFER_SECONDS: u64 = 60;
 /// Maximum recorded voicemail length.
 pub const VOICEMAIL_MAX_SECONDS: u64 = 120;
 
@@ -148,6 +152,8 @@ pub mod codes {
     pub const IDEMPOTENCY_CONFLICT: &str = "idempotency_conflict";
     pub const CALL_ENDED: &str = "call_ended";
     pub const INVITATION_EXPIRED: &str = "invitation_expired";
+    /// The device a call was offered to has no open socket and no way to be woken.
+    pub const DEVICE_OFFLINE: &str = "device_offline";
     pub const RATE_LIMITED: &str = "rate_limited";
     pub const DEPENDENCY_UNAVAILABLE: &str = "dependency_unavailable";
 }
@@ -233,6 +239,8 @@ pub enum PushKind {
     Apns,
     Fcm,
     Webpush,
+    /// A Silicon Interface's own backend, told over HTTPS (signed). Interface devices only.
+    Webhook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -264,6 +272,10 @@ pub struct Device {
     pub name: Option<String>,
     pub platform: Option<Platform>,
     pub app_version: Option<String>,
+    /// The app on this device: `Ring`, or the name a Silicon Interface gave itself. Absent from
+    /// older servers.
+    #[serde(default)]
+    pub app: Option<String>,
     pub created_at: Time,
     pub last_seen_at: Option<Time>,
     pub online: bool,
@@ -282,6 +294,9 @@ pub struct DeviceUpdate {
     pub platform: Option<Platform>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
+    /// An Interface's own name, for "On a call in <app>". Interface devices only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -406,6 +421,23 @@ pub struct Meta {
     pub voices: Vec<Voice>,
     pub default_voice: String,
     pub webpush_public_key: Option<String>,
+    /// What this server can do beyond the first v1 (see [`features`]). Absent from older servers.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+/// `Meta.features`.
+pub mod features {
+    /// Cameras: `video` on a call, and media grants that may publish one.
+    pub const VIDEO: &str = "video";
+    /// `POST` and `DELETE /v1/calls/{ringid}/handoff`, and `handoff` in a media response.
+    pub const HANDOFF: &str = "handoff";
+    /// One device per Interface install (`X-Ring-Device`).
+    pub const INTERFACE_DEVICES: &str = "interface_devices";
+    /// The `webhook` push kind.
+    pub const WEBHOOK: &str = "webhook";
+
+    pub const ALL: [&str; 4] = [VIDEO, HANDOFF, INTERFACE_DEVICES, WEBHOOK];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -532,6 +564,9 @@ pub struct DeviceRef {
     pub device_id: String,
     pub name: Option<String>,
     pub platform: Option<Platform>,
+    /// As in [`Device`]. Absent from older servers.
+    #[serde(default)]
+    pub app: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -614,6 +649,10 @@ pub struct Call {
     pub invitations: Vec<Invitation>,
     pub recording: RecordingSummary,
     pub voicemail_id: Option<String>,
+    /// Started as a video call, or someone turned a camera on during it. Absent from older
+    /// servers. Who has a camera on right now is in the LiveKit room, like who is muted.
+    #[serde(default)]
+    pub video: bool,
 }
 
 impl Call {
@@ -669,6 +708,9 @@ impl ContextMode {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateCall {
     pub to: String,
+    /// Ring as a video call. Only the invitation differs: any call can carry cameras.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -706,6 +748,41 @@ pub struct AcceptCall {
 pub struct CallWithMedia {
     pub call: Call,
     pub media: Option<MediaGrant>,
+    /// Set when `POST …/media` moved the call here from another device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandedOff>,
+}
+
+/// How the call was on the device it just moved from, for the new device to start the same way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandedOff {
+    pub from: Option<DeviceRef>,
+    /// The microphone was muted there. Start muted.
+    pub muted: bool,
+    /// The camera was on there. Start with the camera on.
+    pub camera: bool,
+}
+
+/// `POST /v1/calls/{ringid}/handoff`: offer the call to another of your devices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OfferHandoff {
+    pub device_id: String,
+}
+
+/// An offer to continue a call on the device `to`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandoffOffer {
+    pub ringid: String,
+    /// The device carrying the call, or the one that offered when none does yet.
+    pub from: DeviceRef,
+    pub to: DeviceRef,
+    pub expires_at: Time,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OfferedHandoff {
+    pub call: Call,
+    pub offer: HandoffOffer,
 }
 
 /// `POST /v1/calls/{ringid}/decline`.
@@ -1261,6 +1338,13 @@ pub enum Event {
         #[serde(default)]
         device: Option<DeviceRef>,
     },
+    /// One of the account's devices offered the call to another (`offer.to`), which can take it
+    /// with `POST /v1/calls/{ringid}/media`.
+    #[serde(rename = "call.handoff_offered")]
+    CallHandoffOffered { call: Call, offer: HandoffOffer },
+    /// The offer was turned down or taken back; `by` is the device that did.
+    #[serde(rename = "call.handoff_withdrawn")]
+    CallHandoffWithdrawn { ringid: String, by: DeviceRef },
     #[serde(rename = "call.ended")]
     CallEnded { call: Call },
     #[serde(rename = "transcript.entry")]
@@ -1297,6 +1381,8 @@ impl Event {
             Event::CallUpdated { .. } => "call.updated",
             Event::CallRingingStopped { .. } => "call.ringing_stopped",
             Event::CallHandoff { .. } => "call.handoff",
+            Event::CallHandoffOffered { .. } => "call.handoff_offered",
+            Event::CallHandoffWithdrawn { .. } => "call.handoff_withdrawn",
             Event::CallEnded { .. } => "call.ended",
             Event::TranscriptEntry { .. } => "transcript.entry",
             Event::TranscriptPartial { .. } => "transcript.partial",
@@ -1314,9 +1400,11 @@ impl Event {
         match self {
             Event::CallIncoming { call, .. }
             | Event::CallUpdated { call }
+            | Event::CallHandoffOffered { call, .. }
             | Event::CallEnded { call } => Some(&call.ringid),
             Event::CallRingingStopped { ringid, .. }
             | Event::CallHandoff { ringid, .. }
+            | Event::CallHandoffWithdrawn { ringid, .. }
             | Event::TranscriptEntry { ringid, .. }
             | Event::TranscriptPartial { ringid, .. } => Some(ringid),
             Event::DelegationCreated { delegation } => Some(&delegation.ringid),
@@ -1362,6 +1450,16 @@ pub struct PushParticipant {
     pub display_name: Option<String>,
 }
 
+impl PushParticipant {
+    /// Display name if known, otherwise the id.
+    pub fn label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.id)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PushPayload {
@@ -1372,6 +1470,20 @@ pub enum PushPayload {
         call_uuid: String,
         from: PushPerson,
         participants: Vec<PushParticipant>,
+        expires_at: Time,
+        /// Rings as a video call. Absent from older servers.
+        #[serde(default)]
+        video: bool,
+    },
+    /// Another of the account's devices offers its call to the device this push went to.
+    #[serde(rename = "call.handoff")]
+    CallHandoff {
+        ringid: String,
+        /// The device carrying the call.
+        device: DeviceRef,
+        /// The others on the call.
+        participants: Vec<PushParticipant>,
+        video: bool,
         expires_at: Time,
     },
     #[serde(rename = "call.cancelled")]

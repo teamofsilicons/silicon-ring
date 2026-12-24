@@ -63,13 +63,14 @@ For `text_too_long`, `details` is `{"field","limit","length"}`. Lengths count Un
 ### Device
 Each signed-in session is one device.
 ```json
-{"device_id":"dev_01k8…","name":"Shubham's iPhone","platform":"ios","app_version":"1.0.0",
+{"device_id":"dev_01k8…","name":"Shubham's iPhone","platform":"ios","app_version":"1.0.0","app":"Ring",
  "created_at":"…","last_seen_at":"…","online":true,"ring_enabled":true,"current":true,
  "push":[{"kind":"apns_voip","environment":"production"}]}
 ```
 - `platform` is one of `ios`, `ipados`, `macos`, `android`, `windows`, `linux`, `web`, `cli`.
 - A silicon's devices are always `cli`. Only silicons may use `cli`.
-- `push[].kind` is one of `apns_voip`, `apns`, `fcm`, `webpush`.
+- `app` is `"Ring"` on Ring's own apps, and on a Silicon Interface's device the name the Interface gave itself (`null` until it does). Older servers send none.
+- `push[].kind` is one of `apns_voip`, `apns`, `fcm`, `webpush`, `webhook` (Interfaces only).
 - Push tokens are never returned.
 
 ### Call
@@ -84,9 +85,11 @@ Each signed-in session is one device.
   "participants":[Participant],
   "invitations":[Invitation],
   "recording":{"status":"none","duration_ms":null},
-  "voicemail_id":null
+  "voicemail_id":null,
+  "video":false
 }
 ```
+- `video` is `true` once the call was started as a video call or anyone turned a camera on during it, and stays `true`. Who has a camera on right now is in the LiveKit room, like who is muted. Older servers send none.
 - `state` is one of `ringing`, `active`, `voicemail`, `ended`.
 - `end_reason` is one of `completed`, `cancelled`, `declined`, `missed`, `busy`, `failed`, `server_restart`.
 - `direction` is `outgoing` or `incoming`, relative to the viewer.
@@ -96,12 +99,12 @@ Each signed-in session is one device.
 Participants are the people who have joined. Callers join at creation; callees join on accept.
 ```json
 {"account":{Account},"state":"joined","joined_at":"…","left_at":null,"invited_by":null,
- "device":{"device_id":"dev_…","name":"Shubham's iPhone","platform":"ios"},
+ "device":{"device_id":"dev_…","name":"Shubham's iPhone","platform":"ios","app":"Ring"},
  "representative":null,
  "media_identity":"carbon:<uuid>:dev_…"}
 ```
 - `state` is `joined` or `left`.
-- `device` is set for carbons: it is the device that carries their audio. It is `null` until a device connects.
+- `device` is set for carbons: it is the device that carries their audio and video, with the `app` as in [Device](#device). It is `null` until a device connects. Your own participant's `device` is how each of your devices and Interfaces knows that you are on a call, and where.
 - `representative` is set for silicons: `{"status":"starting"|"live"|"failed"|"ended","voice":"gleam"}`.
 - `media_identity` is the participant's current LiveKit identity, or `null`. Clients use it to match LiveKit speakers to accounts.
 
@@ -118,7 +121,9 @@ Participants are the people who have joined. Callers join at creation; callees j
 ```json
 {"url":"wss://backend.ring.teamofsilicons.com","token":"<LiveKit JWT>","room":"ring_…","identity":"carbon:<uuid>:dev_…","expires_at":"…","preroll_to":"ring:recorder"}
 ```
-Connect with any LiveKit SDK using `url` and `token`. Publish exactly one microphone track and subscribe to all audio. The token is valid for joining for 10 minutes.
+Connect with any LiveKit SDK using `url` and `token`. Publish exactly one microphone track, and at most one camera track (source `camera`). Subscribe to every audio track, and to the camera tracks you show. The token is valid for joining for 10 minutes.
+
+**Video.** Any carbon on any call may turn a camera on or off at any time; it needs nothing from the server. Use VP8 (every client decodes it; H.264 is also accepted) with simulcast, at most 1280×720 at 30 frames a second. Turn the camera off with the SDK's camera switch (a muted or unpublished track both mean off). Screen sharing is not allowed. Silicons hear a call but do not see it, and Ring neither records nor transcribes video. A call in voicemail takes sound only: turn the camera off.
 
 `preroll_to` is present when the call is already in progress (an answer, or a rejoin). The device should then start its microphone as it connects. Before publishing the track, it opens a LiveKit byte stream to that identity on topic `lk.agent.pre-connect-audio-buffer`, with attributes `sampleRate` and `channels`. It streams the microphone's 16-bit little-endian PCM there, from the moment it answered until its track is first subscribed plus 0.6 s, or at most 4 s after publishing. Ring puts that audio in front of the track in the recording, the transcript and what a silicon's representative hears, so first words are not lost while the call connects. A muted device sends none.
 
@@ -196,8 +201,10 @@ Returns `{"status":"ok","app":"ring","version":"1.0.0"}`.
  "limits":{"context":400,"start":100,"message":160,"decline_reason":200,"voicemail_text":600,"greeting":300},
  "ringing_seconds":60,"voicemail_max_seconds":120,
  "voices":[{"id":"gleam","name":"Gleam","description":"Bright and friendly"}],"default_voice":"gleam",
- "webpush_public_key":"B…"}
+ "webpush_public_key":"B…",
+ "features":["video","handoff","interface_devices","webhook"]}
 ```
+`features` names what this server has beyond the first v1. Older servers send none.
 
 ## Authentication
 
@@ -262,10 +269,11 @@ An Interface that lists the app ID `ring` gets `apps["ring"].access_token` from 
 - A Bearer value shaped like a JWT is treated as an Accounts token; anything else is a Ring session token, as before.
 - The server checks the signature (EdDSA, against `GET {accounts_url}/.well-known/jwks.json`), the audience (`ring`) and the expiry. It then introspects the token with Ring's app credentials and requires `active`, `token_type: "access_token"`, `client_id: "ring"` and the same `sub`. A token that passed is remembered by hash for 60 s.
 - Errors: `401 unauthenticated` for a token that is not Ring's. `401 session_expired` for one that expired or is no longer active. `503 dependency_unavailable` when Accounts cannot be asked.
-- Carbons and silicons are both accepted. Each account has one **Interface device** for all Interfaces: `device_id` is derived from the account uuid, `name` starts as `"Silicon Interface"`, `platform` is `null`. It has no Ring session token and no stored refresh token. Its expiry is the latest token expiry seen.
+- Carbons and silicons are both accepted. Each install of an Interface is one **Interface device**: the request names the install with the header `X-Ring-Device: <key>`, a stable key the Interface chose (8–128 letters, digits, `-`, `_`, `.` or `:`; anything else is `400 invalid_input`). `device_id` is derived from the account uuid and the key, `name` starts as `"Silicon Interface"`, `platform` and `app` as `null`. Without the header, the account has one shared Interface device for everything, as before. The key proves nothing; the token does. An account can have 50 (`409 conflict` beyond that).
+- An Interface device has no Ring session token and no stored refresh token. Its expiry is the latest token expiry seen. With a `webhook` push registration it stays listed and reachable for 30 days after the last token, or until that token expires if Accounts reports a sign-out of the account (`membership.signed_out`) in the meantime.
 - `DELETE /v1/session`, or deleting the device from another one, revokes it. Tokens issued (`iat`) at or before that moment get `401 session_expired`; a token issued later restores it.
 - The first accepted token puts the account on Ring, as a sign-in does. An account that deleted its Ring account gets `403 forbidden` until it signs in to Ring itself.
-- Not available with an Accounts token: `DELETE /v1/me` (`401 unauthenticated`), and `POST /v1/notifications` (`401 session_expired`, since the device has no refresh token to register Ting with).
+- Every route is available with an Accounts token. `POST /v1/notifications` registers Ting with the token sent. `DELETE /v1/me` deletes the Ring account as it does from Ring's own apps; repeating it answers `204` while the token lives.
 - On `GET /v1/ws`, an Interface device's socket gets `session.revoked` and `4401` once its expiry has passed (checked every 10 min).
 
 ### Session endpoints
@@ -297,6 +305,8 @@ Updates the calling device. Every field is optional:
 ```
 - `push` replaces this device's push tokens. Send `[]` to clear them.
 - `environment` is `sandbox` or `production`, as given by the app's embedded provisioning profile.
+- `app` (Interfaces only, up to 40 characters) is the Interface's own name. People see it wherever a call says which device it is on, for example "Beetle on Shubham's iPhone". It cannot be `Ring`.
+- A `webhook` token (Interfaces only) is the JSON string `{"url":"https://…","secret":"<32–256 characters>"}`: see [Webhooks to Interfaces](#webhooks-to-interfaces). The url must be https on a public address.
 - A `webpush` token is the JSON string of the browser's `PushSubscription` (`{"endpoint","keys":{"p256dh","auth"}}`).
 - Silicons are notified through Ting, not push. A silicon device may only send `"push":[]`, and only `"platform":"cli"`; anything else returns `400 invalid_input`. Carbons may not use `cli`.
 
@@ -347,8 +357,9 @@ Reporting has no endpoint: the apps open an email to lords@teamofsilicons.com wi
 
 Request:
 ```json
-{"to":"c:alice","start":"Hi Alice!","context":"Discuss the launch.","context_mode":"append","approval_id":"apr_…"}
+{"to":"c:alice","video":false,"start":"Hi Alice!","context":"Discuss the launch.","context_mode":"append","approval_id":"apr_…"}
 ```
+- `video: true` rings as a video call. It is for carbon callers (`400 invalid_input` from a silicon) and only changes the invitation: `call.video` is `true` from the start, so devices ring as for a video call. The caller turns its camera on itself. Calling a silicon with it is allowed; silicons don't see video.
 - `start`, `context`, `context_mode` and `approval_id` are for silicons only. Carbons must omit them.
 - A carbon's calling device becomes its device on the call.
 
@@ -438,9 +449,34 @@ Any joined participant may invite. Returns `201 {"call":{Call},"invitation":{Inv
 
 ### `POST /v1/calls/{ringid}/media` (carbons)
 
-Returns a media grant for **this** device, as `{"call":{Call},"media":{MediaGrant}}`. Use it to:
+Returns a media grant for **this** device, as `{"call":{Call},"media":{MediaGrant},"handoff":{HandedOff}}`. Use it to:
 - **rejoin** after a reconnect;
-- **hand the call off** to this device when it is active on another of your devices. The old device receives `call.handoff` and must disconnect.
+- **take the call over** from another of your devices, which may run Ring's own app or an Interface. The old device receives `call.handoff` and must disconnect.
+
+`handoff` is present only when the call moved here from another device:
+```json
+{"from":{"device_id":"dev_…","name":"Shubham's iPhone","platform":"ios","app":"Ring"},"muted":false,"camera":true}
+```
+Start the same way: with the microphone muted when `muted`, and with the camera on when `camera`. Taking over needs nothing from the old device, so it also works when that device is locked, crashed or out of reach.
+
+### `POST /v1/calls/{ringid}/handoff` (carbons)
+
+Request: `{"device_id":"dev_…"}`, one of your own devices (`GET /v1/devices`).
+
+Offers the call to that device: "Move this call to my Mac". Nothing moves until that device takes it with `POST /v1/calls/{ringid}/media`. Any of your devices may offer, not only the one on the call. Response `200`:
+```json
+{"call":{Call},"offer":{"ringid":"ring_…","from":{DeviceRef},"to":{DeviceRef},"expires_at":"…"}}
+```
+- `from` is the device on the call, `to` the one asked. Both look like a participant's `device`.
+- All your devices get `call.handoff_offered`. The device asked shows a prompt to take the call; it is also woken by push (`call.handoff`) when it has no open socket, and iPhones, iPads and Android phones always are.
+- An offer stands for 60 s. A new one on the same call replaces it. It is over at `expires_at`, on `call.handoff` (some device took the call), on `call.handoff_withdrawn`, and when you leave or the call ends.
+- A device that connects while an offer to it stands gets `call.handoff_offered` right after `ready`.
+
+Errors: `404 not_found` (no such device of yours), `409 device_offline` (it has no open socket and no push registration to wake it), `409 conflict` (the call is already there, or is in voicemail), `409 call_ended`, `403 not_participant`.
+
+### `DELETE /v1/calls/{ringid}/handoff` (carbons)
+
+Takes the offer back (from the offering device) or turns it down (from the device asked). Your devices get `call.handoff_withdrawn`. Returns `{"call":{Call}}`, also when no offer stands.
 
 ### `GET /v1/calls/{ringid}/transcript?after_seq=0&limit=200`
 
@@ -563,7 +599,9 @@ Every server frame looks like this:
 | `call.incoming` | `{"call","invitation"}` | every device of the invitee |
 | `call.updated` | `{"call"}` | all devices of participants and invitees, on any change |
 | `call.ringing_stopped` | `{"ringid","invitation_id","reason","from":Account}`; `reason`: `accepted_elsewhere`, `declined`, `silenced`, `cancelled`, `missed`. `from` is the invitation's caller, so a missed-call notice needs no cached call. | the invitee's devices |
-| `call.handoff` | `{"ringid","device_id","device":{"device_id","name","platform"}}`: the new active device | the account's devices; the old device must disconnect its media |
+| `call.handoff` | `{"ringid","device_id","device":{"device_id","name","platform","app"}}`: the new active device | the account's devices; the old device must disconnect its media |
+| `call.handoff_offered` | `{"call","offer"}`, as `POST /v1/calls/{ringid}/handoff` returns | the account's devices; `offer.to` is the one asked |
+| `call.handoff_withdrawn` | `{"ringid","by":DeviceRef}`: the device that took the offer back or turned it down | the account's devices |
 | `call.ended` | `{"call"}` | participants and invitees |
 | `transcript.entry` | `{"ringid","entry"}` | joined participants (private entries only to their owner) |
 | `transcript.partial` | `{"ringid","speaker":Account,"segment_id","text"}` | joined participants (interim speech, not stored) |
@@ -574,7 +612,7 @@ Every server frame looks like this:
 | `session.revoked` | `{}` | that device, which then closes |
 
 Notes on events:
-- `call.handoff`: show "Moved to <device.name>" on the old device, and "On a call with X on <device.name> · Switch to this <device>" on the others. Fall back to a platform word only when `name` is `null`. Older servers send no `device`.
+- `call.handoff`: show "Moved to <device.name>" on the old device, and "On a call with X on <device.name> · Switch to this <device>" on the others. Name a device by its `name`, with the `app` in front when that is not `Ring` ("Beetle on Shubham's iPhone"; just "Beetle" when `name` is `null` or `"Silicon Interface"`). Fall back to a platform word only when neither is known. Older servers send no `device`.
 - `call.ringing_stopped`: older servers send no `from`.
 - `device.updated` goes to every device of the account, so `current` is always `false` in it. Each client decides "current" itself by comparing `device_id` with its own (from `ready` or `GET /v1/me`).
 
@@ -604,24 +642,38 @@ FCM data differs in three ways:
 
 ```json
 {"type":"call.incoming","ringid":"ring_…","invitation_id":"inv_…","call_uuid":"…","from":{"uuid","id","kind","display_name","pfp_url"},
- "participants":[{"uuid","id","kind","display_name"}],"expires_at":"…"}
+ "participants":[{"uuid","id","kind","display_name"}],"expires_at":"…","video":false}
+{"type":"call.handoff","ringid":"ring_…","device":{DeviceRef},"participants":[…],"video":true,"expires_at":"…"}
 {"type":"call.cancelled","ringid":"ring_…","invitation_id":"inv_…","call_uuid":"…","reason":"accepted_elsewhere"}
 {"type":"call.missed","ringid":"ring_…","from":{…}}
 {"type":"voicemail.received","voicemail_id":"vm_…","from":{…},"transcript":"…"}
 ```
 - `from` is the caller (the inviter, for an invitation to a call in progress). `kind` is `carbon` or `silicon`.
-- `participants` are the people already on the call.
+- `participants` are the people already on the call. In `call.handoff` they are the others on it, and `device` is the device it is on now.
+- `call.handoff` goes only to the device a call was offered to. Opening it takes the call with `POST /v1/calls/{ringid}/media`. Older clients ignore it.
 - `call.cancelled` goes only to the devices that were sent that invitation's `call.incoming` push (except the device that answered or declined). A device with ringing off, or a browser that was online and rang through its WebSocket, gets none.
-- Older servers send no `kind` in `from`, and no `uuid` or `kind` in `participants`.
+- Older servers send no `kind` in `from`, no `uuid` or `kind` in `participants`, and no `video`.
 
 How each channel carries them:
 
 | Channel | Payloads | Delivery |
 |---|---|---|
 | APNs VoIP (`apns-push-type: voip`, topic `com.teamofsilicons.ring.voip`) | `call.incoming` and `call.cancelled` only | — |
-| APNs alert (topic `com.teamofsilicons.ring`) | `call.missed`, `voicemail.received`, and `call.incoming` for macOS | macOS `call.incoming` uses `interruption-level: time-sensitive` and category `RING_CALL` |
-| FCM | all four | high priority, data-only, `ttl` 60 s for calls |
-| Web Push | all four | `TTL: 60`, `Urgency: high` |
+| APNs alert (topic `com.teamofsilicons.ring`) | `call.missed`, `voicemail.received`, `call.handoff`, and `call.incoming` for macOS | `call.handoff` is time-sensitive with category `RING_HANDOFF`. macOS `call.incoming` uses `interruption-level: time-sensitive` and category `RING_CALL` |
+| FCM | all five | high priority, data-only, `ttl` 60 s for calls |
+| Web Push | all five | `TTL: 60`, `Urgency: high` |
+| Webhook (Interfaces) | all five | see below |
+
+### Webhooks to Interfaces
+
+An Interface that registered a `webhook` push on its device (`PUT /v1/devices/current`) gets the same payloads at its url, so it can ring, or show an alert, for a person who has it closed. The body is the payload with three more fields:
+```json
+{"type":"call.incoming", …, "account_uuid":"<whose device>","device_id":"dev_…","delivery_id":"whk_…"}
+```
+- `call.incoming` and `call.handoff` are sent only when that device has no open socket, like Web Push. `call.cancelled` goes to every device whose webhook got the `call.incoming`. `call.missed` and `voicemail.received` are always sent.
+- `X-Ring-Timestamp` is the time of sending in Unix seconds. `X-Ring-Signature` is `v1=` and the hex HMAC-SHA256 of `<timestamp>.<raw body>` with the secret as key. Check it, in constant time, and refuse a timestamp more than 5 minutes off.
+- Answer `2xx` within 10 s. A timeout, `429` or `5xx` is retried twice within a few seconds with the same `delivery_id`; `410` removes the registration; anything else is dropped. Redirects are not followed.
+- ring-server connects only to public addresses.
 
 ## Ting (to silicons)
 

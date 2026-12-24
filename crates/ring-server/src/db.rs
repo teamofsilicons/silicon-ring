@@ -408,6 +408,18 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (invitation_id, device_id, kind)
     );
     "#,
+    // 4: video calls, and one device per Interface install.
+    r#"
+    -- 1 when the call started as a video call or someone turned a camera on during it.
+    ALTER TABLE calls ADD COLUMN video INTEGER NOT NULL DEFAULT 0;
+
+    -- 1 for a Silicon Interface's device: no Ring session token exists for it.
+    ALTER TABLE sessions ADD COLUMN interface INTEGER NOT NULL DEFAULT 0;
+    -- The name the Interface gave itself.
+    ALTER TABLE sessions ADD COLUMN app TEXT;
+    -- Until when the Interface's webhook may still be told about calls, past its last token.
+    ALTER TABLE sessions ADD COLUMN webhook_until INTEGER;
+    "#,
 ];
 
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {

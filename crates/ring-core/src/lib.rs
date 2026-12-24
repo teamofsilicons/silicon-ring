@@ -5,6 +5,7 @@
 //! - [`auth`]: PKCE and a loopback redirect receiver for desktop carbon sign-in.
 //! - [`media`] (feature `media`): join a call's LiveKit room with platform audio (mic + speaker,
 //!   echo cancellation), mute, pick devices, observe speakers.
+//! - [`video`] (feature `media`): send this device's camera and receive the others' as frames.
 //!
 //! The CLI uses this crate without `media`; the Linux app and `ring-ffi` (Windows) enable it.
 
@@ -16,6 +17,8 @@ pub mod events;
 #[cfg(feature = "media")]
 pub mod media;
 mod tls;
+#[cfg(feature = "media")]
+pub mod video;
 
 pub use client::{CallFilter, Client, VoicemailFilter};
 

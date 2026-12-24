@@ -8,13 +8,13 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use ring_proto::{
     AcceptCall, Call, CallEnvelope, CallState, CallWithMedia, CreateCall, CreatedCall, DeclineCall,
-    InviteToCall, InvitedCall, Items, LeaveVoicemail, Page, RecentPerson, Recording,
-    RecordingStatus, SilenceCall, Time, Voicemail,
+    InviteToCall, InvitedCall, Items, LeaveVoicemail, OfferHandoff, OfferedHandoff, Page,
+    RecentPerson, Recording, RecordingStatus, SilenceCall, Time, Voicemail,
 };
 use rusqlite::params_from_iter;
 use serde::Deserialize;
 
-use super::{engine, load, render};
+use super::{engine, handoff, load, render};
 use crate::accounts;
 use crate::app::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -91,6 +91,27 @@ pub async fn media(
     Path(ringid): Path<String>,
 ) -> ApiResult<Json<CallWithMedia>> {
     Ok(Json(engine::media(&app, &auth, &ringid).await?))
+}
+
+pub async fn offer_handoff(
+    State(app): State<AppState>,
+    auth: Auth,
+    Path(ringid): Path<String>,
+    ApiJson(req): ApiJson<OfferHandoff>,
+) -> ApiResult<Json<OfferedHandoff>> {
+    Ok(Json(
+        handoff::offer(&app, &auth, &ringid, req.device_id.trim()).await?,
+    ))
+}
+
+pub async fn withdraw_handoff(
+    State(app): State<AppState>,
+    auth: Auth,
+    Path(ringid): Path<String>,
+) -> ApiResult<Json<CallEnvelope>> {
+    Ok(Json(CallEnvelope {
+        call: handoff::withdraw(&app, &auth, &ringid).await?,
+    }))
 }
 
 pub async fn leave_voicemail(

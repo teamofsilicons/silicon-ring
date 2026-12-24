@@ -1,5 +1,5 @@
-//! Call audio through LiveKit (feature `media`): one microphone track published, every remote
-//! audio track played. Uses LiveKit's `PlatformAudio` (WASAPI on Windows, PulseAudio/ALSA on
+//! Call media through LiveKit (feature `media`): one microphone track published, every remote
+//! audio track played, and cameras through [`crate::video`]. Uses LiveKit's `PlatformAudio` (WASAPI on Windows, PulseAudio/ALSA on
 //! Linux, CoreAudio on macOS) with WebRTC echo cancellation, noise suppression and AGC. The
 //! platform module captures at the device's own rate and WebRTC encodes mono Opus at 48 kHz;
 //! the SDK has no capture-rate setting.
@@ -13,7 +13,8 @@
 //! libwebrtc's Objective-C categories and one of its static initializers aborts before `main`. A
 //! library's build script cannot pass this on to the binaries that use it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -25,6 +26,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::proto::MediaGrant;
+use crate::video::{self, CameraFeed, FrameSink};
 use crate::{Error, Result};
 
 /// An audio device as reported by the platform.
@@ -35,7 +37,7 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct MediaOptions {
     /// Input device id (None = system default).
     pub input_device: Option<String>,
@@ -43,6 +45,8 @@ pub struct MediaOptions {
     pub output_device: Option<String>,
     /// Start muted.
     pub muted: bool,
+    /// Where remote camera frames go. Without it no video is received at all.
+    pub frames: Option<FrameSink>,
 }
 
 /// Connection state of the call media.
@@ -77,6 +81,11 @@ pub enum MediaEvent {
         identity: String,
         muted: bool,
     },
+    /// A participant's camera went on or off, this device's own included.
+    Camera {
+        identity: String,
+        on: bool,
+    },
 }
 
 /// How often the microphone level is sampled for [`MediaEvent::LocalLevel`].
@@ -97,6 +106,9 @@ pub(crate) struct Inner {
     audio: PlatformAudio,
     track: LocalAudioTrack,
     muted: Arc<AtomicBool>,
+    /// This device's camera while it is on. The lock is held across publishing, so turning the
+    /// camera on and off in quick succession happens in order.
+    camera: Arc<tokio::sync::Mutex<Option<video::Published>>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -125,7 +137,10 @@ impl CallMedia {
         let (tx, rx) = mpsc::unbounded_channel();
         let _ = tx.send(MediaEvent::State(MediaState::Connecting));
 
-        let (room, room_events) = Room::connect(&grant.url, &grant.token, RoomOptions::default())
+        // Dynacast stops encoding the camera sizes nobody is watching.
+        let mut room_options = RoomOptions::default();
+        room_options.dynacast = true;
+        let (room, room_events) = Room::connect(&grant.url, &grant.token, room_options)
             .await
             .map_err(|e| Error::Media(format!("could not join the call audio: {e}")))?;
         let room = Arc::new(room);
@@ -160,7 +175,12 @@ impl CallMedia {
 
         let muted = Arc::new(AtomicBool::new(options.muted));
         let tasks = vec![
-            tokio::spawn(forward_events(room_events, tx.clone())),
+            tokio::spawn(forward_events(
+                room_events,
+                room.local_participant().identity().to_string(),
+                options.frames,
+                tx.clone(),
+            )),
             tokio::spawn(report_local_level(track.clone(), muted.clone(), tx)),
         ];
         Ok((
@@ -170,6 +190,7 @@ impl CallMedia {
                     audio,
                     track,
                     muted,
+                    camera: Arc::default(),
                     tasks,
                 }),
             },
@@ -209,6 +230,46 @@ impl CallMedia {
             .audio
             .switch_playout_device(&device)
             .map_err(|e| Error::Media(format!("could not switch the speaker: {e}")))
+    }
+
+    /// Turns this device's camera on and returns where to push its frames. `width` and `height`
+    /// are the size the app captures, at most 1280×720 (or 720×1280 upright). When the camera is
+    /// already on it is replaced, which is how to change its size.
+    ///
+    /// The future does not borrow the call, so it can run on another task or thread.
+    pub fn start_camera(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> impl Future<Output = Result<CameraFeed>> + Send + 'static {
+        let parts = self
+            .inner
+            .as_ref()
+            .map(|inner| (inner.room.clone(), inner.camera.clone()));
+        async move {
+            let (room, camera) = parts.ok_or_else(disconnected)?;
+            let mut camera = camera.lock().await;
+            if let Some(previous) = camera.take() {
+                video::unpublish(&room, previous).await;
+            }
+            let (feed, published) = video::publish(&room, width, height).await?;
+            *camera = Some(published);
+            Ok(feed)
+        }
+    }
+
+    /// Turns this device's camera off for everyone. Release the camera itself in the app.
+    pub fn stop_camera(&self) -> impl Future<Output = ()> + Send + 'static {
+        let parts = self
+            .inner
+            .as_ref()
+            .map(|inner| (inner.room.clone(), inner.camera.clone()));
+        async move {
+            let Some((room, camera)) = parts else { return };
+            if let Some(published) = camera.lock().await.take() {
+                video::unpublish(&room, published).await;
+            }
+        }
     }
 
     /// Leaves the room and releases audio devices.
@@ -307,11 +368,48 @@ fn disconnected() -> Error {
 
 async fn forward_events(
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
+    local: String,
+    frames: Option<FrameSink>,
     tx: mpsc::UnboundedSender<MediaEvent>,
 ) {
     let mut present: HashSet<String> = HashSet::new();
+    let mut cameras: HashMap<TrackSid, String> = HashMap::new();
+    let mut watching = video::Watching::default();
     while let Some(event) = events.recv().await {
         let mut out = Vec::new();
+        match &event {
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Video(track),
+                publication,
+                participant,
+            } if publication.source() == TrackSource::Camera => {
+                if let Some(sink) = &frames {
+                    watching.start(
+                        participant.identity().to_string(),
+                        track,
+                        publication.clone(),
+                        sink.clone(),
+                    );
+                }
+            }
+            RoomEvent::TrackUnsubscribed { publication, .. }
+            | RoomEvent::TrackUnpublished { publication, .. } => watching.stop(&publication.sid()),
+            // Nothing draws the video, so do not pay for it.
+            RoomEvent::TrackPublished { publication, .. }
+                if frames.is_none() && publication.kind() == TrackKind::Video =>
+            {
+                publication.set_subscribed(false);
+            }
+            RoomEvent::Connected {
+                participants_with_tracks,
+            } if frames.is_none() => participants_with_tracks
+                .iter()
+                .flat_map(|(_, publications)| publications)
+                .filter(|publication| publication.kind() == TrackKind::Video)
+                .for_each(|publication| publication.set_subscribed(false)),
+            _ => {}
+        }
+        camera_change(&event, &local, &mut cameras, &mut out);
         match event {
             RoomEvent::Connected {
                 participants_with_tracks,
@@ -398,6 +496,99 @@ async fn forward_events(
     let _ = tx.send(MediaEvent::State(MediaState::Disconnected {
         reason: "closed".into(),
     }));
+}
+
+/// Reports whose camera an event turned on or off. A camera is on while a camera track is
+/// published and not muted. `live` holds those tracks with their owners: a camera that is
+/// replaced announces the new track before the old one ends, and must not look switched off.
+fn camera_change(
+    event: &RoomEvent,
+    local: &str,
+    live: &mut HashMap<TrackSid, String>,
+    out: &mut Vec<MediaEvent>,
+) {
+    let mut set = |sid: TrackSid, identity: String, on: bool| {
+        let was_on = live.values().any(|owner| *owner == identity);
+        if on {
+            live.insert(sid, identity.clone());
+        } else {
+            live.remove(&sid);
+        }
+        let is_on = live.values().any(|owner| *owner == identity);
+        if was_on != is_on {
+            out.push(MediaEvent::Camera {
+                identity,
+                on: is_on,
+            });
+        }
+    };
+    match event {
+        RoomEvent::Connected {
+            participants_with_tracks,
+        } => {
+            for (participant, publications) in participants_with_tracks {
+                for publication in publications {
+                    if publication.source() == TrackSource::Camera && !publication.is_muted() {
+                        set(publication.sid(), participant.identity().to_string(), true);
+                    }
+                }
+            }
+        }
+        RoomEvent::TrackPublished {
+            publication,
+            participant,
+        } if publication.source() == TrackSource::Camera => set(
+            publication.sid(),
+            participant.identity().to_string(),
+            !publication.is_muted(),
+        ),
+        RoomEvent::TrackUnpublished {
+            publication,
+            participant,
+        } if publication.source() == TrackSource::Camera => {
+            set(publication.sid(), participant.identity().to_string(), false);
+        }
+        RoomEvent::LocalTrackPublished { publication, .. }
+            if publication.source() == TrackSource::Camera =>
+        {
+            set(publication.sid(), local.to_owned(), true);
+        }
+        RoomEvent::LocalTrackUnpublished { publication, .. }
+            if publication.source() == TrackSource::Camera =>
+        {
+            set(publication.sid(), local.to_owned(), false);
+        }
+        RoomEvent::TrackMuted {
+            participant,
+            publication,
+        } if publication.source() == TrackSource::Camera => {
+            set(publication.sid(), participant.identity().to_string(), false);
+        }
+        RoomEvent::TrackUnmuted {
+            participant,
+            publication,
+        } if publication.source() == TrackSource::Camera => {
+            set(publication.sid(), participant.identity().to_string(), true);
+        }
+        RoomEvent::ParticipantDisconnected(participant) => {
+            let identity = participant.identity().to_string();
+            let tracks: Vec<TrackSid> = live
+                .iter()
+                .filter(|(_, owner)| **owner == identity)
+                .map(|(sid, _)| sid.clone())
+                .collect();
+            for sid in &tracks {
+                live.remove(sid);
+            }
+            if !tracks.is_empty() {
+                out.push(MediaEvent::Camera {
+                    identity,
+                    on: false,
+                });
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Samples the microphone level from WebRTC's media-source stats, which the platform capture path

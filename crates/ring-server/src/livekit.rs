@@ -15,6 +15,13 @@ const EMPTY_TIMEOUT_SECS: u32 = 70;
 const DEVICE_TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
 const SERVER_TOKEN_TTL: Duration = Duration::from_secs(6 * 3600);
 
+/// LiveKit's `TrackSource` numbers.
+const SOURCE_CAMERA: i32 = 1;
+const SOURCE_MICROPHONE: i32 = 2;
+/// A device publishes its microphone well within this many seconds of joining.
+const MICROPHONE_EXPECTED_SECS: i64 = 5;
+const ON_DEVICE_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub struct LiveKit {
     api_key: String,
     api_secret: String,
@@ -64,7 +71,7 @@ impl LiveKit {
         AccessToken::with_api_key(&self.api_key, &self.api_secret)
     }
 
-    /// A grant for one carbon device: join `room`, publish only a microphone, subscribe to audio.
+    /// A grant for one carbon device: join `room`, publish a microphone and a camera, and subscribe.
     /// With `preroll`, the device joins a call in progress, where the recorder is listening: it
     /// may also send data, to stream its microphone's pre-roll to the recorder.
     pub fn device_grant(
@@ -81,7 +88,7 @@ impl LiveKit {
             can_publish: Some(true),
             can_subscribe: Some(true),
             can_publish_data: Some(preroll),
-            can_publish_sources: vec!["microphone".into()],
+            can_publish_sources: vec!["microphone".into(), "camera".into()],
             can_update_own_metadata: Some(false),
             ..Default::default()
         };
@@ -217,6 +224,37 @@ impl LiveKit {
         }
     }
 
+    /// How `identity` is on the call right now, for the device that takes it over; `None` when it
+    /// is not connected or LiveKit could not say.
+    pub async fn on_device(&self, room: &str, identity: &str) -> Option<OnDevice> {
+        // Moving the call matters more than how it was: do not wait long for the answer.
+        let asked = tokio::time::timeout(ON_DEVICE_TIMEOUT, self.rooms.list_participants(room));
+        let participants = match asked.await {
+            Ok(Ok(participants)) => participants,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "could not list LiveKit participants");
+                return None;
+            }
+            Err(_) => {
+                tracing::warn!("LiveKit did not list participants in time");
+                return None;
+            }
+        };
+        let participant = participants.iter().find(|p| p.identity == identity)?;
+        let track = |source: i32| participant.tracks.iter().find(|t| t.source == source);
+        let muted = match track(SOURCE_MICROPHONE) {
+            Some(microphone) => microphone.muted,
+            // No microphone yet right after joining is a device still starting up, not a mute.
+            None => {
+                chrono::Utc::now().timestamp() - participant.joined_at > MICROPHONE_EXPECTED_SECS
+            }
+        };
+        Some(OnDevice {
+            muted,
+            camera: track(SOURCE_CAMERA).is_some_and(|camera| !camera.muted),
+        })
+    }
+
     /// Verifies a webhook body against its `Authorization` JWT (signed with our API key).
     pub fn verify_webhook(&self, body: &str, authorization: &str) -> Result<WebhookEvent, String> {
         let token = authorization
@@ -231,6 +269,7 @@ impl LiveKit {
             event: event.event,
             room: event.room.map(|r| r.name).unwrap_or_default(),
             identity: event.participant.map(|p| p.identity),
+            camera: event.track.is_some_and(|t| t.source == SOURCE_CAMERA),
             id: event.id,
         })
     }
@@ -241,7 +280,16 @@ pub struct WebhookEvent {
     pub event: String,
     pub room: String,
     pub identity: Option<String>,
+    /// The track of a `track_*` event is a camera.
+    pub camera: bool,
     pub id: String,
+}
+
+/// A carbon's microphone and camera on the device carrying its call.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OnDevice {
+    pub muted: bool,
+    pub camera: bool,
 }
 
 fn attributes(account: &Account, role: &str, device_id: Option<&str>) -> Vec<(String, String)> {

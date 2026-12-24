@@ -53,7 +53,7 @@ ring.teamofsilicons.com {
 		# policies apply, so this header allows inline scripts only as far as that meta allows.
 		header {
 			Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https://silicon-ring-assets-smdjuu0paizr.s3.us-west-1.amazonaws.com https://silicon-ring-assets-smdjuu0paizr.s3.amazonaws.com; font-src 'self' data:; connect-src 'self' wss://ring.teamofsilicons.com https://backend.ring.teamofsilicons.com wss://backend.ring.teamofsilicons.com; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self' https://accounts.teamofsilicons.com; upgrade-insecure-requests"
-			Permissions-Policy "microphone=(self), camera=(), geolocation=(), payment=(), usb=(), autoplay=(self)"
+			Permissions-Policy "microphone=(self), camera=(self), geolocation=(), payment=(), usb=(), autoplay=(self)"
 		}
 		# Matchers see the request path before try_files maps /call to call.html, so everything
 		# except the content-hashed bundles revalidates; a stale page would load deleted chunks.

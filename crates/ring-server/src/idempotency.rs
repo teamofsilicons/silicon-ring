@@ -41,7 +41,7 @@ pub async fn layer(State(app): State<AppState>, request: Request, next: Next) ->
     let Some((token, cookie)) = session_token(request.headers()) else {
         return next.run(request).await;
     };
-    let Ok(auth) = authenticate_any(&app, &token, cookie).await else {
+    let Ok(auth) = authenticate_any(&app, request.headers(), &token, cookie).await else {
         return next.run(request).await;
     };
     let (parts, body) = request.into_parts();

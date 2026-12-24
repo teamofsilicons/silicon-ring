@@ -126,6 +126,28 @@ sudo journalctl -u ring-server -f
 
 `RUST_LOG` in the secret sets the log filter for both Rust services (default `info`).
 
+## Video
+
+Cameras go through LiveKit like microphones, between the carbons on a call; ring-media never
+receives them, and nothing stores them.
+
+- LiveKit accepts VP8 and H.264 (`enabled_codecs` in `deploy/livekit.yaml.tmpl`). Changing that
+  file restarts LiveKit on deploy, which drops calls in progress: check for active calls first.
+- Traffic is the cost. A camera is up to about 2 Mbit/s in, and about 1.7 Mbit/s out to each
+  viewer, so an hour of video between two people is roughly 1.5 GB of AWS egress (audio alone is
+  under 0.1 GB). The CPU cost on the host is small, because LiveKit forwards video and does not
+  re-encode it.
+- To turn video off everywhere, remove the video codecs from `enabled_codecs` and deploy. Apps
+  then keep the audio and report that the camera could not start.
+
+## Interface webhooks
+
+A Silicon Interface can register a webhook as the push of its device (`docs/interface.md`).
+ring-server sends to it directly from the host: https only, public addresses only, no redirects,
+10 seconds at most. Failures are logged by ring-server without the URL's query or any payload.
+`RING_WEBHOOK_ALLOW_PRIVATE=1` lets a development server send to http and private addresses. Never
+set it in production: it would let any account make the host call its own network.
+
 ## Backups and restore
 
 - `ring-backup.timer` copies every SQLite database with SQLite's online backup, checks the copy's
@@ -305,13 +327,13 @@ archive and checks it against `SHA256SUMS`). Pushing a tag `v<workspace version>
 app, and creates a **draft** release with every asset and `SHA256SUMS`. Review the draft, then
 publish it on GitHub.
 
-The website links fixed asset names on the latest release (`Ring-macOS-1.0.0.dmg`,
-`Ring-android-1.0.0.apk`, `Ring-windows-x64.msi`), and `scripts/package-apps.py` looks for
-`Ring-<workspace version>-<arch>.AppImage`. The 1.0.1 apps (Mac 1.0.1 (11), Android 1.0.1
-(1000005), Windows and Linux 1.0.1) therefore replaced the v1.0.0 release's assets under their
-1.0.0 names, with `SHA256SUMS` updated, rather than going out as a v1.0.1 release. Its CLI
-archives (`ring-*.tar.gz`, `ring-*.zip`) are still the ring 1.0.0 CLI of 2026-10-16, so Intel Macs and
-Windows on ARM get an older CLI than Silicon Apps until a release replaces them.
+The website and README link asset names that carry the version (`Ring-macOS-1.1.0.dmg`,
+`Ring-android-1.1.0.apk`) on the latest release, and `scripts/package-apps.py` looks for
+`Ring-<workspace version>-<arch>.AppImage`. So a release that changes the workspace version goes out in
+this order: add the Mac dmg and zip and the Android apk to the draft, rebuild `SHA256SUMS`, publish the
+draft, then deploy the web build whose links name the new files (`web/components/ring/get-apps.tsx`).
+Before 1.1.0, newer builds (the 1.0.1 apps) replaced the v1.0.0 release's assets under
+their 1.0.0 names instead; 1.1.0 is the first release after v1.0.0 with a tag of its own.
 
 ## Changing the stack
 

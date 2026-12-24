@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use ring_proto::{Account, AccountKind, Notifications, SetNotifications, TingStatus};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -513,6 +514,7 @@ pub async fn get_notifications(
 pub async fn set_notifications(
     State(app): State<AppState>,
     auth: Auth,
+    headers: HeaderMap,
     ApiJson(req): ApiJson<SetNotifications>,
 ) -> ApiResult<Json<Notifications>> {
     if !auth.is_silicon() {
@@ -522,8 +524,15 @@ pub async fn set_notifications(
     }
     let uuid = auth.uuid().to_string();
     if req.enabled {
-        let access = crate::accounts::fresh_access_token(&app, auth.device_id()).await?;
-        enable(&app, &uuid, access.expose()).await;
+        // Ring holds no refresh token of an Interface's; the access token it sent will do.
+        if auth.session.interface {
+            let (token, _) =
+                crate::extract::session_token(&headers).ok_or_else(ApiError::unauthenticated)?;
+            enable(&app, &uuid, &token).await;
+        } else {
+            let access = crate::accounts::fresh_access_token(&app, auth.device_id()).await?;
+            enable(&app, &uuid, access.expose()).await;
+        }
     } else {
         let current = status(&app, &uuid)?.ting.subscription_id;
         let mut last_error = None;

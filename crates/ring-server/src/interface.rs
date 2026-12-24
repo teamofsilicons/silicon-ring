@@ -1,6 +1,6 @@
 //! Silicon Interfaces. An Interface signs a person in with Silicon Accounts and gets one access
 //! token per app. The one issued for Ring (`apps["ring"].access_token`) is accepted as
-//! `Authorization: Bearer <token>` wherever a Ring session token is, except `DELETE /v1/me`.
+//! `Authorization: Bearer <token>` wherever a Ring session token is.
 //!
 //! The token is checked the way Accounts asks apps to check it: signature, audience and expiry
 //! against Accounts' published keys, then introspection with Ring's own credentials (active, an
@@ -8,23 +8,26 @@
 //! hash for a minute, so a burst of requests asks Accounts once and a revoked token stops working
 //! within that minute.
 //!
-//! Ring works in devices, so an account gets one device for everything it does through
-//! Interfaces. Its id is derived from the account and no Ring session token exists for it: only a
-//! live Accounts token reaches it. It lasts as long as the newest token seen. Signing it out, or
-//! removing it from another device, holds until Accounts issues a newer token.
+//! Ring works in devices, and a call is on exactly one of them. An Interface names the install a
+//! request comes from with `X-Ring-Device: <any stable key it chose>`, and the account gets one
+//! device per key; without the header everything the account does through Interfaces is one shared
+//! device. The device id is derived from the account and the key, and no Ring session token exists
+//! for it: only a live Accounts token reaches it. The key is not a secret and proves nothing. A
+//! device lasts as long as the newest token seen. Signing it out, or removing it from another
+//! device, holds until Accounts issues a newer token.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use rusqlite::params;
 use silicon_accounts_client::{Error as AccountsError, Jwks, TokenError, VerifyOptions};
 
 use crate::accounts;
 use crate::app::AppState;
 use crate::error::{ApiError, ApiResult, accounts_error};
-use crate::extract::Auth;
+use crate::extract::{Auth, DEVICE_HEADER};
 use crate::sessions::{self, SessionRow};
 use crate::util::{now_ms, sha256_hex};
 
@@ -36,6 +39,11 @@ const KEYS_FRESH: Duration = Duration::from_secs(15 * 60);
 const KEYS_RETRY_AFTER: Duration = Duration::from_secs(30);
 const MAX_REMEMBERED: usize = 4096;
 const MAX_TOKEN_LEN: usize = 4096;
+/// An account's live Interface devices.
+const MAX_DEVICES: i64 = 50;
+/// How long after its last token an Interface may still be told about calls by webhook, so it can
+/// ring while the person has it closed.
+const WEBHOOK_AFTER_TOKEN_MS: i64 = 30 * 24 * 3600 * 1000;
 
 /// What the device is called in a person's device list.
 pub const DEVICE_NAME: &str = "Silicon Interface";
@@ -72,13 +80,6 @@ impl InterfaceTokens {
             checked.insert(hash, value);
         }
     }
-
-    fn forget(&self, hash: &str) {
-        self.checked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(hash);
-    }
 }
 
 /// True for something shaped like a JWT. Ring's own session tokens (`rst_` and 64 hex digits)
@@ -101,10 +102,42 @@ pub fn looks_like_access_token(token: &str) -> bool {
     parts == 3
 }
 
-/// The id of an account's Interface device: `dev_` and 26 characters, like any other device id.
-pub fn device_id(uuid: &str) -> String {
+/// The install key of a request (`X-Ring-Device`).
+pub fn install(headers: &HeaderMap) -> ApiResult<Option<&str>> {
+    let Some(value) = headers.get(DEVICE_HEADER) else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|key| {
+            (8..=128).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            ApiError::invalid(
+                "X-Ring-Device must be 8–128 letters, digits, dashes, underscores, dots or colons.",
+            )
+            .hint("Choose one per install, such as a random UUID, and keep sending it.")
+        })
+}
+
+/// What a device's id and placeholder token hash are derived from.
+fn subject(uuid: &str, install: Option<&str>) -> String {
+    match install {
+        None => uuid.to_string(),
+        Some(install) => format!("{uuid}:{install}"),
+    }
+}
+
+/// The id of an Interface device: `dev_` and 26 characters, like any other device id.
+pub fn device_id(uuid: &str, install: Option<&str>) -> String {
     const CROCKFORD: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-    let digest = sha256_hex(format!("ring:interface-device:{uuid}").as_bytes());
+    let digest = sha256_hex(format!("ring:interface-device:{}", subject(uuid, install)).as_bytes());
     let value = u128::from_str_radix(&digest[..32], 16).unwrap_or(0);
     let mut out = String::with_capacity(ring_proto::prefix::DEVICE.len() + 26);
     out.push_str(ring_proto::prefix::DEVICE);
@@ -115,8 +148,8 @@ pub fn device_id(uuid: &str) -> String {
 }
 
 /// A placeholder for the device's `token_hash` column. No bearer token hashes to it.
-fn no_token_hash(uuid: &str) -> String {
-    sha256_hex(format!("ring:interface-device:no-token:{uuid}").as_bytes())
+fn no_token_hash(uuid: &str, install: Option<&str>) -> String {
+    sha256_hex(format!("ring:interface-device:no-token:{}", subject(uuid, install)).as_bytes())
 }
 
 fn refused() -> ApiError {
@@ -215,11 +248,12 @@ async fn check(app: &AppState, token: &str) -> ApiResult<Checked> {
     })
 }
 
-/// Makes sure the account's Interface device exists and lasts as long as this token.
-fn open_device(app: &AppState, checked: &Checked) -> ApiResult<()> {
+/// Makes sure the Interface device exists and lasts as long as this token.
+fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiResult<()> {
     let uuid = checked.uuid.as_str();
-    let device = device_id(uuid);
+    let device = device_id(uuid, install);
     let now = now_ms();
+    let webhook_until = now + WEBHOOK_AFTER_TOKEN_MS;
     app.db.tx(|tx| -> ApiResult<()> {
         if crate::deletion::gone(tx, uuid)? {
             return Err(ApiError::forbidden(
@@ -234,23 +268,39 @@ fn open_device(app: &AppState, checked: &Checked) -> ApiResult<()> {
                 Some(_) => {
                     tx.execute(
                         "UPDATE sessions SET revoked_at = NULL, revoke_reason = NULL, signed_in_at = ?2, last_seen_at = ?2,
-                           introspected_at = ?2, expires_at = ?3 WHERE device_id = ?1",
-                        params![device, now, checked.expires_at],
+                           introspected_at = ?2, expires_at = ?3, webhook_until = ?4, interface = 1 WHERE device_id = ?1",
+                        params![device, now, checked.expires_at, webhook_until],
                     )?;
                 }
                 None => {
                     tx.execute(
-                        "UPDATE sessions SET introspected_at = ?2, expires_at = MAX(expires_at, ?3) WHERE device_id = ?1",
-                        params![device, now, checked.expires_at],
+                        "UPDATE sessions SET introspected_at = ?2, expires_at = MAX(expires_at, ?3), webhook_until = ?4, interface = 1
+                         WHERE device_id = ?1",
+                        params![device, now, checked.expires_at, webhook_until],
                     )?;
                 }
             },
             None => {
+                let live = sessions::live_for_account(tx, uuid)?;
+                if live.iter().filter(|s| s.interface).count() as i64 >= MAX_DEVICES {
+                    return Err(ApiError::conflict(
+                        "This account has too many Silicon Interface devices.",
+                    )
+                    .hint("Keep one X-Ring-Device key per install, and remove old devices with DELETE /v1/devices/{device_id}."));
+                }
                 tx.execute(
                     "INSERT INTO sessions (device_id, token_hash, account_uuid, name, ring_enabled, created_at, last_seen_at,
-                       expires_at, signed_in_at, introspected_at)
-                     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6, ?5, ?5)",
-                    params![device, no_token_hash(uuid), uuid, DEVICE_NAME, now, checked.expires_at],
+                       expires_at, signed_in_at, introspected_at, webhook_until, interface)
+                     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6, ?5, ?5, ?7, 1)",
+                    params![
+                        device,
+                        no_token_hash(uuid, install),
+                        uuid,
+                        DEVICE_NAME,
+                        now,
+                        checked.expires_at,
+                        webhook_until
+                    ],
                 )?;
                 tracing::info!(device_id = %device, "interface device created");
             }
@@ -265,36 +315,52 @@ fn open_device(app: &AppState, checked: &Checked) -> ApiResult<()> {
     })
 }
 
-/// The signed-in device behind an Accounts access token for Ring.
-pub async fn authenticate(app: &AppState, token: &str) -> ApiResult<Auth> {
+/// The account an Accounts access token for Ring belongs to, whether or not it is still on Ring.
+pub async fn account_uuid(app: &AppState, token: &str) -> ApiResult<String> {
+    Ok(checked(app, token).await?.0.uuid)
+}
+
+/// The token, checked now or within the last minute, and whether that was now.
+async fn checked(app: &AppState, token: &str) -> ApiResult<(Checked, bool)> {
     let hash = sha256_hex(token.as_bytes());
-    let checked = match app.interfaces.recall(&hash, now_ms()) {
-        Some(checked) => checked,
-        None => {
-            let checked = check(app, token).await?;
-            // Stores the account (or refuses one that is not active) before its device is made.
-            accounts::resolve(app, &checked.uuid).await?;
-            open_device(app, &checked)?;
-            app.interfaces
-                .remember(hash.clone(), checked.clone(), now_ms());
-            checked
-        }
+    if let Some(checked) = app.interfaces.recall(&hash, now_ms()) {
+        return Ok((checked, false));
+    }
+    let checked = check(app, token).await?;
+    // Stores the account (or refuses one that is not active) before a device is made for it.
+    accounts::resolve(app, &checked.uuid).await?;
+    app.interfaces.remember(hash, checked.clone(), now_ms());
+    Ok((checked, true))
+}
+
+/// The signed-in device behind an Accounts access token for Ring.
+pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) -> ApiResult<Auth> {
+    let (checked, fresh) = checked(app, token).await?;
+    let device = device_id(&checked.uuid, install);
+    let find = || {
+        app.db.with(|c| -> rusqlite::Result<_> {
+            let Some(session) = sessions::by_device(c, &device)? else {
+                return Ok(None);
+            };
+            let account = accounts::get(c, &session.account_uuid)?;
+            Ok(account.map(|account| (session, account)))
+        })
     };
-    let device = device_id(&checked.uuid);
+    // One token may come from several installs, so a device can be new, or signed out, while the
+    // token was checked a moment ago.
+    let mut found = if fresh { None } else { find()? };
+    let current = found.as_ref().is_some_and(|(session, _)| {
+        session.interface
+            && session.revoked_at.is_none()
+            && session.expires_at >= checked.expires_at
+    });
+    if !current {
+        open_device(app, &checked, install)?;
+        found = find()?;
+    }
+    let (session, account) = found.ok_or_else(ended)?;
     let now = now_ms();
-    let found = app.db.with(|c| -> rusqlite::Result<_> {
-        let Some(session) = sessions::by_device(c, &device)? else {
-            return Ok(None);
-        };
-        let account = accounts::get(c, &session.account_uuid)?;
-        Ok(account.map(|account| (session, account)))
-    })?;
-    let Some((session, account)) = found else {
-        app.interfaces.forget(&hash);
-        return Err(ended());
-    };
     if session.revoked_at.is_some() || session.expires_at <= now {
-        app.interfaces.forget(&hash);
         return Err(ended());
     }
     if session.last_seen_at.is_none_or(|t| now - t > 60_000) {
@@ -312,15 +378,14 @@ pub async fn authenticate(app: &AppState, token: &str) -> ApiResult<Auth> {
     })
 }
 
-/// True when this is an account's Interface device and no live token has been seen for it. Its
-/// socket then closes, and the Interface opens a new one with a fresh token.
-pub fn lapsed(app: &AppState, device: &str, uuid: &str) -> bool {
-    if device != device_id(uuid) {
-        return false;
-    }
+/// True when this is an Interface device and no live token has been seen for it. Its socket then
+/// closes, and the Interface opens a new one with a fresh token.
+pub fn lapsed(app: &AppState, device: &str) -> bool {
     let row: rusqlite::Result<Option<SessionRow>> = app.db.with(|c| sessions::by_device(c, device));
     match row {
-        Ok(Some(session)) => session.revoked_at.is_some() || session.expires_at <= now_ms(),
+        Ok(Some(session)) => {
+            session.interface && (session.revoked_at.is_some() || session.expires_at <= now_ms())
+        }
         Ok(None) => true,
         Err(_) => false,
     }
@@ -350,9 +415,19 @@ mod tests {
 
     #[test]
     fn device_id_is_stable_and_shaped_like_any_other() {
-        let one = device_id("zQo");
-        assert_eq!(one, device_id("zQo"));
-        assert_ne!(one, device_id("zQp"));
+        let one = device_id("zQo", None);
+        // The shared device every Interface had before X-Ring-Device keeps its id.
+        assert_eq!(one, "dev_0y5z77984489krwag9cmaa5dn2");
+        assert_ne!(one, device_id("zQp", None));
+        let phone = device_id("zQo", Some("install-1"));
+        assert_eq!(phone, device_id("zQo", Some("install-1")));
+        assert_ne!(phone, one);
+        assert_ne!(phone, device_id("zQo", Some("install-2")));
+        assert_ne!(phone, device_id("zQp", Some("install-1")));
+        assert_ne!(
+            no_token_hash("zQo", None),
+            no_token_hash("zQo", Some("install-1"))
+        );
         let rest = one
             .strip_prefix(ring_proto::prefix::DEVICE)
             .expect("prefix");
@@ -361,6 +436,27 @@ mod tests {
             rest.bytes()
                 .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())
         );
+    }
+
+    #[test]
+    fn install_keys() {
+        let with = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(DEVICE_HEADER, value.parse().unwrap());
+            install(&headers).map(|key| key.map(String::from))
+        };
+        assert_eq!(install(&HeaderMap::new()).unwrap(), None);
+        let uuid = "3f0c1a52-7d0b-4a52-9d2e-6d9d3a1f7c11";
+        assert_eq!(with(uuid).unwrap().as_deref(), Some(uuid));
+        for bad in [
+            "",
+            "short",
+            "has space in it",
+            "semi;colon;key",
+            &"a".repeat(129),
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -376,7 +472,5 @@ mod tests {
         assert!(tokens.recall("h", 2_000).is_some());
         assert!(tokens.recall("h", 5_000).is_none());
         assert!(tokens.recall("other", 2_000).is_none());
-        tokens.forget("h");
-        assert!(tokens.recall("h", 2_000).is_none());
     }
 }

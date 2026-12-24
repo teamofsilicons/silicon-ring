@@ -1,5 +1,6 @@
 //! Push to carbons: APNs VoIP (iOS/iPadOS ringing, CallKit), APNs alert (missed calls, voicemail,
-//! and macOS ringing), FCM v1 data messages (Android) and Web Push (browsers).
+//! and macOS ringing), FCM v1 data messages (Android), Web Push (browsers) and signed webhooks
+//! (Silicon Interfaces).
 //! VoIP pushes carry only `call.incoming` and `call.cancelled`.
 
 use std::collections::HashSet;
@@ -7,16 +8,17 @@ use std::time::Duration;
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use ring_proto::{
-    Platform, PushKind, PushParticipant, PushPayload, PushPerson, RingingStoppedReason, Voicemail,
+    HandoffOffer, Platform, PushKind, PushParticipant, PushPayload, PushPerson,
+    RingingStoppedReason, Voicemail,
 };
 use serde_json::{Map, Value, json};
 
-use crate::app::AppState;
+use crate::app::{App, AppState};
 use crate::calls::{CallData, InvitationRow};
 use crate::config::Config;
 use crate::sessions::{PushTarget, push_targets};
-use crate::util::now_ms;
-use crate::webpush;
+use crate::util::{new_id, now_ms};
+use crate::{webhook, webpush};
 
 const APNS_JWT_TTL_SECS: i64 = 30 * 60;
 const CALL_TTL_SECS: i64 = 60;
@@ -45,6 +47,7 @@ struct Vapid {
 
 pub struct Push {
     http: reqwest::Client,
+    webhooks: reqwest::Client,
     apns: Option<Apns>,
     fcm: Option<Fcm>,
     vapid: Option<Vapid>,
@@ -74,6 +77,11 @@ enum Delivery {
     Web {
         body: Vec<u8>,
         ttl_secs: i64,
+    },
+    Webhook {
+        body: Vec<u8>,
+        /// Not sent, or retried, after this time (Unix seconds).
+        expiration: i64,
     },
 }
 
@@ -139,6 +147,7 @@ impl Push {
         });
         Ok(Push {
             http,
+            webhooks: webhook::client(config.webhook_allow_private)?,
             apns,
             fcm,
             vapid,
@@ -401,7 +410,43 @@ impl Push {
         }
     }
 
-    async fn deliver(&self, job: &Job) -> Outcome {
+    async fn send_webhook(&self, app: &App, job: &Job, body: &[u8], expiration: i64) -> Outcome {
+        let now = now_ms() / 1000;
+        if now > expiration {
+            return Outcome::Failed("the webhook would arrive too late".into());
+        }
+        let Some(target) = webhook::open(app, &job.token) else {
+            return Outcome::InvalidToken;
+        };
+        let response = match self
+            .webhooks
+            .post(target.url.clone())
+            .header("Content-Type", "application/json")
+            .header(webhook::TIMESTAMP_HEADER, now.to_string())
+            .header(webhook::SIGNATURE_HEADER, target.sign(now, body))
+            .body(body.to_vec())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                return Outcome::Retry(if e.is_timeout() {
+                    "timeout".into()
+                } else {
+                    "network".into()
+                });
+            }
+        };
+        match response.status().as_u16() {
+            200..=299 => Outcome::Sent,
+            // The Interface says this device no longer wants them.
+            410 => Outcome::InvalidToken,
+            s @ (429 | 500..=599) => Outcome::Retry(format!("webhook {s}")),
+            s => Outcome::Failed(format!("webhook {s}")),
+        }
+    }
+
+    async fn deliver(&self, app: &App, job: &Job) -> Outcome {
         match &job.delivery {
             Delivery::Apns {
                 voip,
@@ -429,6 +474,9 @@ impl Push {
                     .await
             }
             Delivery::Web { body, ttl_secs } => self.send_web(job, body, *ttl_secs).await,
+            Delivery::Webhook { body, expiration } => {
+                self.send_webhook(app, job, body, *expiration).await
+            }
         }
     }
 }
@@ -439,7 +487,7 @@ fn spawn_jobs(app: &AppState, jobs: Vec<Job>) {
         tokio::spawn(async move {
             let kind = crate::calls::enum_str(&job.kind);
             for attempt in 0..3u32 {
-                match app.push.deliver(&job).await {
+                match app.push.deliver(&app, &job).await {
                     Outcome::Sent => {
                         tracing::debug!(
                             device_id = job.device_id.as_str(),
@@ -532,6 +580,35 @@ fn with_aps(payload: &Value, aps: Value) -> Value {
     body
 }
 
+/// The payload for one Interface device's webhook. One URL may serve many people and installs, so
+/// it also says whose device this is, and `delivery_id` stays the same when a delivery is retried.
+fn webhook(payload: &Value, uuid: &str, t: &PushTarget, expiration: i64) -> Delivery {
+    let mut body = payload.clone();
+    if let Value::Object(map) = &mut body {
+        map.insert("delivery_id".into(), json!(new_id("whk_")));
+        map.insert("account_uuid".into(), json!(uuid));
+        map.insert("device_id".into(), json!(t.device_id));
+    }
+    Delivery::Webhook {
+        body: body.to_string().into_bytes(),
+        expiration,
+    }
+}
+
+/// The others on the call, as pushes name them.
+fn others(data: &CallData, except: Option<&str>) -> Vec<PushParticipant> {
+    data.joined()
+        .filter(|p| Some(p.account_uuid.as_str()) != except)
+        .map(|p| data.account(&p.account_uuid))
+        .map(|a| PushParticipant {
+            uuid: Some(a.uuid),
+            id: a.id,
+            kind: Some(a.kind),
+            display_name: a.display_name,
+        })
+        .collect()
+}
+
 fn targets(app: &AppState, uuid: &str) -> Vec<PushTarget> {
     app.db
         .with(|c| push_targets(c, uuid))
@@ -559,17 +636,9 @@ pub fn incoming(app: &AppState, data: &CallData, inv: &InvitationRow) {
         invitation_id: inv.invitation_id.clone(),
         call_uuid: inv.call_uuid.clone(),
         from: person(&from),
-        participants: data
-            .joined()
-            .map(|p| data.account(&p.account_uuid))
-            .map(|a| PushParticipant {
-                uuid: Some(a.uuid),
-                id: a.id,
-                kind: Some(a.kind),
-                display_name: a.display_name,
-            })
-            .collect(),
+        participants: others(data, None),
         expires_at: crate::util::time(inv.expires_at),
+        video: data.call.video,
     });
     let expiration = inv.expires_at / 1000;
     let mut jobs = Vec::new();
@@ -588,7 +657,7 @@ pub fn incoming(app: &AppState, data: &CallData, inv: &InvitationRow) {
                 body: with_aps(
                     &payload,
                     json!({
-                        "alert": {"title": from.label(), "subtitle": from.id, "body": "Incoming Ring call"},
+                        "alert": {"title": from.label(), "subtitle": from.id, "body": if data.call.video { "Incoming Ring video call" } else { "Incoming Ring call" }},
                         "sound": "default",
                         "interruption-level": "time-sensitive",
                         "category": "RING_CALL",
@@ -608,6 +677,7 @@ pub fn incoming(app: &AppState, data: &CallData, inv: &InvitationRow) {
                 body: payload.to_string().into_bytes(),
                 ttl_secs: CALL_TTL_SECS,
             },
+            PushKind::Webhook if !online => webhook(&payload, &inv.to_uuid, t, expiration),
             _ => continue,
         };
         jobs.push(job(t, delivery));
@@ -709,6 +779,7 @@ pub fn cancel(
                 body: payload.to_string().into_bytes(),
                 ttl_secs: CALL_TTL_SECS,
             },
+            PushKind::Webhook => webhook(&payload, &inv.to_uuid, t, expiration),
             _ => continue,
         };
         jobs.push(job(t, delivery));
@@ -747,11 +818,78 @@ fn alert_jobs(
                 body: payload.to_string().into_bytes(),
                 ttl_secs: CALL_TTL_SECS,
             },
+            PushKind::Webhook => webhook(payload, uuid, &t, expiration),
             PushKind::ApnsVoip => continue,
         };
         jobs.push(job(&t, delivery));
     }
     jobs
+}
+
+/// Tells the device a call is offered to. iPhones, iPads and Android phones are told even with a
+/// socket open: it stays open for a while after the app is put away.
+pub fn handoff(app: &AppState, data: &CallData, uuid: &str, offer: &HandoffOffer) {
+    let people = others(data, Some(uuid));
+    let with = match people.as_slice() {
+        [] => None,
+        [one] => Some(one.label().to_string()),
+        [first, rest @ ..] => Some(format!("{} and {} more", first.label(), rest.len())),
+    };
+    let payload = payload_value(&PushPayload::CallHandoff {
+        ringid: offer.ringid.clone(),
+        device: offer.from.clone(),
+        participants: people,
+        video: data.call.video,
+        expires_at: offer.expires_at,
+    });
+    let expiration = offer.expires_at.millis() / 1000;
+    let title = match with {
+        Some(with) => format!("Continue your call with {with}"),
+        None => "Continue your call here".to_string(),
+    };
+    let body = match offer.from.name.as_deref() {
+        Some(name) => format!("It is on {name} now. Open Ring to take it here."),
+        None => "Open Ring to take it here.".to_string(),
+    };
+    let online = app.hub.is_online(&offer.to.device_id);
+    let collapse = Some(format!("handoff:{}", offer.ringid));
+    let mut jobs = Vec::new();
+    for t in targets(app, uuid)
+        .iter()
+        .filter(|t| t.device_id == offer.to.device_id)
+    {
+        let delivery = match t.kind {
+            PushKind::Apns if t.platform != Some(Platform::Macos) || !online => Delivery::Apns {
+                voip: false,
+                body: with_aps(
+                    &payload,
+                    json!({
+                        "alert": {"title": title, "body": body},
+                        "sound": "default",
+                        "interruption-level": "time-sensitive",
+                        "category": "RING_HANDOFF",
+                        "thread-id": offer.ringid,
+                    }),
+                ),
+                expiration,
+                priority: 10,
+                collapse: collapse.clone(),
+            },
+            PushKind::Fcm => Delivery::Fcm {
+                data: fcm_data(&payload),
+                ttl_secs: CALL_TTL_SECS,
+                collapse: collapse.clone(),
+            },
+            PushKind::Webpush if !online => Delivery::Web {
+                body: payload.to_string().into_bytes(),
+                ttl_secs: CALL_TTL_SECS,
+            },
+            PushKind::Webhook if !online => webhook(&payload, uuid, t, expiration),
+            _ => continue,
+        };
+        jobs.push(job(t, delivery));
+    }
+    spawn_jobs(app, jobs);
 }
 
 pub fn missed(app: &AppState, data: &CallData, inv: &InvitationRow) {

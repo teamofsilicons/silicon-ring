@@ -45,8 +45,21 @@ pub async fn join(
         .await
         .context("timed out joining the LiveKit room")?
         .context("could not join the LiveKit room")?;
+    for participant in room.remote_participants().into_values() {
+        for publication in participant.track_publications().into_values() {
+            refuse_video(&publication);
+        }
+    }
     tracing::debug!(room = %room.name(), identity = %room.local_participant().identity(), "joined room");
     Ok((room, events))
+}
+
+/// Cameras are between carbons: representatives, the recorder and voicemail only listen, so none of
+/// them receives or decodes video.
+fn refuse_video(publication: &RemoteTrackPublication) {
+    if publication.kind() == TrackKind::Video {
+        publication.set_subscribed(false);
+    }
 }
 
 /// What a session needs to know after the shared bookkeeping of a room event.
@@ -77,6 +90,10 @@ pub fn apply(feeds: &mut Feeds, event: RoomEvent) -> Change {
                 track,
                 announced,
             );
+            Change::None
+        }
+        RoomEvent::TrackPublished { publication, .. } => {
+            refuse_video(&publication);
             Change::None
         }
         RoomEvent::ByteStreamOpened {
