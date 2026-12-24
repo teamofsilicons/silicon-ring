@@ -155,13 +155,16 @@ find_tool() {
 # Adds the licence notices linuxdeploy leaves out: it finds them for most libraries, but not for
 # liblzo2, GTK's modules, the settings schemas or the plugins added above.
 add_licences() {
-  local appdir="$1" package
+  local appdir="$1" package libdir
+  # Only the system's own libraries: other packages carry private copies under the same names.
+  libdir="$(pkg-config --variable=libdir gio-2.0)"
   while IFS= read -r package; do
     [ -s "$appdir/usr/share/doc/$package/copyright" ] ||
       install -Dm644 "/usr/share/doc/$package/copyright" "$appdir/usr/share/doc/$package/copyright"
   done < <(
     {
-      find "$appdir/usr/lib" "$appdir/usr/libexec" -type f -printf '*/%f\n'
+      find "$appdir/usr/lib" "$appdir/usr/libexec" -type f \
+        -printf "$libdir/%f\n$libdir/*/%f\n${libdir#/usr}/%f\n"
       find "$appdir/usr/share" -type f -not -path '*/share/doc/*' -printf '/usr/share/%P\n'
     } | xargs dpkg -S 2>/dev/null | grep -v '^diversion' | cut -d: -f1 | grep -v -- '-dev$' | sort -u
   )
