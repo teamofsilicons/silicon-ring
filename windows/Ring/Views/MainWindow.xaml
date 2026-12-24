@@ -33,6 +33,15 @@
 
             <!-- The recording notice over the whole window (one over a live call shows in CallHost). -->
             <views:RecordingNoticeView x:Name="NoticeHost" Grid.Row="1" />
+
+            <!-- "Continue your call with Alice here?", over everything else. -->
+            <views:OfferedCallView
+                x:Name="OfferedHost"
+                Grid.Row="1"
+                Margin="24,12,24,0"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Visibility="Collapsed" />
         </Grid>
     </UserControl>
 </Window>

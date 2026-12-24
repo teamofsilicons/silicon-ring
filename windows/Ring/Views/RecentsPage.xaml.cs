@@ -27,6 +27,7 @@ public sealed partial class RecentsPage : Page
     {
         base.OnNavigatedTo(e);
         Services.Calls.HistoryChanged += OnHistoryChanged;
+        Services.MetaChanged += OnMetaChanged;
         _ = LoadAsync(reset: true);
     }
 
@@ -34,9 +35,19 @@ public sealed partial class RecentsPage : Page
     {
         base.OnNavigatedFrom(e);
         Services.Calls.HistoryChanged -= OnHistoryChanged;
+        Services.MetaChanged -= OnMetaChanged;
     }
 
     private void OnHistoryChanged() => _ = LoadAsync(reset: true);
+
+    private void OnMetaChanged()
+    {
+        // Video calls may be offered now, or no longer.
+        if (_items.Any(i => i.CanVideo != Services.Calls.CanVideo))
+        {
+            _ = LoadAsync(reset: true);
+        }
+    }
 
     private async Task LoadAsync(bool reset)
     {
@@ -57,7 +68,7 @@ public sealed partial class RecentsPage : Page
             }
             foreach (var call in page.Items)
             {
-                _items.Add(new RecentCallItem(call, me));
+                _items.Add(new RecentCallItem(call, me) { CanVideo = Services.Calls.CanVideo });
             }
             _cursor = page.NextCursor;
         }
@@ -97,6 +108,14 @@ public sealed partial class RecentsPage : Page
         if (sender is FrameworkElement { Tag: string target })
         {
             await Services.Calls.StartCallAsync(target);
+        }
+    }
+
+    private async void OnVideoCallClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string target })
+        {
+            await Services.Calls.StartCallAsync(target, video: true);
         }
     }
 

@@ -18,6 +18,7 @@ public sealed partial class IncomingCallWindow : Window
 {
     private const int WidthDip = 360;
     private const int HeightDip = 600;
+    private const int VideoHeightDip = 648;
 
     private IncomingCall? _incoming;
     private bool _reasonsShown;
@@ -79,6 +80,9 @@ public sealed partial class IncomingCallWindow : Window
         // Without a display name the id is already the large line.
         CallerHandle.Visibility = caller.HasDisplayName ? Visibility.Visible : Visibility.Collapsed;
         SiliconBadge.Visibility = caller.IsSilicon ? Visibility.Visible : Visibility.Collapsed;
+        LeadText.Text = incoming.LeadText;
+        WithoutVideoButton.Visibility = incoming.VideoVisibility;
+        AcceptIcon.Glyph = incoming.IsVideo ? "\uE714" : "\uE717";
         var also = incoming.AlsoOnCall;
         AlsoText.Text = also is null ? "" : $"WITH {also.ToUpperInvariant()}";
         AlsoText.Visibility = also is null ? Visibility.Collapsed : Visibility.Visible;
@@ -93,7 +97,7 @@ public sealed partial class IncomingCallWindow : Window
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var scale = Math.Max(1.0, Win32.GetDpiForWindow(hwnd) / 96.0);
         var width = (int)(WidthDip * scale);
-        var height = (int)(HeightDip * scale);
+        var height = (int)((_incoming?.IsVideo == true ? VideoHeightDip : HeightDip) * scale);
         var margin = (int)(16 * scale);
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.MoveAndResize(new RectInt32(
@@ -103,14 +107,18 @@ public sealed partial class IncomingCallWindow : Window
             height));
     }
 
-    private async void OnAcceptClick(object sender, RoutedEventArgs e)
+    private async void OnAcceptClick(object sender, RoutedEventArgs e) => await AcceptAsync(camera: _incoming?.IsVideo == true);
+
+    private async void OnWithoutVideoClick(object sender, RoutedEventArgs e) => await AcceptAsync(camera: false);
+
+    private async Task AcceptAsync(bool camera)
     {
         if (_incoming is null || _busy)
         {
             return;
         }
         _busy = true;
-        if (!await Services.Calls.AcceptAsync(_incoming))
+        if (!await Services.Calls.AcceptAsync(_incoming, camera))
         {
             // Until this device agrees, the recording notice comes first in the main window; the
             // call keeps ringing here meanwhile, so Decline and Silence still work.

@@ -39,6 +39,20 @@ internal static unsafe partial class RingFfi
     [LibraryImport(Library, EntryPoint = "ring_media_set_output_device", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int SetOutputDevice(nint media, string? deviceId);
 
+    /// <param name="callback">A <c>delegate* unmanaged[Cdecl]&lt;nint, byte*, byte*, int, int, int, void&gt;</c>, or 0 for none.</param>
+    [LibraryImport(Library, EntryPoint = "ring_media_set_frame_callback")]
+    public static partial int SetFrameCallback(nint media, nint callback, nint context);
+
+    /// <summary>Blocks for up to about 10 seconds.</summary>
+    [LibraryImport(Library, EntryPoint = "ring_media_camera_start")]
+    public static partial int CameraStart(nint media, int width, int height);
+
+    [LibraryImport(Library, EntryPoint = "ring_media_camera_push_nv12")]
+    public static partial int CameraPushNv12(nint media, byte* y, int yStride, byte* uv, int uvStride, int width, int height);
+
+    [LibraryImport(Library, EntryPoint = "ring_media_camera_stop")]
+    public static partial int CameraStop(nint media);
+
     [LibraryImport(Library, EntryPoint = "ring_media_disconnect")]
     public static partial void Disconnect(nint media);
 

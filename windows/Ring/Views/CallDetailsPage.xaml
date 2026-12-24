@@ -50,12 +50,20 @@
                             <TextBlock x:Name="WhenText" Style="{StaticResource RingPixelLabelStyle}" />
                             <TextBlock x:Name="ReasonsText" Style="{StaticResource RingSecondaryTextStyle}" Visibility="Collapsed" />
                         </StackPanel>
-                        <Button x:Name="CallAgainButton" Grid.Column="1" VerticalAlignment="Center" Click="OnCallAgainClick" Style="{StaticResource RingPrimaryButtonStyle}">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <FontIcon FontSize="14" Glyph="&#xE717;" />
-                                <TextBlock Text="Call" />
-                            </StackPanel>
-                        </Button>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="VideoCallButton" Click="OnVideoCallClick" Style="{StaticResource RingSecondaryButtonStyle}" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon FontSize="14" Glyph="&#xE714;" />
+                                    <TextBlock Text="Video call" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CallAgainButton" Click="OnCallAgainClick" Style="{StaticResource RingPrimaryButtonStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon FontSize="14" Glyph="&#xE717;" />
+                                    <TextBlock Text="Call" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </Grid>
                 </StackPanel>
             </Border>

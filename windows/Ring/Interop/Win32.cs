@@ -35,6 +35,9 @@ internal static unsafe partial class Win32
 
     public const int SW_RESTORE = 9;
 
+    public const uint ES_DISPLAY_REQUIRED = 0x00000002;
+    public const uint ES_CONTINUOUS = 0x80000000;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
     {
@@ -136,6 +139,9 @@ internal static unsafe partial class Win32
     public static partial bool SetForegroundWindow(nint hwnd);
 
     [LibraryImport("user32.dll")]
+    public static partial nint GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool ShowWindow(nint hwnd, int command);
 
@@ -156,6 +162,9 @@ internal static unsafe partial class Win32
 
     [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW", StringMarshalling = StringMarshalling.Utf16)]
     public static partial nint GetModuleHandle(string? moduleName);
+
+    [LibraryImport("kernel32.dll")]
+    public static partial uint SetThreadExecutionState(uint flags);
 
     [LibraryImport("ole32.dll")]
     public static partial int CoWaitForMultipleObjects(uint flags, uint timeout, uint count, nint* handles, uint* index);

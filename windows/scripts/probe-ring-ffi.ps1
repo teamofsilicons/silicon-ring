@@ -3,8 +3,10 @@
     Loads ring_ffi.dll and exercises its C ABI (windows/native/ring_ffi.h) without a call.
 
 .DESCRIPTION
-    Checks the exported version, that invalid arguments are refused without crashing, and
-    (with -Devices) that audio devices can be listed through LiveKit's platform audio.
+    Checks the exported version, that invalid arguments are refused without crashing, that the
+    camera functions answer as the header says on a call that is not connected and shut down in
+    the order the app uses, and (with -Devices) that audio devices can be listed through LiveKit's
+    platform audio.
     Run it with the PowerShell that matches the DLL's architecture.
 
 .EXAMPLE
@@ -34,7 +36,51 @@ public static class RingFfiProbe
     [DllImport("$escaped", EntryPoint = "ring_media_connect")] public static extern IntPtr Connect(IntPtr url, IntPtr token, IntPtr options, IntPtr callback, IntPtr ctx);
     [DllImport("$escaped", EntryPoint = "ring_media_set_muted")] public static extern int SetMuted(IntPtr media, int muted);
     [DllImport("$escaped", EntryPoint = "ring_media_is_muted")] public static extern int IsMuted(IntPtr media);
+    [DllImport("$escaped", EntryPoint = "ring_media_set_frame_callback")] public static extern int SetFrameCallback(IntPtr media, IntPtr callback, IntPtr ctx);
+    [DllImport("$escaped", EntryPoint = "ring_media_camera_start")] public static extern int CameraStart(IntPtr media, int width, int height);
+    [DllImport("$escaped", EntryPoint = "ring_media_camera_push_nv12")] public static extern int CameraPushNv12(IntPtr media, IntPtr y, int yStride, IntPtr uv, int uvStride, int width, int height);
+    [DllImport("$escaped", EntryPoint = "ring_media_camera_stop")] public static extern int CameraStop(IntPtr media);
     [DllImport("$escaped", EntryPoint = "ring_media_disconnect")] public static extern void Disconnect(IntPtr media);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void EventCallback(IntPtr ctx, IntPtr json);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void FrameCallback(IntPtr ctx, IntPtr identity, IntPtr bgra, int width, int height, int stride);
+
+    // Kept for as long as the library may call them.
+    private static readonly EventCallback OnEvent = (ctx, json) => { };
+    private static readonly FrameCallback OnFrame = (ctx, identity, bgra, width, height, stride) => { };
+
+    // A call to a server that is not there, so its camera can't come on: every camera function in
+    // the order the app calls them. Returns what did not answer as ring_ffi.h says.
+    public static string Camera()
+    {
+        const int width = 64, height = 48;
+        IntPtr url = Marshal.StringToCoTaskMemUTF8("ws://127.0.0.1:9");
+        IntPtr token = Marshal.StringToCoTaskMemUTF8("none");
+        IntPtr picture = Marshal.AllocHGlobal(width * height * 3 / 2);
+        IntPtr media = Connect(url, token, IntPtr.Zero, Marshal.GetFunctionPointerForDelegate(OnEvent), IntPtr.Zero);
+        if (media == IntPtr.Zero) return "ring_media_connect: " + Take(LastError());
+        string wrong = "";
+        wrong += Expect("set_frame_callback", 0, SetFrameCallback(media, Marshal.GetFunctionPointerForDelegate(OnFrame), IntPtr.Zero));
+        wrong += Expect("camera_start before the call is connected", -2, CameraStart(media, width, height));
+        wrong += Expect("camera_start with a negative size", -1, CameraStart(media, -1, height));
+        wrong += Expect("camera_push_nv12 while the camera is off", 0, CameraPushNv12(media, picture, width, IntPtr.Add(picture, width * height), width, width, height));
+        wrong += Expect("camera_push_nv12 without a picture", -1, CameraPushNv12(media, IntPtr.Zero, width, IntPtr.Zero, width, width, height));
+        wrong += Expect("camera_stop", 0, CameraStop(media));
+        wrong += Expect("set_frame_callback(NULL)", 0, SetFrameCallback(media, IntPtr.Zero, IntPtr.Zero));
+        Disconnect(media);
+        Marshal.FreeHGlobal(picture);
+        Marshal.FreeCoTaskMem(token);
+        Marshal.FreeCoTaskMem(url);
+        return wrong;
+    }
+
+    private static string Expect(string what, int wanted, int got)
+    {
+        return got == wanted ? "" : what + " returned " + got + " instead of " + wanted + "; ";
+    }
 
     public static string Take(IntPtr p)
     {
@@ -54,7 +100,15 @@ Write-Host "ring_media_connect(NULL) refused: $([RingFfiProbe]::Take([RingFfiPro
 
 if ([RingFfiProbe]::SetMuted([IntPtr]::Zero, 1) -ne -1) { throw 'ring_media_set_muted(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
 if ([RingFfiProbe]::IsMuted([IntPtr]::Zero) -ne -1) { throw 'ring_media_is_muted(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
+if ([RingFfiProbe]::SetFrameCallback([IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero) -ne -1) { throw 'ring_media_set_frame_callback(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
+if ([RingFfiProbe]::CameraStart([IntPtr]::Zero, 1280, 720) -ne -1) { throw 'ring_media_camera_start(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
+if ([RingFfiProbe]::CameraPushNv12([IntPtr]::Zero, [IntPtr]::Zero, 1280, [IntPtr]::Zero, 1280, 1280, 720) -ne -1) { throw 'ring_media_camera_push_nv12(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
+if ([RingFfiProbe]::CameraStop([IntPtr]::Zero) -ne -1) { throw 'ring_media_camera_stop(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
 [RingFfiProbe]::Disconnect([IntPtr]::Zero)
+
+$wrong = [RingFfiProbe]::Camera()
+if ($wrong) { throw "camera: $wrong" }
+Write-Host 'camera functions answer as ring_ffi.h says, and shut down in order'
 
 if ($Devices) {
     Write-Host "input devices:  $([RingFfiProbe]::Take([RingFfiProbe]::InputDevices()))"

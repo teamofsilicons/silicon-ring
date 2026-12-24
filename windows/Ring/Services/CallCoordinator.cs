@@ -9,9 +9,10 @@ namespace Ring.Services;
 /// <summary>
 /// The call state machine on this device: incoming invitations, the call this device carries
 /// (with its LiveKit audio), calls carried by another of this account's devices, and the live
-/// transcript. Everything runs on the UI thread.
+/// transcript. Cameras are in CallCoordinator.Video.cs and moving a call between devices in
+/// CallCoordinator.Handoff.cs. Everything runs on the UI thread.
 /// </summary>
-public sealed class CallCoordinator
+public sealed partial class CallCoordinator
 {
     public static readonly IReadOnlyList<string> DeclineReasons =
         ["Can't talk right now", "In a meeting", "Call you back soon", "Text me instead"];
@@ -89,6 +90,13 @@ public sealed class CallCoordinator
                 break;
             case EventTypes.CallHandoff:
                 OnHandoff(frame.DataAs<HandoffData>());
+                break;
+            case EventTypes.CallHandoffOffered:
+                var offered = frame.DataAs<OfferedHandoff>();
+                PutOffer(offered.Call, offered.Offer);
+                break;
+            case EventTypes.CallHandoffWithdrawn:
+                OnHandoffWithdrawn(frame.DataAs<HandoffWithdrawnData>());
                 break;
             case EventTypes.TranscriptEntry:
                 var entry = frame.DataAs<TranscriptEntryData>();
@@ -186,6 +194,7 @@ public sealed class CallCoordinator
         {
             UpdateActive(active, call);
         }
+        UpdateOffers(call);
         UpdateElsewhere();
     }
 
@@ -268,23 +277,24 @@ public sealed class CallCoordinator
         Incoming.FirstOrDefault(i => (invitationId is not null && i.InvitationId == invitationId) || (invitationId is null && i.Ringid == ringid));
 
     /// <summary>
-    /// Answers in the app (the ringing window). Until this device agrees to the recording notice,
+    /// Answers in the app (the ringing window), with this PC's camera on when
+    /// <paramref name="camera"/> asks for it. Until this device agrees to the recording notice,
     /// the notice comes first and the call keeps ringing. Returns whether the call was answered.
     /// </summary>
-    public async Task<bool> AcceptAsync(IncomingCall incoming)
+    public async Task<bool> AcceptAsync(IncomingCall incoming, bool camera)
     {
-        if (HoldForRecordingNotice(RecordingNoticeRequest.Answer(incoming)))
+        if (HoldForRecordingNotice(RecordingNoticeRequest.Answer(incoming, camera)))
         {
             return false;
         }
-        return await AcceptNowAsync(incoming);
+        return await AcceptNowAsync(incoming, camera);
     }
 
     /// <summary>
     /// Accepts on the server and joins the room. A call answered before this device agreed to the
     /// recording notice (from the toast) joins with the microphone muted (<see cref="Begin"/>).
     /// </summary>
-    private async Task<bool> AcceptNowAsync(IncomingCall incoming)
+    private async Task<bool> AcceptNowAsync(IncomingCall incoming, bool camera)
     {
         _handled.Add(incoming.InvitationId);
         Dismiss(incoming);
@@ -296,7 +306,7 @@ public sealed class CallCoordinator
         {
             var result = await _app.Api.AcceptAsync(incoming.Ringid, incoming.InvitationId);
             _open[result.Call.Ringid] = result.Call;
-            Begin(result.Call, result.Media, isOutgoing: false, primary: incoming.Caller);
+            Begin(result.Call, result.Media, isOutgoing: false, primary: incoming.Caller, camera: camera);
             return true;
         }
         catch (ApiException ex)
@@ -314,14 +324,15 @@ public sealed class CallCoordinator
     /// <summary>
     /// Answers from a notification button, where only the ids are known. This answer happens
     /// outside Ring's windows, so it goes ahead before the recording notice is agreed: the call
-    /// joins with the microphone muted and the notice shows over it.
+    /// joins with the microphone muted and the camera off, and the notice shows over it. A video
+    /// call turns the camera on, unless <paramref name="withoutVideo"/>.
     /// </summary>
-    public async Task AcceptByIdAsync(string ringid, string? invitationId)
+    public async Task AcceptByIdAsync(string ringid, string? invitationId, bool withoutVideo)
     {
         var incoming = FindIncoming(ringid, invitationId);
         if (incoming is not null)
         {
-            await AcceptNowAsync(incoming);
+            await AcceptNowAsync(incoming, incoming.IsVideo && !withoutVideo);
             return;
         }
         try
@@ -335,7 +346,7 @@ public sealed class CallCoordinator
                 _app.ShowNotice("That call is no longer ringing.");
                 return;
             }
-            await AcceptNowAsync(new IncomingCall(call, invitation, MyUuid));
+            await AcceptNowAsync(new IncomingCall(call, invitation, MyUuid), call.Video && !withoutVideo);
         }
         catch (ApiException ex)
         {
@@ -398,22 +409,23 @@ public sealed class CallCoordinator
 
     // ---- placing and carrying calls ---------------------------------------------------------------
 
-    public async Task<bool> StartCallAsync(string to)
+    /// <summary>Calls <paramref name="to"/>; a video call rings as one and turns this PC's camera on.</summary>
+    public async Task<bool> StartCallAsync(string to, bool video = false)
     {
         if (_active is { IsEnded: false })
         {
             _app.ShowNotice("You're already on a call.");
             return false;
         }
-        if (HoldForRecordingNotice(RecordingNoticeRequest.Place(to)))
+        if (HoldForRecordingNotice(RecordingNoticeRequest.Place(to, video)))
         {
             return false;
         }
         try
         {
-            var created = await _app.Api.CreateCallAsync(to);
+            var created = await _app.Api.CreateCallAsync(to, video);
             _open[created.Call.Ringid] = created.Call;
-            Begin(created.Call, created.Media, isOutgoing: true, primary: created.Invitation.To);
+            Begin(created.Call, created.Media, isOutgoing: true, primary: created.Invitation.To, camera: video);
             return true;
         }
         catch (ApiException ex)
@@ -467,6 +479,7 @@ public sealed class CallCoordinator
         {
             var result = await _app.Api.ClaimMediaAsync(ringid);
             _open[ringid] = result.Call;
+            UpdateOffers(result.Call);
             if (_active is { IsEnded: false, LeftByUser: false } active && active.Ringid == ringid)
             {
                 ConnectMedia(active, result.Media);
@@ -478,7 +491,9 @@ public sealed class CallCoordinator
                 return false;
             }
             var isOutgoing = result.Call.CreatedBy.Uuid == MyUuid;
-            Begin(result.Call, result.Media, isOutgoing, PrimaryFor(result.Call, isOutgoing));
+            // It goes on here as it was on the other device: muted, and with the camera on.
+            Begin(result.Call, result.Media, isOutgoing, PrimaryFor(result.Call, isOutgoing),
+                camera: result.Handoff?.Camera == true, muted: result.Handoff?.Muted == true);
             _ = LoadTranscriptAsync(_active!);
             return true;
         }
@@ -564,19 +579,21 @@ public sealed class CallCoordinator
         return other ?? call.CreatedBy;
     }
 
-    private void Begin(Call call, MediaGrant? grant, bool isOutgoing, Account primary)
+    private void Begin(Call call, MediaGrant? grant, bool isOutgoing, Account primary, bool camera = false, bool muted = false)
     {
-        var active = new ActiveCall(call, isOutgoing, primary);
+        var active = new ActiveCall(call, isOutgoing, primary) { IsMuted = muted, IsCameraWanted = camera };
         // Connected before this device agreed to the recording notice (answered from the toast, or
         // rejoined after a restart): it joins muted, so none of this person's audio reaches the
-        // room, the recording, the transcription or a representative until they agree.
+        // room, the recording, the transcription or a representative until they agree. The camera
+        // waits as well.
         if (NeedsRecordingNotice)
         {
             active.WaitsForNotice = true;
-            active.MutedForNotice = true;
+            active.MutedForNotice = !muted;
             active.IsMuted = true;
         }
         _active = active;
+        ApplyFeatures(active);
         UpdateActive(active, call);
         ActiveChanged?.Invoke();
         UpdateElsewhere();
@@ -649,8 +666,12 @@ public sealed class CallCoordinator
                 StopRingback();
                 active.Status = "LEAVE A MESSAGE AFTER THE BEEP";
                 active.Detail = VoicemailDetail(active, call);
+                // A voicemail is sound only.
+                active.IsCameraWanted = false;
+                _ = SyncCameraAsync();
                 break;
         }
+        RefreshVideo(active);
     }
 
     private void UpdatePeers(ActiveCall active, Call call)
@@ -747,6 +768,8 @@ public sealed class CallCoordinator
         {
             peer.IsSpeaking = false;
         }
+        EndVideo(active);
+        EndMove(active.Ringid);
         StopRingback();
         _ = _app.Sounds.PlayOnceAsync(Sound.Ended);
         var media = _media;
@@ -808,6 +831,10 @@ public sealed class CallCoordinator
         {
             _ = previous.DisconnectAsync();
         }
+        // The new room says again whose camera is on; ours comes back once it is connected.
+        _cameras.Clear();
+        active.IsCameraOn = false;
+        RefreshVideo(active);
         try
         {
             // A rejoin while the call still waits for the recording notice stays muted too.
@@ -845,6 +872,12 @@ public sealed class CallCoordinator
                     peer.IsSpeaking = peer.MediaIdentity is not null && speaking.Contains(peer.MediaIdentity);
                 }
                 break;
+            case MediaEventTypes.Camera when e.Identity is { } identity:
+                OnCamera(active, media, identity, e.On);
+                break;
+            case MediaEventTypes.ParticipantLeft when e.Identity is { } identity:
+                OnCamera(active, media, identity, on: false);
+                break;
         }
     }
 
@@ -864,6 +897,7 @@ public sealed class CallCoordinator
                 {
                     UpdateClock(active);
                 }
+                _ = SyncCameraAsync();
                 break;
             case "reconnecting":
                 if (active.Phase == CallPhase.Active)
@@ -940,6 +974,9 @@ public sealed class CallCoordinator
 
     private void OnHandoff(HandoffData data)
     {
+        // Some device took the call: nobody is asked for it anymore.
+        EndOffered(data.Ringid);
+        EndMove(data.Ringid);
         if (data.DeviceId == MyDeviceId)
         {
             return;
@@ -1197,6 +1234,7 @@ public sealed class CallCoordinator
         {
             Dismiss(expired);
         }
+        ExpireOffers(now);
     }
 
     private void UpdateClock(ActiveCall active)
@@ -1227,8 +1265,11 @@ public sealed class CallCoordinator
         }
         _open.Clear();
         _handled.Clear();
-        if (_active is not null)
+        _cameras.Clear();
+        ResetOffers();
+        if (_active is { } active)
         {
+            active.IsCameraWanted = false;
             _active = null;
             ActiveChanged?.Invoke();
         }
@@ -1326,18 +1367,19 @@ public sealed class CallCoordinator
                 active.IsMuted = false;
                 _media?.SetMuted(false);
             }
+            _ = SyncCameraAsync();
         }
         CloseRecordingNotice();
         switch (request.Action)
         {
             case RecordingNoticeAction.Place when request.To is { } to:
-                _ = StartCallAsync(to);
+                _ = StartCallAsync(to, request.Camera);
                 break;
             case RecordingNoticeAction.Answer when request.Incoming is { } waiting:
                 // Only while it still rings.
                 if (Incoming.FirstOrDefault(i => i.InvitationId == waiting.InvitationId) is { } ringing)
                 {
-                    _ = AcceptNowAsync(ringing);
+                    _ = AcceptNowAsync(ringing, request.Camera);
                 }
                 break;
             case RecordingNoticeAction.SwitchHere when request.Ringid is { } ringid:

@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ring.Api;
+using Ring.Services;
 
 namespace Ring.Media;
 
@@ -18,6 +20,7 @@ public sealed class MediaEvent
     public List<string> Identities { get; init; } = [];
     public double Level { get; init; }
     public bool Muted { get; init; }
+    public bool On { get; init; }
 }
 
 public static class MediaEventTypes
@@ -28,17 +31,27 @@ public static class MediaEventTypes
     public const string ActiveSpeakers = "active_speakers";
     public const string LocalLevel = "local_level";
     public const string RemoteMuted = "remote_muted";
+    public const string Camera = "camera";
 }
 
 /// <summary>
-/// Call audio for one LiveKit room through ring_ffi.dll: one microphone track published, every
-/// remote track played, with WebRTC echo cancellation. Events are raised on a background thread.
+/// Call media for one LiveKit room through ring_ffi.dll: one microphone track published, every
+/// remote track played, with WebRTC echo cancellation; this PC's camera when it is on, and the
+/// pictures of everyone else's. Events are raised on a background thread.
 /// </summary>
-public sealed unsafe class CallMedia
+public sealed class CallMedia
 {
     private readonly object _gate = new();
+    private readonly ConcurrentDictionary<string, VideoFeed> _feeds = new();
+    private readonly SemaphoreSlim _cameraTurn = new(1, 1);
     private nint _handle;
+    // Native calls under way: camera pictures come from another thread, and turning the camera on
+    // takes seconds. The handle is only freed when none is left, and none starts after _closing.
+    private int _calls;
+    private bool _closing;
     private GCHandle _self;
+    private CameraCapture? _camera;
+    private bool _cameraStarted;
 
     private readonly Action<CallMedia, MediaEvent> _onEvent;
 
@@ -91,7 +104,7 @@ public sealed unsafe class CallMedia
     /// native side starts, so an early failure is never missed.
     /// Throws <see cref="MediaUnavailableException"/> when the native library is missing or refuses.
     /// </summary>
-    public static CallMedia Connect(MediaGrant grant, string? inputDeviceId, string? outputDeviceId, bool muted, Action<CallMedia, MediaEvent> onEvent)
+    public static unsafe CallMedia Connect(MediaGrant grant, string? inputDeviceId, string? outputDeviceId, bool muted, Action<CallMedia, MediaEvent> onEvent)
     {
         var media = new CallMedia(grant, onEvent);
         var options = new JsonObject
@@ -111,7 +124,12 @@ public sealed unsafe class CallMedia
             {
                 throw new MediaUnavailableException(RingFfi.LastErrorMessage());
             }
-            media._handle = handle;
+            lock (media._gate)
+            {
+                media._handle = handle;
+            }
+            delegate* unmanaged[Cdecl]<nint, byte*, byte*, int, int, int, void> onFrame = &OnNativeFrame;
+            RingFfi.SetFrameCallback(handle, (nint)onFrame, GCHandle.ToIntPtr(media._self));
             return media;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -129,69 +147,253 @@ public sealed unsafe class CallMedia
         }
     }
 
-    public bool IsMuted
+    public bool IsMuted => Call(RingFfi.IsMuted) == 1;
+
+    public void SetMuted(bool muted) => Call(handle => RingFfi.SetMuted(handle, muted ? 1 : 0));
+
+    /// <summary>Switches the microphone; null selects the system default.</summary>
+    public bool SetInputDevice(string? id) => Call(handle => RingFfi.SetInputDevice(handle, id)) == RingFfi.Ok;
+
+    /// <summary>Switches the speaker or headset; null selects the system default.</summary>
+    public bool SetOutputDevice(string? id) => Call(handle => RingFfi.SetOutputDevice(handle, id)) == RingFfi.Ok;
+
+    /// <summary>
+    /// Runs one native call while the handle is live, on the caller's thread and beside any other;
+    /// <see cref="RingFfi.ErrInvalidArgument"/> once the room is being left.
+    /// </summary>
+    private int Call(Func<nint, int> call)
+    {
+        if (!TryEnter(out var handle))
+        {
+            return RingFfi.ErrInvalidArgument;
+        }
+        try
+        {
+            return call(handle);
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
+    private bool TryEnter(out nint handle)
+    {
+        lock (_gate)
+        {
+            handle = _closing ? 0 : _handle;
+            if (handle == 0)
+            {
+                return false;
+            }
+            _calls++;
+            return true;
+        }
+    }
+
+    private void Exit()
+    {
+        lock (_gate)
+        {
+            _calls--;
+            Monitor.PulseAll(_gate);
+        }
+    }
+
+    // ---- cameras ------------------------------------------------------------------------------------
+
+    /// <summary>The pictures of one person's camera, by their identity in the room.</summary>
+    public VideoFeed FeedFor(string identity) => _feeds.GetOrAdd(identity, _ => new VideoFeed());
+
+    /// <summary>
+    /// Turns this PC's camera on for everyone on the call and for <paramref name="selfView"/>. The
+    /// room must be connected. Call it on the UI thread. <paramref name="onStopped"/> is raised on
+    /// another thread when the camera goes away on its own.
+    /// </summary>
+    public async Task<CameraProblem> StartCameraAsync(VideoFeed selfView, Action<CameraProblem> onStopped)
+    {
+        await _cameraTurn.WaitAsync();
+        try
+        {
+            if (_camera is not null || IsClosing)
+            {
+                return CameraProblem.None;
+            }
+            selfView.Clear();
+            CameraCapture camera;
+            try
+            {
+                camera = await CameraCapture.OpenAsync(
+                    (in Nv12Frame frame) =>
+                    {
+                        selfView.PublishPreview(frame);
+                        PushFrame(frame);
+                    },
+                    onStopped);
+            }
+            catch (CameraException ex)
+            {
+                return ex.Problem;
+            }
+
+            // Leaving from here on stops this camera too (LeaveAsync).
+            var left = false;
+            lock (_gate)
+            {
+                left = _closing;
+                _camera = left ? null : camera;
+            }
+            if (left)
+            {
+                await camera.StopAsync();
+                return CameraProblem.None;
+            }
+            // The camera runs first, so that one that can't start is never announced to the others.
+            // The library drops its pictures until they can have them.
+            var result = await Task.Run(() => Call(handle =>
+            {
+                var code = RingFfi.CameraStart(handle, camera.Width, camera.Height);
+                if (code == RingFfi.Ok)
+                {
+                    _cameraStarted = true;
+                }
+                else
+                {
+                    LocalLog.Write($"camera could not be published: {RingFfi.LastErrorMessage()}");
+                }
+                return code;
+            }));
+            if (result == RingFfi.Ok || IsClosing)
+            {
+                return CameraProblem.None;
+            }
+            lock (_gate)
+            {
+                _camera = null;
+            }
+            await camera.StopAsync();
+            selfView.Clear();
+            return CameraProblem.Failed;
+        }
+        finally
+        {
+            _cameraTurn.Release();
+        }
+    }
+
+    /// <summary>Turns this PC's camera off and lets go of it.</summary>
+    public async Task StopCameraAsync()
+    {
+        await _cameraTurn.WaitAsync();
+        try
+        {
+            CameraCapture? camera;
+            lock (_gate)
+            {
+                camera = _camera;
+                _camera = null;
+            }
+            if (camera is null)
+            {
+                return;
+            }
+            await camera.StopAsync();
+            await Task.Run(() => Call(handle =>
+            {
+                _cameraStarted = false;
+                return RingFfi.CameraStop(handle);
+            }));
+        }
+        finally
+        {
+            _cameraTurn.Release();
+        }
+    }
+
+    private bool IsClosing
     {
         get
         {
             lock (_gate)
             {
-                return _handle != 0 && RingFfi.IsMuted(_handle) == 1;
+                return _closing;
             }
         }
     }
 
-    public void SetMuted(bool muted)
+    private unsafe void PushFrame(in Nv12Frame frame)
     {
-        lock (_gate)
+        if (!TryEnter(out var handle))
         {
-            if (_handle != 0)
-            {
-                RingFfi.SetMuted(_handle, muted ? 1 : 0);
-            }
+            return;
+        }
+        try
+        {
+            RingFfi.CameraPushNv12(handle, frame.Y, frame.YStride, frame.Uv, frame.UvStride, frame.Width, frame.Height);
+        }
+        finally
+        {
+            Exit();
         }
     }
 
-    /// <summary>Switches the microphone; null selects the system default.</summary>
-    public bool SetInputDevice(string? id)
-    {
-        lock (_gate)
-        {
-            return _handle != 0 && RingFfi.SetInputDevice(_handle, id) == RingFfi.Ok;
-        }
-    }
+    // ---- leaving ------------------------------------------------------------------------------------
 
-    /// <summary>Switches the speaker or headset; null selects the system default.</summary>
-    public bool SetOutputDevice(string? id)
-    {
-        lock (_gate)
-        {
-            return _handle != 0 && RingFfi.SetOutputDevice(_handle, id) == RingFfi.Ok;
-        }
-    }
-
-    /// <summary>Leaves the room and releases the audio devices. Safe to call more than once.</summary>
+    /// <summary>Leaves the room and releases the audio devices and the camera. Safe to call more than once.</summary>
     public Task DisconnectAsync()
     {
+        CameraCapture? camera;
+        lock (_gate)
+        {
+            if (_closing || _handle == 0)
+            {
+                return Task.CompletedTask;
+            }
+            // From here on no native call starts, pictures included.
+            _closing = true;
+            camera = _camera;
+            _camera = null;
+        }
+        return Task.Run(() => LeaveAsync(camera));
+    }
+
+    /// <summary>
+    /// In the one order that is safe: the camera's reader and its last picture, the native calls
+    /// still under way, the camera in the library, the frame callback, and only then the handle.
+    /// </summary>
+    private async Task LeaveAsync(CameraCapture? camera)
+    {
+        if (camera is not null)
+        {
+            await camera.StopAsync().ConfigureAwait(false);
+        }
         nint handle;
         lock (_gate)
         {
+            if (_calls > 0)
+            {
+                // The camera can take seconds to come on; nothing is heard from here meanwhile.
+                RingFfi.SetMuted(_handle, 1);
+            }
+            while (_calls > 0)
+            {
+                Monitor.Wait(_gate);
+            }
             handle = _handle;
             _handle = 0;
         }
-        if (handle == 0)
+        if (_cameraStarted)
         {
-            return Task.CompletedTask;
+            RingFfi.CameraStop(handle);
         }
-        return Task.Run(() =>
+        RingFfi.SetFrameCallback(handle, 0, 0);
+        // ring_media_disconnect blocks until LiveKit has left; no callback runs afterwards,
+        // so the GC handle can go.
+        RingFfi.Disconnect(handle);
+        if (_self.IsAllocated)
         {
-            // ring_media_disconnect blocks until LiveKit has left; no callback runs afterwards,
-            // so the GC handle can go.
-            RingFfi.Disconnect(handle);
-            if (_self.IsAllocated)
-            {
-                _self.Free();
-            }
-        });
+            _self.Free();
+        }
     }
 
     public static IReadOnlyList<AudioDevice> InputDevices() => ParseDevices(() => RingFfi.InputDevicesJson());
@@ -245,7 +447,7 @@ public sealed unsafe class CallMedia
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    private static void OnNativeEvent(nint context, byte* eventJson)
+    private static unsafe void OnNativeEvent(nint context, byte* eventJson)
     {
         // Exceptions must never unwind into native code.
         try
@@ -262,6 +464,26 @@ public sealed unsafe class CallMedia
         catch (Exception)
         {
             // Dropped: a malformed event is not worth a crash.
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static unsafe void OnNativeFrame(nint context, byte* identity, byte* bgra, int width, int height, int stride)
+    {
+        try
+        {
+            if (context == 0 || identity is null || bgra is null)
+            {
+                return;
+            }
+            if (GCHandle.FromIntPtr(context).Target is CallMedia media && Marshal.PtrToStringUTF8((nint)identity) is { Length: > 0 } person)
+            {
+                media.FeedFor(person).Publish(bgra, width, height, stride);
+            }
+        }
+        catch (Exception)
+        {
+            // Dropped: the next picture is on its way.
         }
     }
 }

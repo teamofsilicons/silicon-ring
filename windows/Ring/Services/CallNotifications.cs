@@ -2,6 +2,7 @@ using System.Security;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 using Ring.Api;
+using Ring.ViewModels;
 
 namespace Ring.Services;
 
@@ -10,7 +11,8 @@ public sealed record NotificationAction(string Action, string? Ringid, string? I
 
 /// <summary>
 /// Windows notifications through the Windows App SDK: the incoming-call toast (IncomingCall
-/// scenario with Answer and Decline), missed calls and new voicemail.
+/// scenario with Answer and Decline), a call another device asks this one to take, missed calls
+/// and new voicemail.
 /// </summary>
 public sealed class CallNotifications
 {
@@ -100,8 +102,12 @@ public sealed class CallNotifications
             return;
         }
         var caller = invitation.From;
-        var subtitle = alsoOnCall is null ? $"{caller.Id} is calling" : $"{caller.Id} is calling · with {alsoOnCall}";
+        var calling = call.Video ? "is video calling" : "is calling";
+        var subtitle = alsoOnCall is null ? $"{caller.Id} {calling}" : $"{caller.Id} {calling} · with {alsoOnCall}";
         var common = $"ringid={Escape(call.Ringid)};invitation={Escape(invitation.InvitationId)}";
+        var withoutVideo = call.Video
+            ? $"""<action content="Answer without video" arguments="{Attr("action=answer-audio;" + common)}" activationType="foreground" />"""
+            : "";
         var xml = $"""
             <toast scenario="incomingCall" useButtonStyle="true" launch="{Attr("action=open;" + common)}">
               <visual>
@@ -112,6 +118,7 @@ public sealed class CallNotifications
               </visual>
               <actions>
                 <action content="Answer" arguments="{Attr("action=answer;" + common)}" hint-buttonStyle="Success" activationType="foreground" />
+                {withoutVideo}
                 <action content="Decline" arguments="{Attr("action=decline;" + common)}" hint-buttonStyle="Critical" activationType="foreground" />
               </actions>
               <audio silent="true" />
@@ -127,6 +134,45 @@ public sealed class CallNotifications
             return;
         }
         _ = RemoveAsync(Tag(invitationId));
+    }
+
+    /// <summary>
+    /// A call this account is on elsewhere, offered to this device while Ring is not in front. It
+    /// goes when the offer does, <paramref name="left"/> from now at the latest.
+    /// </summary>
+    public void ShowOffered(OfferedCall offered, TimeSpan left)
+    {
+        if (!_registered)
+        {
+            return;
+        }
+        var builder = new AppNotificationBuilder()
+            .AddArgument("action", "open-call")
+            .AddArgument("ringid", offered.Ringid)
+            .SetDuration(AppNotificationDuration.Long)
+            .AddText(offered.Question)
+            .AddText(offered.Where)
+            .AddButton(new AppNotificationButton("Take call")
+                .AddArgument("action", "take")
+                .AddArgument("ringid", offered.Ringid))
+            .AddButton(new AppNotificationButton("Not now")
+                .AddArgument("action", "not-now")
+                .AddArgument("ringid", offered.Ringid));
+        var notification = builder.BuildNotification();
+        notification.Tag = OfferTag(offered.Ringid);
+        notification.Group = CallGroup;
+        notification.Expiration = DateTimeOffset.Now + left;
+        notification.ExpiresOnReboot = true;
+        Show(notification);
+    }
+
+    public void RemoveOffered(string ringid)
+    {
+        if (!_registered)
+        {
+            return;
+        }
+        _ = RemoveAsync(OfferTag(ringid));
     }
 
     public void ShowMissed(Account caller, string ringid)
@@ -211,6 +257,8 @@ public sealed class CallNotifications
 
     // Tags are limited to 64 characters; invitation ids are far shorter.
     private static string Tag(string invitationId) => invitationId.Length <= 64 ? invitationId : invitationId[..64];
+
+    private static string OfferTag(string ringid) => Tag("offer-" + ringid);
 
     private static string Escape(string value) => Uri.EscapeDataString(value);
 

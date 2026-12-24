@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Ring.Views.OfferedCallView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Ring.Controls"
+    FontFamily="{StaticResource RingSansFont}">
+    <!-- Another of your devices asks this PC to take the call it is on. -->
+    <Border MaxWidth="640" Style="{StaticResource RingBannerStyle}">
+        <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <controls:Avatar x:Name="PersonAvatar" VerticalAlignment="Center" Size="40" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                <TextBlock
+                    x:Name="QuestionText"
+                    AutomationProperties.LiveSetting="Assertive"
+                    Style="{StaticResource RingStrongTextStyle}"
+                    TextTrimming="None"
+                    TextWrapping="Wrap" />
+                <TextBlock x:Name="WhereText" Style="{StaticResource RingSecondaryTextStyle}" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="NotNowButton" Click="OnNotNowClick" Content="Not now" Style="{StaticResource RingTextButtonStyle}" />
+                <Button x:Name="TakeButton" Click="OnTakeClick" Content="Take call" Style="{StaticResource RingPrimaryButtonStyle}" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

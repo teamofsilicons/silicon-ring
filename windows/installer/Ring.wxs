@@ -2,7 +2,7 @@
 <!--
   Per-machine MSI for the self-contained Ring folder (WiX Toolset v5).
   Built by .github/workflows/windows.yml:
-    wix build Ring.wxs -arch x64|arm64 -d PublishDir=<publish folder> -d Version=1.0.1 -o Ring-windows-<arch>.msi
+    wix build Ring.wxs -arch x64|arm64 -d PublishDir=<publish folder> -d Version=1.1.0 -o Ring-windows-<arch>.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
@@ -42,9 +42,25 @@
       </Component>
     </StandardDirectory>
 
+    <!--
+      Links to a call (com.teamofsilicons.ring:/call/<ringid>). The command has to be exactly the one
+      in Ring/Services/CallLinks.cs: Ring then leaves the links to this entry.
+    -->
+    <ComponentGroup Id="CallLinks" Directory="INSTALLFOLDER">
+      <Component Id="CallLinkScheme">
+        <RegistryKey Root="HKMU" Key="Software\Classes\com.teamofsilicons.ring" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="URL:Ring call" KeyPath="yes" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]Ring.exe&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]Ring.exe&quot; &quot;----ms-protocol:%1&quot;" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
     <Feature Id="Main" Title="Ring">
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentGroupRef Id="CallLinks" />
     </Feature>
   </Package>
 </Wix>

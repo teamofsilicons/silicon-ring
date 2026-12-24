@@ -17,6 +17,10 @@
     <Color x:Key="SystemAccentColorLight2">#3872CA</Color>
     <Color x:Key="SystemAccentColorLight3">#8DB2EC</Color>
 
+    <!-- Over a picture, in every theme: ink at 72%, and cream on it. -->
+    <SolidColorBrush x:Key="RingOnVideoFillBrush" Color="#B8181818" />
+    <SolidColorBrush x:Key="RingOnVideoTextBrush" Color="#F6F2EA" />
+
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
             <Color x:Key="RingBackgroundColor">#FFFDF9</Color>

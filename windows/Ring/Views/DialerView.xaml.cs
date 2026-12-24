@@ -39,8 +39,8 @@ public sealed partial class DialerView : UserControl
         }
     }
 
-    /// <summary>The actor reference to call or invite.</summary>
-    public event Action<string>? Picked;
+    /// <summary>Who to call or invite.</summary>
+    public event Action<DialerChoice>? Picked;
 
     private static AppServices Services => App.Services;
 
@@ -116,6 +116,7 @@ public sealed partial class DialerView : UserControl
         ResultHandle.Text = Format.Pixel(lookup.Account.Id);
         SiliconBadge.Visibility = lookup.Account.IsSilicon ? Visibility.Visible : Visibility.Collapsed;
         OnRingText.Text = lookup.OnRing ? "ON RING" : "NOT ON RING YET";
+        ResultVideoButton.Visibility = !_invite && !lookup.Account.IsSilicon && Services.Calls.CanVideo ? Visibility.Visible : Visibility.Collapsed;
         ResultCard.Visibility = Visibility.Visible;
     }
 
@@ -125,20 +126,24 @@ public sealed partial class DialerView : UserControl
         StatusText.Visibility = Visibility.Visible;
     }
 
-    private void OnResultCallClick(object sender, RoutedEventArgs e)
+    private void OnResultCallClick(object sender, RoutedEventArgs e) => PickResult(video: false);
+
+    private void OnResultVideoClick(object sender, RoutedEventArgs e) => PickResult(video: true);
+
+    private void PickResult(bool video)
     {
         if (_result is { } result)
         {
-            Picked?.Invoke(result.Account.Id);
+            Picked?.Invoke(new DialerChoice(result.Account.Id, video));
         }
     }
 
     private void OnQueryKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter && _result is { } result)
+        if (e.Key == VirtualKey.Enter && _result is not null)
         {
             e.Handled = true;
-            Picked?.Invoke(result.Account.Id);
+            PickResult(video: false);
         }
     }
 
@@ -146,15 +151,18 @@ public sealed partial class DialerView : UserControl
     {
         if (e.ClickedItem is PersonItem person)
         {
-            Picked?.Invoke(person.Account.Id);
+            Picked?.Invoke(new DialerChoice(person.Account.Id, Video: false));
         }
     }
 }
 
-/// <summary>Shows the dialer in a dialog and returns the chosen actor reference, or null.</summary>
+/// <summary>The actor reference chosen in the dialer, and whether to call them with video.</summary>
+public sealed record DialerChoice(string Id, bool Video);
+
+/// <summary>Shows the dialer in a dialog and returns the choice, or null.</summary>
 public static class DialerDialog
 {
-    public static async Task<string?> PickAsync(XamlRoot xamlRoot, bool invite)
+    public static async Task<DialerChoice?> PickAsync(XamlRoot xamlRoot, bool invite)
     {
         var view = new DialerView { Invite = invite };
         var dialog = new ContentDialog
@@ -165,10 +173,10 @@ public static class DialerDialog
             CloseButtonText = "Cancel",
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
         }.WithAppTheme();
-        string? picked = null;
-        view.Picked += id =>
+        DialerChoice? picked = null;
+        view.Picked += choice =>
         {
-            picked = id;
+            picked = choice;
             dialog.Hide();
         };
         try

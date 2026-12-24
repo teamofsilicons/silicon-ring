@@ -20,7 +20,15 @@ public static class Program
         // One identity for the taskbar, notifications and the single-instance key.
         Win32.SetCurrentProcessExplicitAppUserModelID(AppServices.AppUserModelId);
 
-        var instance = AppInstance.FindOrRegisterForKey(AppServices.AppUserModelId);
+        var key = AppServices.AppUserModelId;
+#if DEBUG
+        if (SelfTest.Folder is not null)
+        {
+            // Beside a Ring that is running, rather than handed to it.
+            key += ".SelfTest";
+        }
+#endif
+        var instance = AppInstance.FindOrRegisterForKey(key);
         if (!instance.IsCurrent)
         {
             Redirect(instance);

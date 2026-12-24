@@ -103,16 +103,26 @@ public static class Format
 
     public static string Pixel(string text) => text.ToUpperInvariant();
 
-    /// <summary>How a device is named in "Moved to …" and "On a call … on …": its name, else a word for its platform.</summary>
+    /// <summary>
+    /// How a device is named in "Moved to …" and "On a call … on …": its name, with the app before
+    /// it when that is not Ring itself, else a word for its platform.
+    /// </summary>
     public static string DeviceLabel(DeviceRef? device)
     {
         if (device is null)
         {
             return "another device";
         }
-        if (!string.IsNullOrWhiteSpace(device.Name))
+        var name = string.IsNullOrWhiteSpace(device.Name) ? null : device.Name.Trim();
+        var app = device.App?.Trim();
+        if (!string.IsNullOrEmpty(app) && !app.Equals("Ring", StringComparison.OrdinalIgnoreCase))
         {
-            return device.Name.Trim();
+            // An Interface that never named its device says "Silicon Interface".
+            return name is null or "Silicon Interface" ? app : $"{app} on {name}";
+        }
+        if (name is not null)
+        {
+            return name;
         }
         return device.Platform switch
         {
@@ -126,6 +136,37 @@ public static class Format
             "cli" => "the command line",
             _ => "another device",
         };
+    }
+
+    /// <summary><see cref="DeviceLabel"/> as the first word of a sentence: "Another device", but still "iPhone".</summary>
+    public static string DeviceLabelFirst(DeviceRef? device)
+    {
+        var label = DeviceLabel(device);
+        return label.StartsWith("the ", StringComparison.Ordinal) || label.StartsWith("another ", StringComparison.Ordinal)
+            ? char.ToUpperInvariant(label[0]) + label[1..]
+            : label;
+    }
+
+    /// <summary>"Alice", "Alice and Bob", "Alice, Bob and Carol"; "someone" when there is no one.</summary>
+    public static string Names(IReadOnlyList<string> names) => names.Count switch
+    {
+        0 => "someone",
+        1 => names[0],
+        _ => $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]}",
+    };
+
+    /// <summary>The others on a call, joined or still ringing; everyone else it was about when nobody is.</summary>
+    public static IReadOnlyList<Account> PeopleOn(Call call, string myUuid)
+    {
+        var ringing = call.Invitations.Where(i => i.State == InvitationStates.Ringing).Select(i => i.To);
+        var here = call.JoinedParticipants.Select(p => p.Account).Concat(ringing)
+            .Where(a => a.Uuid != myUuid).DistinctBy(a => a.Uuid).ToList();
+        if (here.Count > 0)
+        {
+            return here;
+        }
+        return call.Participants.Select(p => p.Account).Concat(call.Invitations.Select(i => i.To)).Append(call.CreatedBy)
+            .Where(a => a.Uuid != myUuid).DistinctBy(a => a.Uuid).ToList();
     }
 
     /// <summary>Normalizes what the user typed into an actor reference: trims, drops "@", lowercases the prefix.</summary>

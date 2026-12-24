@@ -108,8 +108,8 @@ public sealed class RingApiClient : IDisposable
 
     // ---- calls ----------------------------------------------------------------------------------
 
-    public Task<CreatedCall> CreateCallAsync(string to, CancellationToken ct = default) =>
-        SendAsync<CreatedCall>(HttpMethod.Post, "v1/calls", new CreateCallRequest { To = to }, NewIdempotencyKey(), ct);
+    public Task<CreatedCall> CreateCallAsync(string to, bool video = false, CancellationToken ct = default) =>
+        SendAsync<CreatedCall>(HttpMethod.Post, "v1/calls", new CreateCallRequest { To = to, Video = video ? true : null }, NewIdempotencyKey(), ct);
 
     public Task<ApiPage<Call>> ListCallsAsync(CallQuery query, CancellationToken ct = default)
     {
@@ -147,6 +147,14 @@ public sealed class RingApiClient : IDisposable
     /// <summary>A media grant for this device: rejoin, or hand the call off to this device.</summary>
     public Task<CallWithMedia> ClaimMediaAsync(string ringid, CancellationToken ct = default) =>
         SendAsync<CallWithMedia>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/media", new JsonObject(), ct: ct);
+
+    /// <summary>Asks another of this account's devices to take the call over; an earlier ask for it is replaced.</summary>
+    public Task<OfferedHandoff> OfferHandoffAsync(string ringid, string deviceId, CancellationToken ct = default) =>
+        SendAsync<OfferedHandoff>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/handoff", new HandoffRequest { DeviceId = deviceId }, ct: ct);
+
+    /// <summary>Takes the ask back, or turns one made to this device down.</summary>
+    public Task WithdrawHandoffAsync(string ringid, CancellationToken ct = default) =>
+        SendAsync(HttpMethod.Delete, $"v1/calls/{Seg(ringid)}/handoff", ct: ct);
 
     public Task<TranscriptPage> GetTranscriptAsync(string ringid, long afterSeq = 0, int limit = 200, CancellationToken ct = default) =>
         SendAsync<TranscriptPage>(HttpMethod.Get, $"v1/calls/{Seg(ringid)}/transcript?after_seq={afterSeq}&limit={limit}", ct: ct);

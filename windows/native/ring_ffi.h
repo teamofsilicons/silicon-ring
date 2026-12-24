@@ -3,7 +3,8 @@
  *
  * Joins a call's LiveKit room with the platform audio stack (WASAPI with WebRTC echo
  * cancellation, noise suppression and gain control), publishes one microphone track and plays
- * every remote audio track. The Ring API hands out the room URL and token as a MediaGrant
+ * every remote audio track. Cameras are optional: the app captures and draws, this library sends
+ * and receives. The Ring API hands out the room URL and token as a MediaGrant
  * (POST /v1/calls, /accept, /media); everything else about the call stays in the app.
  *
  * Threading: every function may be called from any thread. Events are delivered on one
@@ -42,11 +43,22 @@ typedef struct RingMedia RingMedia;
  *   {"type":"active_speakers","identities":["…"]}      loudest first, includes the local identity
  *   {"type":"local_level","level":0.0-1.0}               about 10 Hz
  *   {"type":"remote_muted","identity":"…","muted":true}
+ *   {"type":"camera","identity":"…","on":true}           a camera went on or off, own included
  *
  * Identities match Participant.media_identity in the Ring API. Ignore unknown types.
  * "disconnected" is final for the handle; call ring_media_disconnect to free it.
  */
 typedef void (*ring_media_event_cb)(void *ctx, const char *event_json);
+
+/*
+ * Receives one frame of another person's camera: upright, 8-bit B, G, R, A (alpha 255), top row
+ * first, `stride` bytes a row. Everything is valid only during the call: copy the pixels and
+ * return, because newer frames are dropped meanwhile. Frames come on background threads, one at a
+ * time. Do not call ring_media_set_frame_callback or ring_media_disconnect from inside it, and do
+ * not wait for a thread that does.
+ */
+typedef void (*ring_media_frame_cb)(void *ctx, const char *identity, const uint8_t *bgra,
+                                    int32_t width, int32_t height, int32_t stride);
 
 /* Library version, e.g. "1.0.0". Static storage; do not free. */
 const char *ring_ffi_version(void);
@@ -77,6 +89,31 @@ int32_t ring_media_is_muted(RingMedia *media);
 /* Switches the microphone / speaker. NULL or "" selects the system default. */
 int32_t ring_media_set_input_device(RingMedia *media, const char *device_id);
 int32_t ring_media_set_output_device(RingMedia *media, const char *device_id);
+
+/*
+ * Sets where other people's camera frames go; NULL stops them. Works while connecting. When it
+ * returns, the previous callback is not running and never runs again.
+ */
+int32_t ring_media_set_frame_callback(RingMedia *media, ring_media_frame_cb callback, void *ctx);
+
+/*
+ * Turns this device's camera on for everyone. width and height are the size the app captures, at
+ * most 1280 by 720. Needs the "connected" state. Blocks for up to about 10 seconds, so call it off
+ * the UI thread, then push frames. Calling it again replaces the camera (for another size).
+ */
+int32_t ring_media_camera_start(RingMedia *media, int32_t width, int32_t height);
+
+/*
+ * Sends one NV12 frame, at most 30 a second. y holds y_stride * height bytes and uv holds
+ * uv_stride * ((height + 1) / 2). Frames pushed while the camera is off are dropped. As with every
+ * function here, the handle must still be live: stop pushing before ring_media_disconnect.
+ */
+int32_t ring_media_camera_push_nv12(RingMedia *media, const uint8_t *y, int32_t y_stride,
+                                    const uint8_t *uv, int32_t uv_stride,
+                                    int32_t width, int32_t height);
+
+/* Turns this device's camera off for everyone. Release the capture device in the app. */
+int32_t ring_media_camera_stop(RingMedia *media);
 
 /*
  * Leaves the room, releases the audio devices and frees the handle. Blocks for up to about

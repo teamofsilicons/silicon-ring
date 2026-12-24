@@ -1,14 +1,18 @@
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Ring.Media;
 using Ring.Services;
 using Ring.ViewModels;
+using Windows.System;
 
 namespace Ring.Views;
 
 /// <summary>Outgoing, in-call and voicemail screens for the call this device carries.</summary>
 public sealed partial class CallView : UserControl
 {
+    private readonly KeepAwake _awake = new();
+
     public CallView()
     {
         InitializeComponent();
@@ -32,10 +36,31 @@ public sealed partial class CallView : UserControl
         if (!ReferenceEquals(Call, call))
         {
             NoticeBar.IsOpen = false;
+            if (Call is not null)
+            {
+                Call.PropertyChanged -= OnCallPropertyChanged;
+            }
+            if (call is not null)
+            {
+                call.PropertyChanged += OnCallPropertyChanged;
+            }
         }
         Call = call;
         Bindings.Update();
+        Stage.Show(call);
+        UpdateAwake();
     }
+
+    private void OnCallPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ActiveCall.ShowsVideo))
+        {
+            UpdateAwake();
+        }
+    }
+
+    /// <summary>The display stays on while video shows.</summary>
+    private void UpdateAwake() => _awake.Set(Call?.ShowsVideo == true);
 
     private void OnNotice(string message, bool isError)
     {
@@ -50,6 +75,38 @@ public sealed partial class CallView : UserControl
 
     private void OnMuteClick(object sender, RoutedEventArgs e) => Services.Calls.ToggleMute();
 
+    private void OnCameraClick(object sender, RoutedEventArgs e) => Services.Calls.ToggleCamera();
+
+    private void OnCameraBarClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (Call is { } call)
+        {
+            call.CameraProblem = CameraProblem.None;
+        }
+    }
+
+    private async void OnCameraSettingsClick(object sender, RoutedEventArgs e) =>
+        await Launcher.LaunchUriAsync(new Uri("ms-settings:privacy-webcam"));
+
+    private void OnTranscriptClick(object sender, RoutedEventArgs e)
+    {
+        if (Call is { } call)
+        {
+            call.IsReading = !call.IsReading;
+        }
+    }
+
+    private async void OnMoveClick(object sender, RoutedEventArgs e)
+    {
+        var device = await MoveCallDialog.PickAsync(XamlRoot);
+        if (device is not null)
+        {
+            await Services.Calls.OfferMoveAsync(device);
+        }
+    }
+
+    private async void OnCancelMoveClick(object sender, RoutedEventArgs e) => await Services.Calls.CancelMoveAsync();
+
     private async void OnHangUpClick(object sender, RoutedEventArgs e) => await Services.Calls.HangUpAsync();
 
     private async void OnAddPersonClick(object sender, RoutedEventArgs e)
@@ -57,7 +114,7 @@ public sealed partial class CallView : UserControl
         var target = await DialerDialog.PickAsync(XamlRoot, invite: true);
         if (target is not null)
         {
-            await Services.Calls.InviteAsync(target);
+            await Services.Calls.InviteAsync(target.Id);
         }
     }
 

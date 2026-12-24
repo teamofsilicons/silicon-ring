@@ -42,7 +42,7 @@ public sealed class AppServices
         get
         {
             var version = Assembly.GetExecutingAssembly().GetName().Version;
-            return version is null ? "1.0.1" : $"{version.Major}.{version.Minor}.{version.Build}";
+            return version is null ? "1.1.0" : $"{version.Major}.{version.Minor}.{version.Build}";
         }
     }
 
@@ -87,6 +87,9 @@ public sealed class AppServices
 
     /// <summary>The current account or this device changed (name, ring setting).</summary>
     public event Action? ProfileChanged;
+
+    /// <summary>What the server can do became known or changed (<see cref="Meta"/>).</summary>
+    public event Action? MetaChanged;
 
     public event Action? VoicemailsChanged;
 
@@ -172,9 +175,16 @@ public sealed class AppServices
 
     public async Task<Meta?> LoadMetaAsync()
     {
+        var api = Api;
         try
         {
-            Meta = await Api.GetMetaAsync();
+            var meta = await api.GetMetaAsync();
+            if (ReferenceEquals(api, Api))
+            {
+                Meta = meta;
+                Calls.RefreshFeatures();
+                MetaChanged?.Invoke();
+            }
         }
         catch (ApiException)
         {
@@ -226,6 +236,7 @@ public sealed class AppServices
         {
             Api.Dispose();
             Api = CreateApi(stored.ApiUrl);
+            Meta = null;
         }
         Api.SessionToken = stored.SessionToken;
         SessionChanged?.Invoke();
@@ -356,6 +367,8 @@ public sealed class AppServices
                 return;
             }
             SetConnection(ConnectionStatus.Online);
+            // The server may know more, or less, than when this app last asked.
+            _ = LoadMetaAsync();
             _ = Calls.ReconcileAsync();
             _ = RefreshProfileAsync(registerDevice: false);
         });

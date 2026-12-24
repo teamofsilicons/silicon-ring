@@ -12,6 +12,7 @@ namespace Ring.Views;
 public sealed partial class CallDetailsPage : Page
 {
     private string? _callTarget;
+    private bool _targetSees;
 
     public CallDetailsPage()
     {
@@ -23,6 +24,7 @@ public sealed partial class CallDetailsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        Services.MetaChanged += UpdateVideoCall;
         if (e.Parameter is string ringid)
         {
             await LoadAsync(ringid);
@@ -32,6 +34,7 @@ public sealed partial class CallDetailsPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        Services.MetaChanged -= UpdateVideoCall;
         RecordingPlayer.MediaPlayer?.Pause();
         RecordingPlayer.Source = null;
     }
@@ -85,8 +88,12 @@ public sealed partial class CallDetailsPage : Page
             people.Add(new PersonItem(account, $"{Format.Pixel(account.Id)} · {role}"));
         }
         PeopleList.ItemsSource = people;
-        _callTarget = people.FirstOrDefault()?.Account.Id;
+        var target = people.FirstOrDefault()?.Account;
+        _callTarget = target?.Id;
+        // Silicons work with sound only.
+        _targetSees = target is { IsSilicon: false };
         CallAgainButton.Visibility = _callTarget is null ? Visibility.Collapsed : Visibility.Visible;
+        UpdateVideoCall();
 
         var item = new RecentCallItem(call, me);
         OutcomeText.Text = item.Meta;
@@ -186,11 +193,22 @@ public sealed partial class CallDetailsPage : Page
         }
     }
 
+    private void UpdateVideoCall() =>
+        VideoCallButton.Visibility = _targetSees && Services.Calls.CanVideo ? Visibility.Visible : Visibility.Collapsed;
+
     private async void OnCallAgainClick(object sender, RoutedEventArgs e)
     {
         if (_callTarget is not null)
         {
             await Services.Calls.StartCallAsync(_callTarget);
+        }
+    }
+
+    private async void OnVideoCallClick(object sender, RoutedEventArgs e)
+    {
+        if (_callTarget is not null)
+        {
+            await Services.Calls.StartCallAsync(_callTarget, video: true);
         }
     }
 }

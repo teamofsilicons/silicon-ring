@@ -38,6 +38,7 @@ public sealed partial class MainWindow : Window
         Services.SessionChanged += UpdateRoot;
         Services.Calls.ActiveChanged += UpdateCall;
         Services.Calls.NoticeChanged += OnNoticeChanged;
+        Services.Calls.OfferedChanged += UpdateOffered;
         ApplyTheme();
         UpdateRoot();
         UpdateCall();
@@ -46,6 +47,9 @@ public sealed partial class MainWindow : Window
     public ShellView Shell => ShellHost;
 
     public nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+    /// <summary>The person sees this window now.</summary>
+    public bool IsInFront => AppWindow.IsVisible && Win32.GetForegroundWindow() == Handle;
 
     private static AppServices Services => App.Services;
 
@@ -149,9 +153,22 @@ public sealed partial class MainWindow : Window
         {
             CloseDialogs();
         }
+        UpdateOffered();
     }
 
-    /// <summary>Dialogs sit above everything in the window; make way for the recording notice.</summary>
+    /// <summary>A call another device asks this one to take: the question is over everything else.</summary>
+    private void UpdateOffered()
+    {
+        var offered = Services.IsSignedIn ? Services.Calls.Offered : null;
+        var wasShown = OfferedHost.Visibility == Visibility.Visible;
+        OfferedHost.Show(offered);
+        if (offered is not null && !wasShown)
+        {
+            CloseDialogs();
+        }
+    }
+
+    /// <summary>Dialogs sit above everything in the window; make way for what needs an answer now.</summary>
     private void CloseDialogs()
     {
         if (RootControl.XamlRoot is not { } root)

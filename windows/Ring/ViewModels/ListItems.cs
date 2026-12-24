@@ -83,6 +83,12 @@ public sealed class RecentCallItem
 
     public string CallTarget => Peer.Id;
 
+    /// <summary>The server knows video calls.</summary>
+    public bool CanVideo { get; init; }
+
+    /// <summary>Silicons work with sound only.</summary>
+    public Visibility VideoCallVisibility => Vis.Of(CanVideo && !Peer.IsSilicon);
+
     public Visibility MissedVisibility => Vis.Of(IsMissed);
 
     public Visibility NormalVisibility => Vis.Of(!IsMissed);
@@ -186,7 +192,14 @@ public sealed class DeviceItem
 
     public string Id => Device.DeviceId;
 
-    public string Name => string.IsNullOrWhiteSpace(Device.Name) ? "Unnamed device" : Device.Name!;
+    public string Name => string.IsNullOrWhiteSpace(Device.Name) && Device.App is null or "Ring" ? "Unnamed device" : Label;
+
+    /// <summary>What the call screens call it.</summary>
+    public string Label => Format.DeviceLabel(Device.Ref);
+
+    public string Presence => Device.Online ? "ONLINE" : Device.LastSeenAt is { } seen ? $"SEEN {Format.When(seen)}" : "OFFLINE";
+
+    public string MoveName => $"Move the call to {Label}";
 
     public string Meta
     {
@@ -204,7 +217,7 @@ public sealed class DeviceItem
                 "cli" => "CLI",
                 _ => "DEVICE",
             };
-            var state = Device.Current ? "THIS DEVICE" : Device.Online ? "ONLINE" : Device.LastSeenAt is { } seen ? $"SEEN {Format.When(seen)}" : "OFFLINE";
+            var state = Device.Current ? "THIS DEVICE" : Presence;
             var ring = Device.RingEnabled ? "" : " · RINGING OFF";
             return $"{platform} · {state}{ring}";
         }

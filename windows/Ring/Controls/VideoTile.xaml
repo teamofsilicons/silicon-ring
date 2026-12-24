@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Ring.Controls.VideoTile"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Ring.Controls"
+    FontFamily="{StaticResource RingSansFont}">
+    <Grid>
+        <Border
+            Background="{ThemeResource RingSurfaceMutedBrush}"
+            BorderBrush="{ThemeResource RingBorderStrongBrush}"
+            BorderThickness="0.5"
+            CornerRadius="12">
+            <Grid>
+                <controls:VideoSurface Feed="{x:Bind Peer.Feed, Mode=OneWay}" Visibility="{x:Bind Peer.VideoVisibility, Mode=OneWay}" />
+
+                <!-- No camera: the avatar, as on a call without video. -->
+                <StackPanel
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Opacity="{x:Bind Peer.PeerOpacity, Mode=OneWay}"
+                    Spacing="12"
+                    Visibility="{x:Bind Peer.FaceVisibility, Mode=OneWay}">
+                    <controls:Avatar HorizontalAlignment="Center" Account="{x:Bind Peer.Account, Mode=OneWay}" Size="88" />
+                    <TextBlock
+                        HorizontalAlignment="Center"
+                        FontSize="11"
+                        Style="{StaticResource RingPixelLabelStyle}"
+                        Text="RINGING"
+                        Visibility="{x:Bind Peer.RingingVisibility, Mode=OneWay}" />
+                </StackPanel>
+
+                <!-- The name, lower left: on ink over a picture, plain over the avatar's tile. -->
+                <Border
+                    Margin="8"
+                    Padding="8,4"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom"
+                    Background="{StaticResource RingOnVideoFillBrush}"
+                    CornerRadius="8"
+                    Visibility="{x:Bind Peer.VideoVisibility, Mode=OneWay}">
+                    <TextBlock
+                        FontSize="13"
+                        Foreground="{StaticResource RingOnVideoTextBrush}"
+                        Style="{StaticResource RingStrongTextStyle}"
+                        Text="{x:Bind Peer.Name, Mode=OneWay}" />
+                </Border>
+                <StackPanel
+                    Margin="16,12"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom"
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    Visibility="{x:Bind Peer.FaceVisibility, Mode=OneWay}">
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        Style="{StaticResource RingStrongTextStyle}"
+                        Text="{x:Bind Peer.Name, Mode=OneWay}" />
+                    <Border Style="{StaticResource RingSiliconBadgeStyle}" Visibility="{x:Bind Peer.SiliconBadgeVisibility, Mode=OneWay}">
+                        <TextBlock Style="{StaticResource RingSiliconBadgeTextStyle}" Text="SILICON" />
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Whoever speaks. -->
+        <Border
+            BorderBrush="{ThemeResource RingAccentBrush}"
+            BorderThickness="2"
+            CornerRadius="12"
+            IsHitTestVisible="False"
+            Visibility="{x:Bind Peer.SpeakingVisibility, Mode=OneWay}" />
+    </Grid>
+</UserControl>

@@ -27,6 +27,10 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <controls:Avatar x:Name="ResultAvatar" VerticalAlignment="Center" Size="48" />
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
                     <TextBlock x:Name="ResultName" Style="{StaticResource RingHeadingStyle}" />
@@ -49,6 +53,21 @@
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon FontSize="14" Glyph="&#xE717;" />
                         <TextBlock x:Name="ResultCallLabel" Text="Call" />
+                    </StackPanel>
+                </Button>
+                <!-- Carbons only: silicons work with sound. -->
+                <Button
+                    x:Name="ResultVideoButton"
+                    Grid.Row="1"
+                    Grid.ColumnSpan="3"
+                    Margin="0,12,0,0"
+                    HorizontalAlignment="Stretch"
+                    Click="OnResultVideoClick"
+                    Style="{StaticResource RingSecondaryButtonStyle}"
+                    Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="14" Glyph="&#xE714;" />
+                        <TextBlock Text="Video call" />
                     </StackPanel>
                 </Button>
             </Grid>

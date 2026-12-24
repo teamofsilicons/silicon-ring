@@ -55,7 +55,7 @@
                         FontSize="15"
                         LineHeight="22"
                         Style="{StaticResource RingBodyTextStyle}"
-                        Text="Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript." />
+                        Text="Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript. Video isn't recorded." />
 
                     <StackPanel Spacing="10">
                         <Grid ColumnSpacing="10">

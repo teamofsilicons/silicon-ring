@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Ring.Api;
+using Ring.Media;
 
 namespace Ring.ViewModels;
 
@@ -23,6 +25,7 @@ public sealed class CallPeer : ObservableObject
     private Account _account;
     private bool _isRinging;
     private bool _isSpeaking;
+    private VideoFeed? _feed;
 
     public CallPeer(Account account)
     {
@@ -63,15 +66,45 @@ public sealed class CallPeer : ObservableObject
             {
                 OnPropertyChanged(nameof(StatusText));
                 OnPropertyChanged(nameof(PeerOpacity));
+                OnPropertyChanged(nameof(RingingVisibility));
             }
         }
     }
 
+    public Visibility RingingVisibility => _isRinging ? Visibility.Visible : Visibility.Collapsed;
+
     public bool IsSpeaking
     {
         get => _isSpeaking;
-        set => Set(ref _isSpeaking, value);
+        set
+        {
+            if (Set(ref _isSpeaking, value))
+            {
+                OnPropertyChanged(nameof(SpeakingVisibility));
+            }
+        }
     }
+
+    public Visibility SpeakingVisibility => _isSpeaking ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>This person's camera while it is on, otherwise null.</summary>
+    public VideoFeed? Feed
+    {
+        get => _feed;
+        set
+        {
+            if (Set(ref _feed, value))
+            {
+                OnPropertyChanged(nameof(VideoVisibility));
+                OnPropertyChanged(nameof(FaceVisibility));
+            }
+        }
+    }
+
+    public Visibility VideoVisibility => _feed is null ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>The avatar in the tile of someone without a camera on.</summary>
+    public Visibility FaceVisibility => _feed is null ? Visibility.Visible : Visibility.Collapsed;
 
     public string StatusText => _isRinging ? "RINGING" : Format.Pixel(_account.Id);
 
@@ -153,6 +186,13 @@ public sealed class ActiveCall : ObservableObject
     private bool _waitsForNotice;
     private string? _banner;
     private bool _mediaConnected;
+    private bool _offersCamera;
+    private bool _isCameraWanted;
+    private bool _isCameraOn;
+    private CameraProblem _cameraProblem;
+    private bool _isReading;
+    private bool _canMove;
+    private string? _asking;
 
     public ActiveCall(Call call, bool isOutgoing, Account primary)
     {
@@ -160,6 +200,7 @@ public sealed class ActiveCall : ObservableObject
         IsOutgoing = isOutgoing;
         Primary = new CallPeer(primary);
         _phase = isOutgoing ? CallPhase.Calling : CallPhase.Active;
+        Transcript.CollectionChanged += OnTranscriptChanged;
     }
 
     public string Ringid => _call.Ringid;
@@ -204,6 +245,8 @@ public sealed class ActiveCall : ObservableObject
                 OnPropertyChanged(nameof(DoneVisibility));
                 OnPropertyChanged(nameof(ControlsVisibility));
                 OnPropertyChanged(nameof(IsEnded));
+                OnPropertyChanged(nameof(MoveVisibility));
+                RaiseVideoChanged();
             }
         }
     }
@@ -264,6 +307,9 @@ public sealed class ActiveCall : ObservableObject
             if (Set(ref _waitsForNotice, value))
             {
                 OnPropertyChanged(nameof(CanToggleMute));
+                OnPropertyChanged(nameof(CanToggleCamera));
+                OnPropertyChanged(nameof(CameraOnVisibility));
+                OnPropertyChanged(nameof(CameraOffVisibility));
             }
         }
     }
@@ -284,6 +330,232 @@ public sealed class ActiveCall : ObservableObject
         get => _mediaConnected;
         set => Set(ref _mediaConnected, value);
     }
+
+    // ---- cameras ------------------------------------------------------------------------------------
+
+    /// <summary>This PC's own camera while it is on.</summary>
+    public VideoFeed Self { get; } = new();
+
+    /// <summary>The camera button shows: another carbon is on the call or ringing, and it isn't in voicemail.</summary>
+    public bool OffersCamera
+    {
+        get => _offersCamera;
+        set
+        {
+            if (Set(ref _offersCamera, value))
+            {
+                OnPropertyChanged(nameof(CameraVisibility));
+            }
+        }
+    }
+
+    public Visibility CameraVisibility => _offersCamera ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>
+    /// The person wants their camera on. It comes on as soon as the call can carry it, and comes
+    /// back when the call reconnects.
+    /// </summary>
+    public bool IsCameraWanted
+    {
+        get => _isCameraWanted;
+        set
+        {
+            if (Set(ref _isCameraWanted, value))
+            {
+                OnPropertyChanged(nameof(CameraOnVisibility));
+                OnPropertyChanged(nameof(CameraOffVisibility));
+            }
+        }
+    }
+
+    /// <summary>The camera runs and the self view shows.</summary>
+    public bool IsCameraOn
+    {
+        get => _isCameraOn;
+        set
+        {
+            if (Set(ref _isCameraOn, value))
+            {
+                RaiseVideoChanged();
+            }
+        }
+    }
+
+    public bool CanToggleCamera => !_waitsForNotice;
+
+    public Visibility CameraOnVisibility => _isCameraWanted && !_waitsForNotice ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility CameraOffVisibility => _isCameraWanted && !_waitsForNotice ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>Why the camera isn't on although the person asked for it.</summary>
+    public CameraProblem CameraProblem
+    {
+        get => _cameraProblem;
+        set
+        {
+            if (Set(ref _cameraProblem, value))
+            {
+                OnPropertyChanged(nameof(HasCameraProblem));
+                OnPropertyChanged(nameof(CameraProblemText));
+                OnPropertyChanged(nameof(CameraSettingsVisibility));
+            }
+        }
+    }
+
+    public bool HasCameraProblem => _cameraProblem != CameraProblem.None;
+
+    public string CameraProblemText => _cameraProblem switch
+    {
+        CameraProblem.None => "",
+        CameraProblem.Denied => "Ring can't use your camera, so the call goes on without your video. Let desktop apps use the camera in Windows settings, then turn it on here.",
+        CameraProblem.NotFound => "No camera was found, so the call goes on without your video.",
+        CameraProblem.InUse => "Your camera is in use by another app. Close it there, then turn the camera on here.",
+        CameraProblem.Stopped => "Your camera stopped. Turn it on again to go on with video.",
+        _ => "Your camera could not be started.",
+    };
+
+    public Visibility CameraSettingsVisibility => _cameraProblem == CameraProblem.Denied ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Any camera is on: the video takes the place of the avatars, and the transcript shrinks.</summary>
+    public bool HasVideo => _phase == CallPhase.Active && (_isCameraOn || Peers.Any(p => p.Feed is not null));
+
+    /// <summary>Something moves on screen, your own camera before the call is answered included.</summary>
+    public bool ShowsVideo => HasVideo || HeroSelf is not null;
+
+    /// <summary>The transcript is open in full beside the video.</summary>
+    public bool IsReading
+    {
+        get => _isReading;
+        set
+        {
+            if (Set(ref _isReading, value))
+            {
+                RaiseVideoChanged();
+            }
+        }
+    }
+
+    public Visibility StageVisibility => HasVideo ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>The space the video takes, and the transcript beside it when that is open in full.</summary>
+    public GridLength StageWidth => new(HasVideo ? 1 : 0, GridUnitType.Star);
+
+    public GridLength TranscriptWidth =>
+        !HasVideo ? new(1, GridUnitType.Star) : _isReading ? new(340) : new(0);
+
+    public Thickness StageMargin => new(0, 16, _isReading ? 16 : 0, 0);
+
+    public Visibility RosterVisibility => HasVideo ? Visibility.Collapsed : Visibility.Visible;
+
+    public Visibility TranscriptVisibility => !HasVideo || _isReading ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility CaptionsVisibility => HasVideo && !_isReading && Captions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public string ReadLabel => _isReading ? "Hide transcript" : "Transcript";
+
+    /// <summary>Silicons work with sound only; say so while someone shows video to them.</summary>
+    public Visibility SiliconNoteVisibility =>
+        HasVideo && Peers.Any(p => p.Account.IsSilicon && !p.IsRinging) ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility WaitingVisibility => HasVideo && Peers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>The self view over the tiles.</summary>
+    public VideoFeed? StageSelf => _isCameraOn && HasVideo ? Self : null;
+
+    public Visibility StageSelfVisibility => StageSelf is null ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>The self view while the call is still ringing out.</summary>
+    public VideoFeed? HeroSelf => _isCameraOn && _phase is CallPhase.Calling or CallPhase.Ringing ? Self : null;
+
+    public Visibility HeroSelfVisibility => HeroSelf is null ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>The last two spoken lines, over the bottom of the video.</summary>
+    public ObservableCollection<TranscriptLine> Captions { get; } = [];
+
+    /// <summary>A camera went on or off, or someone came or went.</summary>
+    public void RaiseVideoChanged()
+    {
+        OnPropertyChanged(nameof(HasVideo));
+        OnPropertyChanged(nameof(ShowsVideo));
+        OnPropertyChanged(nameof(StageVisibility));
+        OnPropertyChanged(nameof(StageWidth));
+        OnPropertyChanged(nameof(TranscriptWidth));
+        OnPropertyChanged(nameof(StageMargin));
+        OnPropertyChanged(nameof(RosterVisibility));
+        OnPropertyChanged(nameof(TranscriptVisibility));
+        OnPropertyChanged(nameof(CaptionsVisibility));
+        OnPropertyChanged(nameof(ReadLabel));
+        OnPropertyChanged(nameof(SiliconNoteVisibility));
+        OnPropertyChanged(nameof(WaitingVisibility));
+        OnPropertyChanged(nameof(StageSelf));
+        OnPropertyChanged(nameof(StageSelfVisibility));
+        OnPropertyChanged(nameof(HeroSelf));
+        OnPropertyChanged(nameof(HeroSelfVisibility));
+    }
+
+    private void OnTranscriptChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        var last = Transcript.Where(l => !l.IsSystem).TakeLast(2).ToList();
+        if (last.SequenceEqual(Captions))
+        {
+            return;
+        }
+        var had = Captions.Count > 0;
+        for (var i = Captions.Count - 1; i >= 0; i--)
+        {
+            if (!last.Contains(Captions[i]))
+            {
+                Captions.RemoveAt(i);
+            }
+        }
+        for (var i = 0; i < last.Count; i++)
+        {
+            if (i >= Captions.Count || !ReferenceEquals(Captions[i], last[i]))
+            {
+                Captions.Insert(i, last[i]);
+            }
+        }
+        while (Captions.Count > last.Count)
+        {
+            Captions.RemoveAt(Captions.Count - 1);
+        }
+        if (had != Captions.Count > 0)
+        {
+            OnPropertyChanged(nameof(CaptionsVisibility));
+        }
+    }
+
+    // ---- moving to another device -------------------------------------------------------------------
+
+    /// <summary>The server can ask another device to take the call.</summary>
+    public bool CanMove
+    {
+        get => _canMove;
+        set
+        {
+            if (Set(ref _canMove, value))
+            {
+                OnPropertyChanged(nameof(MoveVisibility));
+            }
+        }
+    }
+
+    public Visibility MoveVisibility => _canMove && _phase == CallPhase.Active ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>The device asked to take the call, while it has not answered: "Asking iPhone…".</summary>
+    public string? Asking
+    {
+        get => _asking;
+        set
+        {
+            if (Set(ref _asking, value))
+            {
+                OnPropertyChanged(nameof(AskingVisibility));
+            }
+        }
+    }
+
+    public Visibility AskingVisibility => string.IsNullOrEmpty(_asking) ? Visibility.Collapsed : Visibility.Visible;
 
     /// <summary>A beige banner over the controls, e.g. "Moved to iPhone".</summary>
     public string? Banner
@@ -345,6 +617,13 @@ public sealed class IncomingCall : ObservableObject
 
     public Account Caller => Invitation.From;
 
+    /// <summary>A video call: answering turns this PC's camera on, unless it is answered without.</summary>
+    public bool IsVideo => _call.Video;
+
+    public string LeadText => IsVideo ? "IS VIDEO CALLING" : "IS CALLING";
+
+    public Visibility VideoVisibility => IsVideo ? Visibility.Visible : Visibility.Collapsed;
+
     public Call Call
     {
         get => _call;
@@ -374,6 +653,23 @@ public sealed class IncomingCall : ObservableObject
     }
 
     public Visibility AlsoOnCallVisibility => AlsoOnCall is null ? Visibility.Collapsed : Visibility.Visible;
+}
+
+/// <summary>A call another of this account's devices asks this one to take over.</summary>
+public sealed class OfferedCall(Call call, HandoffOffer offer, string myUuid)
+{
+    public Call Call { get; } = call;
+
+    public HandoffOffer Offer { get; } = offer;
+
+    public string Ringid => Offer.Ringid;
+
+    public string Question { get; } = $"Continue your call with {Format.Names(Format.PeopleOn(call, myUuid).Select(a => a.Label).ToList())} here?";
+
+    /// <summary>"It's on iPhone now."</summary>
+    public string Where { get; } = $"It's on {Format.DeviceLabel(offer.From)} now.";
+
+    public Account? Person { get; } = Format.PeopleOn(call, myUuid).FirstOrDefault();
 }
 
 /// <summary>An active call this account is on from another device ("Switch to this PC").</summary>

@@ -80,6 +80,9 @@ public sealed class RecordingNoticeRequest
 
     public string? To { get; private init; }
 
+    /// <summary>The call placed or answered goes on with this PC's camera on.</summary>
+    public bool Camera { get; private init; }
+
     public IncomingCall? Incoming { get; private init; }
 
     public string? Ringid { get; private init; }
@@ -88,9 +91,10 @@ public sealed class RecordingNoticeRequest
 
     public static RecordingNoticeRequest Welcome() => new(RecordingNoticeAction.Welcome);
 
-    public static RecordingNoticeRequest Place(string to) => new(RecordingNoticeAction.Place) { To = to };
+    public static RecordingNoticeRequest Place(string to, bool video) => new(RecordingNoticeAction.Place) { To = to, Camera = video };
 
-    public static RecordingNoticeRequest Answer(IncomingCall incoming) => new(RecordingNoticeAction.Answer) { Incoming = incoming };
+    public static RecordingNoticeRequest Answer(IncomingCall incoming, bool camera) =>
+        new(RecordingNoticeAction.Answer) { Incoming = incoming, Camera = camera };
 
     public static RecordingNoticeRequest SwitchHere(string ringid) => new(RecordingNoticeAction.SwitchHere) { Ringid = ringid };
 

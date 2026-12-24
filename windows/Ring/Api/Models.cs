@@ -55,6 +55,13 @@ public static class EndReasons
     public const string ServerRestart = "server_restart";
 }
 
+/// <summary>Optional server features named by <c>GET /v1/meta</c>.</summary>
+public static class Features
+{
+    public const string Video = "video";
+    public const string Handoff = "handoff";
+}
+
 public static class EntryKinds
 {
     public const string CallStarted = "call_started";
@@ -107,6 +114,10 @@ public sealed class Device
     public string DeviceId { get; init; } = "";
     public string? Name { get; init; }
     public string? Platform { get; init; }
+
+    /// <summary>The app on that device: "Ring", or the name of a Silicon Interface (absent from older servers).</summary>
+    public string? App { get; init; }
+
     public string? AppVersion { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? LastSeenAt { get; init; }
@@ -114,6 +125,9 @@ public sealed class Device
     public bool RingEnabled { get; init; }
     public bool Current { get; init; }
     public List<PushInfo> Push { get; init; } = [];
+
+    [JsonIgnore]
+    public DeviceRef Ref => new() { DeviceId = DeviceId, Name = Name, Platform = Platform, App = App };
 }
 
 public sealed class DeviceRef
@@ -121,6 +135,9 @@ public sealed class DeviceRef
     public string DeviceId { get; init; } = "";
     public string? Name { get; init; }
     public string? Platform { get; init; }
+
+    /// <summary>As <see cref="Device.App"/>.</summary>
+    public string? App { get; init; }
 }
 
 public sealed class SessionGrant
@@ -180,6 +197,11 @@ public sealed class Meta
     public List<Voice> Voices { get; init; } = [];
     public string DefaultVoice { get; init; } = "gleam";
     public string? WebpushPublicKey { get; init; }
+
+    /// <summary>What this server can do beyond the first version; absent from older servers.</summary>
+    public List<string>? Features { get; init; }
+
+    public bool Has(string feature) => Features?.Contains(feature) == true;
 }
 
 public sealed class RecordingSummary
@@ -234,6 +256,10 @@ public sealed class Call
     public string? EndReason { get; init; }
     public Account CreatedBy { get; init; } = new();
     public string Direction { get; init; } = "outgoing";
+
+    /// <summary>Placed as a video call. Any carbon can turn a camera on in any call.</summary>
+    public bool Video { get; init; }
+
     public List<Participant> Participants { get; init; } = [];
     public List<Invitation> Invitations { get; init; } = [];
     public RecordingSummary Recording { get; init; } = new();
@@ -270,10 +296,36 @@ public sealed class CreatedCall
     public MediaGrant? Media { get; init; }
 }
 
+/// <summary>How the device this one took the call from had it, so the call goes on the same way.</summary>
+public sealed class MediaHandoff
+{
+    public DeviceRef? From { get; init; }
+    public bool Muted { get; init; }
+    public bool Camera { get; init; }
+}
+
 public sealed class CallWithMedia
 {
     public Call Call { get; init; } = new();
     public MediaGrant? Media { get; init; }
+
+    /// <summary>Set by <c>/media</c> when the call moved here from another device (absent from older servers).</summary>
+    public MediaHandoff? Handoff { get; init; }
+}
+
+/// <summary>One device asking another of the same account to take the call over.</summary>
+public sealed class HandoffOffer
+{
+    public string Ringid { get; init; } = "";
+    public DeviceRef? From { get; init; }
+    public DeviceRef To { get; init; } = new();
+    public DateTimeOffset ExpiresAt { get; init; }
+}
+
+public sealed class OfferedHandoff
+{
+    public Call Call { get; init; } = new();
+    public HandoffOffer Offer { get; init; } = new();
 }
 
 public sealed class CallEnvelope
@@ -435,6 +487,14 @@ public sealed class DevicePatch
 public sealed class CreateCallRequest
 {
     public string To { get; init; } = "";
+
+    /// <summary>Sent only for a video call: older servers don't know it.</summary>
+    public bool? Video { get; init; }
+}
+
+public sealed class HandoffRequest
+{
+    public string DeviceId { get; init; } = "";
 }
 
 public sealed class AcceptRequest
@@ -498,6 +558,8 @@ public static class EventTypes
     public const string CallUpdated = "call.updated";
     public const string CallRingingStopped = "call.ringing_stopped";
     public const string CallHandoff = "call.handoff";
+    public const string CallHandoffOffered = "call.handoff_offered";
+    public const string CallHandoffWithdrawn = "call.handoff_withdrawn";
     public const string CallEnded = "call.ended";
     public const string TranscriptEntry = "transcript.entry";
     public const string TranscriptPartial = "transcript.partial";
@@ -538,6 +600,14 @@ public sealed class HandoffData
 
     /// <summary>The device that now carries the call (absent from older servers).</summary>
     public DeviceRef? Device { get; init; }
+}
+
+public sealed class HandoffWithdrawnData
+{
+    public string Ringid { get; init; } = "";
+
+    /// <summary>The device that turned the offer down, or took it back.</summary>
+    public DeviceRef? By { get; init; }
 }
 
 public sealed class TranscriptEntryData

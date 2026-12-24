@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RING_VERSION: "1.0.1"
+  RING_VERSION: "1.1.0"
   CARGO_TERM_COLOR: always
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
@@ -155,10 +155,24 @@ jobs:
           New-Item -ItemType Directory -Force $data | Out-Null
           $env:LOCALAPPDATA = $data
           $process = Start-Process -FilePath "out/Ring/Ring.exe" -PassThru
-          Start-Sleep -Seconds 20
-          if ($process.HasExited) { throw "Ring.exe exited during startup with code $($process.ExitCode)" }
-          Write-Host "Ring.exe is running (pid $($process.Id))"
-          Stop-Process -Id $process.Id -Force
+          try {
+            Start-Sleep -Seconds 20
+            if ($process.HasExited) { throw "Ring.exe exited during startup with code $($process.ExitCode)" }
+            Write-Host "Ring.exe is running (pid $($process.Id))"
+
+            # Links to a call: registered for this user, and handed to the Ring that is running.
+            $command = (Get-Item "HKCU:\Software\Classes\com.teamofsilicons.ring\shell\open\command").GetValue("")
+            $expected = '"{0}" "----ms-protocol:%1"' -f (Resolve-Path "out/Ring/Ring.exe").Path
+            if ($command -ne $expected) { throw "links are registered as '$command' instead of '$expected'" }
+            Start-Process "com.teamofsilicons.ring:/call/ring_smoke"
+            Start-Sleep -Seconds 8
+            $running = @(Get-Process -Name Ring -ErrorAction SilentlyContinue)
+            if ($running.Count -ne 1 -or $running[0].Id -ne $process.Id) { throw "a link started another Ring: $($running.Id -join ', ')" }
+            Write-Host "links are registered, and one was handed over"
+          }
+          finally {
+            Get-Process -Name Ring -ErrorAction SilentlyContinue | Stop-Process -Force
+          }
 
       - name: Zip
         run: Compress-Archive -Path out/Ring -DestinationPath "Ring-windows-${{ matrix.arch }}.zip" -CompressionLevel Optimal
@@ -182,3 +196,38 @@ jobs:
             Ring-windows-${{ matrix.arch }}.zip
             Ring-windows-${{ matrix.arch }}.msi
           if-no-files-found: error
+
+      # A debug build of its own, after the artifacts: Ring.exe --self-test draws the call screens
+      # with made-up people and pictures and checks where they end up (Ring/SelfTest.cs).
+      - name: Build Ring for the self test (Debug)
+        run: |
+          $dll = Join-Path $env:GITHUB_WORKSPACE "target\${{ matrix.rust_target }}\release\ring_ffi.dll"
+          dotnet publish windows/Ring/Ring.csproj `
+            --configuration Debug `
+            --runtime ${{ matrix.rid }} `
+            --self-contained true `
+            --output out/Ring-debug `
+            -p:Platform=${{ matrix.platform }} `
+            -p:RingFfiDll="$dll"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Self test of the call screens
+        run: |
+          $results = Join-Path $env:GITHUB_WORKSPACE "out\self-test"
+          $process = Start-Process -FilePath "out/Ring-debug/Ring.exe" -ArgumentList "--self-test", "`"$results`"" -PassThru
+          $handle = $process.Handle # keeps the exit code readable
+          if (-not $process.WaitForExit(180000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "the self test did not end"
+          }
+          if (-not (Test-Path "$results/self-test.txt")) { throw "the self test wrote no report (code $($process.ExitCode))" }
+          Get-Content "$results/self-test.txt"
+          if ($process.ExitCode -ne 0) { throw "the self test ended with code $($process.ExitCode)" }
+
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Ring-windows-${{ matrix.arch }}-self-test
+          path: out/self-test
+          if-no-files-found: warn

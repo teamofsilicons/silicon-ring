@@ -66,13 +66,28 @@
             </StackPanel>
         </StackPanel>
 
-        <!-- In call: timer, participants, live transcript. -->
+        <!-- Your own camera while the call is still ringing out. -->
+        <views:SelfView
+            Width="224"
+            Height="126"
+            Margin="24"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Top"
+            Feed="{x:Bind Call.HeroSelf, Mode=OneWay}"
+            Visibility="{x:Bind Call.HeroSelfVisibility, Mode=OneWay}" />
+
+        <!-- In call: timer, participants or their cameras, live transcript. -->
         <Grid Padding="32,28,32,0" Visibility="{x:Bind Call.ConversationVisibility, Mode=OneWay}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="{x:Bind Call.StageWidth, Mode=OneWay}" />
+                <ColumnDefinition Width="{x:Bind Call.TranscriptWidth, Mode=OneWay}" />
+            </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <StackPanel Spacing="20">
+            <StackPanel Grid.ColumnSpan="2" Spacing="20">
                 <StackPanel HorizontalAlignment="Center" Spacing="6">
                     <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="10">
                         <TextBlock FontSize="13" Style="{StaticResource RingPixelLabelStyle}" Text="{x:Bind Call.Status, Mode=OneWay}" />
@@ -92,7 +107,10 @@
                             Text="RECORDED · TRANSCRIBED" />
                     </StackPanel>
                 </StackPanel>
-                <ItemsControl HorizontalAlignment="Center" ItemsSource="{x:Bind Call.Peers, Mode=OneWay}">
+                <ItemsControl
+                    HorizontalAlignment="Center"
+                    ItemsSource="{x:Bind Call.Peers, Mode=OneWay}"
+                    Visibility="{x:Bind Call.RosterVisibility, Mode=OneWay}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <StackPanel Orientation="Horizontal" Spacing="40" />
@@ -124,7 +142,19 @@
                 </ItemsControl>
             </StackPanel>
 
-            <Grid Grid.Row="1" MaxWidth="760" Margin="0,24,0,8">
+            <!-- Any camera on: the tiles take the place of the avatars. -->
+            <views:VideoStageView
+                x:Name="Stage"
+                Grid.Row="1"
+                Margin="{x:Bind Call.StageMargin, Mode=OneWay}"
+                Visibility="{x:Bind Call.StageVisibility, Mode=OneWay}" />
+
+            <Grid
+                Grid.Row="1"
+                Grid.Column="1"
+                MaxWidth="760"
+                Margin="0,24,0,8"
+                Visibility="{x:Bind Call.TranscriptVisibility, Mode=OneWay}">
                 <ListView
                     x:Name="TranscriptList"
                     VerticalAlignment="Bottom"
@@ -163,6 +193,28 @@
                     </Rectangle.Fill>
                 </Rectangle>
             </Grid>
+
+            <Grid
+                Grid.Row="2"
+                Grid.ColumnSpan="2"
+                Margin="0,8,0,0"
+                ColumnSpacing="16"
+                Visibility="{x:Bind Call.StageVisibility, Mode=OneWay}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    VerticalAlignment="Center"
+                    Style="{StaticResource RingSecondaryTextStyle}"
+                    Text="Silicons hear this call but don't see video."
+                    Visibility="{x:Bind Call.SiliconNoteVisibility, Mode=OneWay}" />
+                <Button
+                    Grid.Column="1"
+                    Click="OnTranscriptClick"
+                    Content="{x:Bind Call.ReadLabel, Mode=OneWay}"
+                    Style="{StaticResource RingTextButtonStyle}" />
+            </Grid>
         </Grid>
 
         <!--
@@ -172,15 +224,33 @@
         -->
         <views:RecordingNoticeView x:Name="NoticeOverCall" />
 
-        <!-- Problems during the call ("Call audio was lost"), over the top of the screen. -->
-        <InfoBar
-            x:Name="NoticeBar"
+        <!-- Problems during the call ("Call audio was lost", no camera), over the top of the screen. -->
+        <StackPanel
             MaxWidth="640"
             Margin="24,16,24,0"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Top"
-            IsClosable="True"
-            IsOpen="False" />
+            Spacing="8">
+            <InfoBar
+                x:Name="NoticeBar"
+                IsClosable="True"
+                IsOpen="False" />
+            <InfoBar
+                x:Name="CameraBar"
+                Closed="OnCameraBarClosed"
+                IsClosable="True"
+                IsOpen="{x:Bind Call.HasCameraProblem, Mode=OneWay}"
+                Message="{x:Bind Call.CameraProblemText, Mode=OneWay}"
+                Severity="Warning">
+                <InfoBar.ActionButton>
+                    <Button
+                        Click="OnCameraSettingsClick"
+                        Content="Open camera settings"
+                        Style="{StaticResource RingSecondaryButtonStyle}"
+                        Visibility="{x:Bind Call.CameraSettingsVisibility, Mode=OneWay}" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+        </StackPanel>
 
         <!-- Handoff note: "Moved to iPhone". -->
         <Border
@@ -190,6 +260,23 @@
             Style="{StaticResource RingBannerStyle}"
             Visibility="{x:Bind Call.BannerVisibility, Mode=OneWay}">
             <TextBlock Style="{StaticResource RingBodyTextStyle}" Text="{x:Bind Call.Banner, Mode=OneWay}" />
+        </Border>
+
+        <!-- Another device was asked to take the call: "Asking iPhone…". -->
+        <Border
+            Grid.Row="1"
+            Margin="0,0,0,12"
+            HorizontalAlignment="Center"
+            Style="{StaticResource RingBannerStyle}"
+            Visibility="{x:Bind Call.AskingVisibility, Mode=OneWay}">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <TextBlock VerticalAlignment="Center" Style="{StaticResource RingBodyTextStyle}" Text="{x:Bind Call.Asking, Mode=OneWay}" />
+                <Button
+                    AutomationProperties.Name="Stop asking"
+                    Click="OnCancelMoveClick"
+                    Content="Cancel"
+                    Style="{StaticResource RingTextButtonStyle}" />
+            </StackPanel>
         </Border>
 
         <!-- Controls -->
@@ -223,6 +310,28 @@
                 <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="{x:Bind Call.MuteLabel, Mode=OneWay}" />
             </StackPanel>
 
+            <StackPanel Spacing="8" Visibility="{x:Bind Call.CameraVisibility, Mode=OneWay}">
+                <Grid>
+                    <Button
+                        AutomationProperties.Name="Turn camera on"
+                        Click="OnCameraClick"
+                        IsEnabled="{x:Bind Call.CanToggleCamera, Mode=OneWay}"
+                        Style="{StaticResource RingCircleButtonStyle}"
+                        Visibility="{x:Bind Call.CameraOffVisibility, Mode=OneWay}">
+                        <FontIcon Glyph="&#xE714;" />
+                    </Button>
+                    <Button
+                        AutomationProperties.Name="Turn camera off"
+                        Click="OnCameraClick"
+                        IsEnabled="{x:Bind Call.CanToggleCamera, Mode=OneWay}"
+                        Style="{StaticResource RingInkCircleButtonStyle}"
+                        Visibility="{x:Bind Call.CameraOnVisibility, Mode=OneWay}">
+                        <FontIcon Glyph="&#xE714;" />
+                    </Button>
+                </Grid>
+                <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="CAMERA" />
+            </StackPanel>
+
             <StackPanel Spacing="8">
                 <Button x:Name="DevicesButton" AutomationProperties.Name="Audio devices" Style="{StaticResource RingCircleButtonStyle}">
                     <FontIcon Glyph="&#xE7F6;" />
@@ -238,6 +347,13 @@
                     <FontIcon Glyph="&#xE8FA;" />
                 </Button>
                 <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="ADD" />
+            </StackPanel>
+
+            <StackPanel Spacing="8" Visibility="{x:Bind Call.MoveVisibility, Mode=OneWay}">
+                <Button AutomationProperties.Name="Move call to another device" Click="OnMoveClick" Style="{StaticResource RingCircleButtonStyle}">
+                    <FontIcon Glyph="&#xEA6C;" />
+                </Button>
+                <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="MOVE" />
             </StackPanel>
 
             <StackPanel Spacing="8" Visibility="{x:Bind Call.DoneVisibility, Mode=OneWay}">

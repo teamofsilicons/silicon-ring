@@ -40,11 +40,20 @@ public partial class App : Application
         var services = new AppServices(DispatcherQueue.GetForCurrentThread());
         s_services = services;
 
+#if DEBUG
+        if (SelfTest.Folder is { } folder)
+        {
+            SelfTest.Run(folder);
+            return;
+        }
+#endif
+
         services.Notifications.Invoked += action => services.Post(() => HandleNotification(action));
         services.Notifications.Register();
 
         services.Calls.IncomingAdded += OnIncomingAdded;
         services.Calls.IncomingRemoved += OnIncomingRemoved;
+        services.Calls.OfferReceived += OnOfferReceived;
         services.SessionChanged += UpdateTray;
         services.ConnectionChanged += UpdateTrayTooltip;
 
@@ -61,6 +70,15 @@ public partial class App : Application
         {
             // Keeping the Run entry pointed at this build is best effort.
         }
+        try
+        {
+            CallLinks.Register();
+        }
+        catch (Exception ex)
+        {
+            // Group policy may keep the registry closed; calls work without links.
+            LocalLog.Write($"links to calls are not registered: {ex.Message}");
+        }
         UpdateTray();
 
         var background = Environment.GetCommandLineArgs().Contains(StartupRegistration.BackgroundArgument);
@@ -74,9 +92,13 @@ public partial class App : Application
         {
             HandleNotification(CallNotifications.ParseArguments(launched.Argument) ?? new NotificationAction("open", null, null, null, null));
         }
+        else if (CallLinks.LinkIn(activation) is { } link)
+        {
+            OpenLink(link);
+        }
     }
 
-    /// <summary>Another launch of Ring.exe (Start menu, a second click) was redirected here.</summary>
+    /// <summary>Another launch of Ring.exe (Start menu, a second click, a link) was redirected here.</summary>
     private static void OnRedirected(AppActivationArguments args)
     {
         if (args.Kind == ExtendedActivationKind.AppNotification && args.Data is AppNotificationActivatedEventArgs notification)
@@ -84,7 +106,22 @@ public partial class App : Application
             HandleNotification(CallNotifications.ParseArguments(notification.Argument) ?? new NotificationAction("open", null, null, null, null));
             return;
         }
+        if (CallLinks.LinkIn(args) is { } link)
+        {
+            OpenLink(link);
+            return;
+        }
         ShowMainWindow();
+    }
+
+    /// <summary>A link to a call: takes it when another device offers it here, otherwise shows it.</summary>
+    private static async void OpenLink(Uri link)
+    {
+        ShowMainWindow();
+        if (CallLinks.RingidOf(link) is { } ringid && Services.IsSignedIn && !await Services.Calls.OpenLinkAsync(ringid))
+        {
+            MainWindow?.Shell.ShowCallDetails(ringid);
+        }
     }
 
     private static async void HandleNotification(NotificationAction action)
@@ -93,7 +130,22 @@ public partial class App : Application
         switch (action.Action)
         {
             case "answer" when action.Ringid is not null:
-                await services.Calls.AcceptByIdAsync(action.Ringid, action.InvitationId);
+                await services.Calls.AcceptByIdAsync(action.Ringid, action.InvitationId, withoutVideo: false);
+                ShowMainWindow();
+                break;
+            case "answer-audio" when action.Ringid is not null:
+                await services.Calls.AcceptByIdAsync(action.Ringid, action.InvitationId, withoutVideo: true);
+                ShowMainWindow();
+                break;
+            case "take" when action.Ringid is not null:
+                ShowMainWindow();
+                await services.Calls.TakeByIdAsync(action.Ringid);
+                break;
+            case "not-now" when action.Ringid is not null:
+                await services.Calls.DeclineOfferAsync(action.Ringid);
+                break;
+            case "open-call":
+                // The question is in the window.
                 ShowMainWindow();
                 break;
             case "decline" when action.Ringid is not null:
@@ -143,6 +195,15 @@ public partial class App : Application
         if (s_ringing.Remove(incoming.InvitationId, out var window))
         {
             window.CloseIfOpen();
+        }
+    }
+
+    /// <summary>Another device asks this one to take a call: the window asks, and a toast when it is not in front.</summary>
+    private static void OnOfferReceived(OfferedCall offered)
+    {
+        if (MainWindow is not { IsInFront: true })
+        {
+            Services.Notifications.ShowOffered(offered, offered.Offer.ExpiresAt - Services.ServerNow);
         }
     }
 
