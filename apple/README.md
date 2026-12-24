@@ -14,8 +14,8 @@ Native SwiftUI apps for carbons. One xcodegen project builds two targets from sh
 | `RingKit/Models` | Codable mirrors of the wire types, realtime frames and push payloads |
 | `RingKit/Networking` | `APIClient` (async/await, Bearer token, error bodies) and `RealtimeConnection` (`/v1/ws` with ping, backoff, network and wake reconnects) |
 | `RingKit/Auth` | PKCE sign-in through `WebAuthenticationSession`, Keychain session storage |
-| `RingKit/Calls` | `CallMedia` (LiveKit 2.17.0; the microphone is published with platform voice processing, Opus 32 kbps, RED on, DTX off), `CallSession`, the `CallSystem` protocol the platforms implement |
-| `RingKit/App` | `AppModel`: session, history, rings, call flows, reconciliation |
+| `RingKit/Calls` | `CallMedia` (LiveKit 2.17.0; the microphone is published with platform voice processing, Opus 32 kbps, RED on, DTX off; the camera as VP8 with simulcast, up to 1280x720 at 30 fps, with adaptive stream and dynacast), `CallSession`, the `CallSystem` protocol the platforms implement |
+| `RingKit/App` | `AppModel`: session, history, rings, call flows, the camera (`AppModel+Video`), moving a call between devices (`AppModel+Offers`), reconciliation |
 | `RingKit/Views`, `RingKit/Design` | Every screen, the design tokens and components |
 | `iOS/` | App entry, `CallKitBridge` (PushKit + CallKit), the speaker control (earpiece/speaker on iPhone, always speaker on iPad) |
 | `macOS/` | App entry, menu bar, `MacCallSystem` (ringing panel, notification, ringtone), login item |
@@ -41,6 +41,17 @@ Install on a device (it must be unlocked):
 xcrun devicectl device install app --device <udid> <DerivedData>/Build/Products/Debug-iphoneos/Ring.app
 xcrun devicectl device process launch --device <udid> com.teamofsilicons.ring
 ```
+
+## Video and moving calls
+
+- Video and Move call show only on a server whose `/v1/meta` lists `video` and `handoff` in `features`; without them the apps are voice only, as before.
+- Camera access is asked for when a call first wants the camera, after the microphone and never in the way of the sound. On iOS the camera starts only while the app is on screen, pauses in the background and comes back with the app. Voicemail turns it off.
+- A device asked to take a call shows a prompt over the app, and a notification (category `RING_HANDOFF`: Take call, Not now) when the app is not in front: the server's `call.handoff` push on iOS, one the app posts itself on a Mac that is running.
+- `com.teamofsilicons.ring:/call/<ringid>` opens a call: it is taken at once when it stands offered to this device, and otherwise its details open, with the banner to switch while another device carries it.
+
+## Testing without a camera or microphone
+
+Debug builds take launch arguments (`RingKit/Support/DevHooks.swift`) that sign in with a development session, place, answer, offer and move calls, and, with `-RingDevMedia YES`, use a drawn picture as the camera, keep the audio engine off and ring silently. The simulator always draws its camera. To run a Mac build next to an installed Ring, give it its own identity with `PRODUCT_BUNDLE_IDENTIFIER=com.teamofsilicons.ring.dev`: settings and the Keychain session go by the bundle id.
 
 ## Servers
 

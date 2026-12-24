@@ -156,10 +156,17 @@ struct MenuBarContent: View {
             Button("Sign in…") { MainWindow.show() }
         } else {
             Text(statusText)
+            if let offer = model.offeredCall {
+                Divider()
+                Text(offer.question)
+                Button(Labels.Handoff.take) { model.takeOffer(offer) }
+                Button(Labels.Handoff.notNow) { model.declineOffer(offer) }
+            }
             if let ring = model.rings.values.first {
                 Divider()
-                Text("\(ring.from.label) is calling")
+                Text("\(ring.from.label) is \(ring.video ? "video calling" : "calling")")
                 Button("Answer") { model.answer(ring) }
+                if ring.video { Button("Answer without video") { model.answer(ring, withoutVideo: true) } }
                 Button("Decline") { model.decline(ring, reason: nil) }
                 Button("Silence") { model.silence(ring) }
             }
@@ -167,6 +174,7 @@ struct MenuBarContent: View {
                 Divider()
                 Text("On call with \(session.counterpart.label)")
                 Button(session.muted ? "Unmute" : "Mute") { model.toggleMute() }
+                if session.cameraOn { Button("Turn camera off") { model.setCamera(false) } }
                 Button("End call") { model.hangUp() }
                 Button("Show call") {
                     session.minimized = false

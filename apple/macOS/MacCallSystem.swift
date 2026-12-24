@@ -33,6 +33,8 @@ final class MacCallSystem: CallSystem {
     /// A show waiting to see whether Ring's own window comes forward first (answering from a banner
     /// brings it up a moment later), so the floating window never flashes.
     private var pendingHUD: DispatchWorkItem?
+    /// Keeps the display on while a call shows video.
+    private var videoActivity: NSObjectProtocol?
 
     /// A banner still offers a ring nobody has answered or declined.
     var keepsRinging: Bool {
@@ -112,7 +114,7 @@ final class MacCallSystem: CallSystem {
         if Self.screenIsLocked { postNotification(for: ring) }
         NSAccessibility.post(
             element: NSApp as Any, notification: .announcementRequested,
-            userInfo: [.announcement: "Incoming call from \(ring.from.label)", .priority: NSAccessibilityPriorityLevel.high.rawValue])
+            userInfo: [.announcement: "Incoming \(ring.video ? "video " : "")call from \(ring.from.label)", .priority: NSAccessibilityPriorityLevel.high.rawValue])
         return true
     }
 
@@ -154,6 +156,23 @@ final class MacCallSystem: CallSystem {
     func requestHangUp(_ session: CallSession) -> Bool { false }
 
     func requestMute(_ session: CallSession, muted: Bool) -> Bool { false }
+
+    func videoChanged(showing: Bool) {
+        if showing, videoActivity == nil {
+            videoActivity = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "Video call")
+        } else if !showing, let activity = videoActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            videoActivity = nil
+        }
+    }
+
+    /// The server's own alert only goes to a Mac without a connection, so Ring says it itself while
+    /// the prompt in its window is not in front.
+    func callOffered(_ offer: OfferedCall) {
+        if !windowInFront(closing: false) { HandoffNotification.post(offer) }
+    }
+
+    func offerEnded(ringid: String) { HandoffNotification.withdraw(ringid) }
 
     /// Accept on a banner, or Answer in the menu bar, before this Mac showed the recording notice:
     /// the ring moves to Ring's window, under the notice.
@@ -206,13 +225,13 @@ final class MacCallSystem: CallSystem {
     /// or its window is closed, minimised or covered.
     private func updateCallHUD(closing: Bool = false) {
         guard let model else { return }
-        if model.activeCall?.isLive == true, !callInFront(closing: closing) {
+        if model.activeCall?.isLive == true, !windowInFront(closing: closing) {
             guard hud?.isVisible != true, pendingHUD == nil else { return }
             let show = DispatchWorkItem {
                 MainActor.assumeIsolated {
                     let system = MacCallSystem.shared
                     system.pendingHUD = nil
-                    guard let model = system.model, model.activeCall?.isLive == true, !system.callInFront(closing: false) else { return }
+                    guard let model = system.model, model.activeCall?.isLive == true, !system.windowInFront(closing: false) else { return }
                     if system.hud == nil { system.hud = CallHUDPanel(model: model) }
                     system.hud?.show()
                     system.layout(animated: true)
@@ -230,8 +249,8 @@ final class MacCallSystem: CallSystem {
         }
     }
 
-    /// Ring's window is in front and showing the call.
-    private func callInFront(closing: Bool) -> Bool {
+    /// Ring's window is in front, showing the call or a prompt.
+    private func windowInFront(closing: Bool) -> Bool {
         let window = MainWindow.window
         return !closing && NSApp.isActive && window?.isVisible == true && window?.isMiniaturized == false
             && window?.occlusionState.contains(.visible) == true
@@ -308,7 +327,8 @@ final class MacCallSystem: CallSystem {
         let content = UNMutableNotificationContent()
         content.title = ring.from.label
         content.subtitle = ring.from.hasDisplayName ? ring.from.id : ""
-        content.body = ring.alreadyOnCall.isEmpty ? "Is calling" : "Is calling, with \(ring.alreadyOnCall.joined(separator: ", "))"
+        let calling = ring.video ? "Is video calling" : "Is calling"
+        content.body = ring.alreadyOnCall.isEmpty ? calling : "\(calling), with \(ring.alreadyOnCall.joined(separator: ", "))"
         content.categoryIdentifier = Self.categoryID
         content.interruptionLevel = .timeSensitive
         content.threadIdentifier = ring.ringid

@@ -52,6 +52,13 @@ struct IncomingCallView: View {
             if declining { declineReasons.transition(.opacity.combined(with: .move(edge: .bottom))) }
             controls
                 .padding(.top, declining ? 16 : 0)
+            if ring.video {
+                Button("Answer without video") { model.answer(ring, withoutVideo: true) }
+                    .font(RingFont.ui(15, .medium))
+                    .foregroundStyle(Palette.momentForeground)
+                    .buttonStyle(.plain)
+                    .padding(.top, compact ? 12 : 20)
+            }
             HStack(spacing: 36) {
                 Button("Silence") { model.silence(ring) }
                     .accessibilityHint("Stops ringing on all your devices without declining")
@@ -95,7 +102,7 @@ struct IncomingCallView: View {
             }
             HStack(spacing: 8) {
                 KindBadge(account: ring.from, onMoment: true)
-                Text("Is calling").pixelLabel(12, color: Palette.momentMuted)
+                Text(ring.video ? "Is video calling" : "Is calling").pixelLabel(12, color: Palette.momentMuted)
             }
             if !ring.alreadyOnCall.isEmpty {
                 Text("With \(ring.alreadyOnCall.joined(separator: ", "))")
@@ -104,7 +111,7 @@ struct IncomingCallView: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(ring.from.label) is calling")
+        .accessibilityLabel("\(ring.from.label) is \(ring.video ? "video calling" : "calling")")
     }
 
     private var avatarSize: CGFloat { compact ? 88 : 120 }
@@ -172,7 +179,7 @@ struct IncomingCallView: View {
         if Metrics.isTouch {
             HStack(spacing: 18) {
                 RoundCallButton(symbol: "phone.down", label: "Decline", kind: .danger, size: 64, action: declineTapped)
-                SlideToAnswer { model.answer(ring) }
+                SlideToAnswer(symbol: ring.video ? "video.fill" : "phone.fill") { model.answer(ring) }
             }
             .frame(maxWidth: 460)
         } else {
@@ -184,7 +191,7 @@ struct IncomingCallView: View {
                 Button {
                     model.answer(ring)
                 } label: {
-                    Label("Accept", systemImage: "phone")
+                    Label("Accept", systemImage: ring.video ? "video" : "phone")
                 }
                 .buttonStyle(RingButtonStyle(kind: .success, fullWidth: true))
                 .keyboardShortcut(.defaultAction)
@@ -196,6 +203,7 @@ struct IncomingCallView: View {
 /// A real slide-to-answer control: drag the cream thumb to the end of the track. Reaching the end
 /// answers at once; letting go past most of the way answers too; anything shorter springs back.
 struct SlideToAnswer: View {
+    var symbol = "phone.fill"
     var onAnswer: () -> Void
     @State private var offset: CGFloat = 0
     @State private var answered = false
@@ -220,7 +228,7 @@ struct SlideToAnswer: View {
                     .fill(Palette.momentForeground)
                     .frame(width: thumb, height: thumb)
                     .overlay(
-                        Image(systemName: "phone.fill")
+                        Image(systemName: symbol)
                             .font(.system(size: 22, weight: .regular))
                             .foregroundStyle(Palette.success)
                     )
@@ -402,10 +410,11 @@ struct OutgoingCallView: View {
                     .padding(.bottom, 24)
                     .accessibilityHint("Hangs up and sends your message")
             }
-            HStack(spacing: 36) {
+            HStack(spacing: model.canUseCamera(session) ? 24 : 36) {
                 RoundCallButton(symbol: session.muted ? "mic.slash.fill" : "mic.slash", label: session.muted ? "Unmute" : "Mute",
                                 kind: session.muted ? .toggled : .normal, onMoment: false) { model.toggleMute() }
                     .disabled(!session.isLive)
+                if model.canUseCamera(session) { CameraButton(session: session, size: 64) }
                 RoundCallButton(symbol: "phone.down.fill", label: session.isLive ? "End" : "Close", kind: .danger, onMoment: false) {
                     model.hangUp()
                 }
@@ -414,6 +423,12 @@ struct OutgoingCallView: View {
             .padding(.bottom, 40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if let camera = session.localCamera {
+                SelfView(camera: camera).padding(8).transition(.opacity)
+            }
+        }
+        .animation(.smooth(duration: 0.25), value: session.localCamera == nil)
         .background(Palette.background.ignoresSafeArea())
     }
 
@@ -425,17 +440,26 @@ struct OutgoingCallView: View {
 struct InCallView: View {
     var session: CallSession
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     @State private var inviting = false
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 header
-                TranscriptView(lines: session.visibleLines, myUUID: session.myUUID)
-                    .frame(maxWidth: 720)
-                    .frame(maxHeight: .infinity)
-                    .padding(.horizontal, 20)
+                if session.showsVideo {
+                    CallVideoView(session: session)
+                        .transition(.opacity)
+                } else {
+                    TranscriptView(lines: session.visibleLines, myUUID: session.myUUID)
+                        .frame(maxWidth: 720)
+                        .frame(maxHeight: .infinity)
+                        .padding(.horizontal, 20)
+                }
             }
+            .animation(.smooth(duration: 0.25), value: session.showsVideo)
             // A call that connected before this device agreed to the recording notice: the notice
             // covers the people and the transcript, and end stays in reach below it. The
             // microphone stays off until it is answered.
@@ -446,8 +470,14 @@ struct InCallView: View {
                 }
             }
             .animation(.smooth(duration: 0.25), value: recordingNotice?.id)
+            if let offer = model.pendingOffer {
+                AskingDeviceBanner(offer: offer)
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            }
             controls
         }
+        .animation(.smooth(duration: 0.25), value: model.pendingOffer?.to)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.background.ignoresSafeArea())
         .sheet(isPresented: $inviting) {
@@ -456,6 +486,7 @@ struct InCallView: View {
         // A sheet covers the incoming screen and the recording notice: make way for them.
         .onChange(of: model.inAppRing?.invitationID) { _, id in if id != nil { inviting = false } }
         .onChange(of: model.recordingNoticePlacement) { _, placement in if placement != nil { inviting = false } }
+        .onChange(of: model.offeredCall?.ringid) { _, ringid in if ringid != nil { inviting = false } }
     }
 
     /// The recording notice, when it is about this call.
@@ -496,40 +527,45 @@ struct InCallView: View {
             }
             .padding(.horizontal, 8)
 
-            let people = session.others
-            HStack(alignment: .top, spacing: people.count > 2 ? 18 : 32) {
-                ForEach(people.prefix(4), id: \.uuid) { person in
-                    let size: CGFloat = people.count == 1 ? 104 : (people.count == 2 ? 84 : 64)
-                    VStack(spacing: 10) {
-                        ZStack {
-                            SpeakingPulse(active: session.speakingUUIDs.contains(person.uuid), color: Palette.accent)
-                                .frame(width: size, height: size)
-                            AvatarView(account: person, size: size)
-                        }
-                        VStack(spacing: 4) {
-                            Text(person.label)
-                                .font(RingFont.display(people.count == 1 ? 30 : 20))
-                                .foregroundStyle(Palette.ink)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                            // The id under the name (`si:tos`, `c:alice`); a nameless account already shows it.
-                            if person.hasDisplayName {
-                                Text(person.id)
-                                    .pixelID(people.count == 1 ? 12 : 11)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                        }
-                        if person.isSilicon { KindBadge(account: person) }
-                    }
-                    .frame(maxWidth: 200)
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            .padding(.horizontal, 16)
+            // With a camera on, the tiles show the people.
+            if !session.showsVideo { avatars }
         }
         .padding(.top, 8)
         .padding(.bottom, 12)
+    }
+
+    private var avatars: some View {
+        let people = session.others
+        return HStack(alignment: .top, spacing: people.count > 2 ? 18 : 32) {
+            ForEach(people.prefix(4), id: \.uuid) { person in
+                let size: CGFloat = people.count == 1 ? 104 : (people.count == 2 ? 84 : 64)
+                VStack(spacing: 10) {
+                    ZStack {
+                        SpeakingPulse(active: session.speakingUUIDs.contains(person.uuid), color: Palette.accent)
+                            .frame(width: size, height: size)
+                        AvatarView(account: person, size: size)
+                    }
+                    VStack(spacing: 4) {
+                        Text(person.label)
+                            .font(RingFont.display(people.count == 1 ? 30 : 20))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                        // The id under the name (`si:tos`, `c:alice`); a nameless account already shows it.
+                        if person.hasDisplayName {
+                            Text(person.id)
+                                .pixelID(people.count == 1 ? 12 : 11)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    if person.isSilicon { KindBadge(account: person) }
+                }
+                .frame(maxWidth: 200)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder
@@ -543,23 +579,58 @@ struct InCallView: View {
                 .foregroundStyle(Palette.warning)
                 .accessibilityLabel("Audio disconnected")
         default:
-            Color.clear
+            if canMove, isPhone {
+                MoveCallButton(isRound: false)
+            } else {
+                Color.clear
+            }
         }
     }
 
+    /// An iPhone, or an iPad window as narrow as one: Move call sits in the header, since the row
+    /// of controls has no room for it.
+    private var isPhone: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
+    private var canMove: Bool { model.meta?.hasHandoff == true && session.phase == .active }
+
     private var controls: some View {
-        HStack(spacing: Metrics.isTouch ? 26 : 32) {
+        let camera = model.canUseCamera(session)
+        // A fifth button on a phone takes a little from each.
+        let size: CGFloat = isPhone && camera ? 56 : 60
+        return HStack(spacing: isPhone && camera ? 16 : (Metrics.isTouch ? 26 : 32)) {
             RoundCallButton(symbol: session.muted ? "mic.slash.fill" : "mic.slash", label: session.muted ? "Unmute" : "Mute",
-                            kind: session.muted ? .toggled : .normal, size: 60, onMoment: false) { model.toggleMute() }
+                            kind: session.muted ? .toggled : .normal, size: size, onMoment: false) { model.toggleMute() }
                 .disabled(session.waitsForNotice)
-            AudioRouteButton(onMoment: false, size: 60)
-            RoundCallButton(symbol: "person.badge.plus", label: "Add", size: 60, onMoment: false) { inviting = true }
-            RoundCallButton(symbol: "phone.down.fill", label: session.isLive ? "End" : "Close", kind: .danger, size: 60, onMoment: false) {
+            if camera { CameraButton(session: session, size: size) }
+            AudioRouteButton(onMoment: false, size: size)
+            RoundCallButton(symbol: "person.badge.plus", label: "Add", size: size, onMoment: false) { inviting = true }
+            if canMove, !isPhone { MoveCallButton() }
+            RoundCallButton(symbol: "phone.down.fill", label: session.isLive ? "End" : "Close", kind: .danger, size: size, onMoment: false) {
                 model.hangUp()
             }
         }
         .padding(.top, 12)
         .padding(.bottom, 32)
+    }
+}
+
+/// Turns this person's camera on and off; filled while it is on.
+struct CameraButton: View {
+    var session: CallSession
+    var size: CGFloat
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        RoundCallButton(symbol: session.cameraOn ? "video.fill" : "video", label: "Camera",
+                        kind: session.cameraOn ? .toggled : .normal, size: size, onMoment: false) { model.toggleCamera() }
+            .disabled(session.waitsForNotice)
+            .accessibilityValue(session.cameraOn ? "On" : "Off")
     }
 }
 

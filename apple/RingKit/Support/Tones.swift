@@ -75,6 +75,9 @@ final class Tones {
         guard let url = Bundle.main.url(forResource: tick.rawValue, withExtension: "wav"),
               let player = try? AVAudioPlayer(contentsOf: url) else { return }
         player.volume = 0.6
+        #if DEBUG
+        if DevHooks.devMedia { player.volume = 0 }
+        #endif
         player.play()
         self.tick = player
     }
@@ -88,6 +91,9 @@ final class Tones {
         guard let url = Bundle.main.url(forResource: name, withExtension: "wav"),
               let player = try? AVAudioPlayer(contentsOf: url) else { return nil }
         player.numberOfLoops = -1
+        #if DEBUG
+        if DevHooks.devMedia { player.volume = 0 }
+        #endif
         player.prepareToPlay()
         return player
     }

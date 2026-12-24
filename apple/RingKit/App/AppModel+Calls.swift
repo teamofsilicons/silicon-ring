@@ -9,20 +9,21 @@ import UIKit
 extension AppModel {
     // MARK: Outgoing
 
-    func placeCall(to ref: String) {
+    func placeCall(to ref: String, video: Bool = false) {
         let target = ref.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, let myUUID else { return }
         if let current = activeCall, current.isLive {
             show("You're already on a call.", style: .error)
             return
         }
-        if holdForRecordingNotice(.place(target)) { return }
+        if holdForRecordingNotice(.place(target, video: video)) { return }
         Task {
             do {
-                let created = try await api.createCall(to: target)
+                let created = try await api.createCall(to: target, video: video)
                 let session = CallSession(
                     ringid: created.call.ringid, localUUID: UUID(), role: .outgoing, myUUID: myUUID,
                     call: created.call, invitationID: created.invitation.invitationID)
+                session.cameraOn = video
                 activeCall = session
                 remember(created.call)
                 callSystem?.began(session)
@@ -46,6 +47,7 @@ extension AppModel {
         if var known = rings[ring.invitationID] {
             if known.call == nil, let call = ring.call {
                 known.call = call
+                known.video = ring.video
                 known.alreadyOnCall = ring.alreadyOnCall
                 rings[ring.invitationID] = known
             }
@@ -113,8 +115,13 @@ extension AppModel {
         }
     }
 
-    func answer(_ ring: IncomingRing) {
+    /// Answering a video call turns the camera on, unless it is answered without video.
+    func answer(_ ring: IncomingRing, withoutVideo: Bool = false) {
         DevLog.log("answer requested \(ring.ringid)")
+        var ring = ring
+        ring.withoutVideo = withoutVideo
+        // CallKit and the recording notice answer the ring kept here.
+        if rings[ring.invitationID] != nil { rings[ring.invitationID] = ring }
         if holdForRecordingNotice(.answer(ring)) { return }
         if callSystem?.answer(ring) == true { return }
         Task {
@@ -147,6 +154,7 @@ extension AppModel {
             let session = CallSession(
                 ringid: ring.ringid, localUUID: ring.callUUID, role: .incoming, myUUID: myUUID,
                 call: accepted.call, invitationID: ring.invitationID)
+            session.cameraOn = ring.video && !ring.withoutVideo
             activeCall = session
             remember(accepted.call)
             // Answered from the system call screen before this device agreed: the call connects
@@ -291,15 +299,16 @@ extension AppModel {
 
     /// A call this account is on, carried by another of its devices.
     var callOnOtherDevice: (call: Call, device: DeviceRef)? {
-        for call in liveCalls.values {
+        for call in liveCalls.values where call.state == .active {
             if let device = otherDevice(carrying: call) { return (call, device) }
         }
         return nil
     }
 
-    /// The other device of this account that carries `call`, while it is on and not here.
+    /// The other device of this account that carries `call`, while it is on, or still rings for
+    /// someone, and is not here.
     func otherDevice(carrying call: Call) -> DeviceRef? {
-        guard let myUUID, let myDeviceID, call.state == .active, activeCall?.ringid != call.ringid,
+        guard let myUUID, let myDeviceID, call.state == .active || call.state == .ringing, activeCall?.ringid != call.ringid,
               let me = call.participant(uuid: myUUID), me.state == .joined,
               let device = me.device, device.deviceID != myDeviceID else { return nil }
         return device
@@ -315,18 +324,28 @@ extension AppModel {
     func moveCallHere(_ call: Call) {
         guard let myUUID else { return }
         Task {
+            if let current = activeCall, current.isLive, current.ringid != call.ringid {
+                await performHangUp(current)
+            }
             do {
                 let moved = try await api.media(call.ringid)
                 guard let grant = moved.media else { return }
+                // A call that still rings for the other person stays an outgoing call here.
+                let ringing = moved.call.state == .ringing
                 let session = CallSession(
-                    ringid: call.ringid, localUUID: UUID(), role: .handoff, myUUID: myUUID, call: moved.call, invitationID: nil)
+                    ringid: call.ringid, localUUID: UUID(), role: ringing ? .outgoing : .handoff, myUUID: myUUID,
+                    call: moved.call, invitationID: nil)
+                // The device it came from had the microphone and camera like this.
+                session.muted = moved.handoff?.muted == true
+                session.cameraOn = moved.handoff?.camera == true
                 activeCall = session
                 remember(moved.call)
+                offerEnded(ringid: call.ringid)
                 movedNotice = nil
                 // Rejoining a call this device carried before a restart, from before it agreed.
                 waitForRecordingNotice(session)
                 callSystem?.began(session)
-                callSystem?.connected(session)
+                if ringing { updateRingback() } else { callSystem?.connected(session) }
                 await join(session, grant: grant)
             } catch {
                 handle(error)
@@ -355,6 +374,11 @@ extension AppModel {
                 await media.disconnect()
                 return
             }
+            #if DEBUG
+            DevHooks.joined(session, model: self)
+            #endif
+            // Not awaited: the system may be asking for the camera.
+            Task { await restoreCallCamera() }
             await loadTranscript(session)
         } catch {
             DevLog.log("join failed \(session.ringid): \(error)")
@@ -434,6 +458,11 @@ extension AppModel {
         DevHooks.callChanged(model: self)
         #endif
 
+        // An offer of a call that is over, or that this account has left.
+        if offeredCall?.ringid == call.ringid, call.state.isLive != true || myUUID.flatMap(call.participant(uuid:))?.state == .left {
+            offerEnded(ringid: call.ringid)
+        }
+
         // Ringing that this device shows but the server no longer considers ringing.
         for ring in rings.values where ring.ringid == call.ringid {
             if let invitation = call.invitations.first(where: { $0.invitationID == ring.invitationID }), invitation.state != .ringing || invitation.silenced {
@@ -446,6 +475,8 @@ extension AppModel {
         guard let session = activeCall, session.ringid == call.ringid, session.isLive else { return }
         let before = session.phase
         session.apply(call)
+        // Voicemail takes sound only, and a silicon left alone on the call sees nothing.
+        if session.cameraOn, !session.canUseCamera { setCamera(false) }
         if let myUUID, let mine = call.participant(uuid: myUUID), session.phase != .ended {
             if let device = mine.device, mine.state == .joined, device.deviceID != myDeviceID,
                Date().timeIntervalSince(session.startedAt) > 3 {
@@ -472,6 +503,9 @@ extension AppModel {
 
     /// The server moved this account's audio to another device ("Moved to Pixel 8").
     func handoffOccurred(ringid: String, deviceID: String, device: DeviceRef? = nil) {
+        // Whichever device took the call, an offer of it is over.
+        if offeredCall?.ringid == ringid { offerEnded(ringid: ringid) }
+        if sentOffer?.ringid == ringid { sentOffer = nil }
         guard let session = activeCall, session.ringid == ringid, deviceID != myDeviceID, session.isLive else { return }
         let known = session.call.participant(uuid: session.myUUID)?.device
         let target = device ?? (known?.deviceID == deviceID ? known : nil) ?? DeviceRef(deviceID: deviceID)
@@ -493,10 +527,9 @@ extension AppModel {
     /// What to call one of this account's devices: its name ("Pixel 8"), from the reference or the
     /// device list, and only failing that a platform word.
     func deviceLabel(_ device: DeviceRef) -> String {
-        if let name = device.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
         let listed = devices.first { $0.deviceID == device.deviceID }
-        if let name = listed?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
-        return (device.platform ?? listed?.platform)?.label ?? "another device"
+        return DeviceName.label(app: device.app ?? listed?.app, name: device.name ?? listed?.name, platform: device.platform ?? listed?.platform)
+            ?? "another device"
     }
 
     // MARK: Recents
@@ -613,8 +646,11 @@ extension AppModel {
     func waitForRecordingNotice(_ session: CallSession) {
         guard needsRecordingNotice else { return }
         session.waitsForNotice = true
-        session.muted = true
-        session.mutedForMicrophone = true
+        // A mute that came with the call from another device is the person's own, and stays.
+        if !session.muted {
+            session.muted = true
+            session.mutedForMicrophone = true
+        }
         // The system call screen shows it muted too (CallKit; for a call it doesn't carry yet,
         // its start action does this).
         _ = callSystem?.requestMute(session, muted: true)
@@ -648,11 +684,11 @@ extension AppModel {
         }
         closeRecordingNotice()
         switch request.action {
-        case .place(let ref):
-            placeCall(to: ref)
+        case .place(let ref, let video):
+            placeCall(to: ref, video: video)
         case .answer(let ring):
             // Only while it still rings.
-            if let ring = rings[ring.invitationID] { answer(ring) }
+            if let ring = rings[ring.invitationID] { answer(ring, withoutVideo: ring.withoutVideo) }
         case .switchHere(let call):
             if let live = liveCalls[call.ringid], otherDevice(carrying: live) != nil { moveCallHere(live) }
         case .welcome, .answered:
@@ -692,7 +728,10 @@ extension AppModel {
         // that call still has no agreement, so its notice comes back.
         if closed?.isAnswered == false, activeCall?.isLive == true { showRecordingNoticeOverCall() }
         guard permissionsAfterNotice else {
-            Task { await restoreCallMicrophone() }
+            Task {
+                await restoreCallMicrophone()
+                await restoreCallCamera()
+            }
             return
         }
         permissionsAfterNotice = false

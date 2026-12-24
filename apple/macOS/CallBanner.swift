@@ -38,7 +38,7 @@ final class CallBannerPanel: NSPanel {
         animationBehavior = .none
         contentView = host
         setContentSize(fittedSize)
-        setAccessibilityLabel("Incoming call from \(ring.from.label)")
+        setAccessibilityLabel("Incoming \(ring.video ? "video " : "")call from \(ring.from.label)")
     }
 
     override var canBecomeKey: Bool { true }
@@ -130,7 +130,7 @@ struct CallBannerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             CallBannerButton(kind: .decline) { act(.decline) { model.decline(ring, reason: nil) } }
                 .disabled(acted != nil)
-            CallBannerButton(kind: .accept) { act(.accept) { model.answer(ring) } }
+            CallBannerButton(kind: .accept, video: ring.video) { act(.accept) { model.answer(ring) } }
                 .disabled(acted != nil)
         }
         .padding(.leading, 12)
@@ -141,6 +141,9 @@ struct CallBannerView: View {
         .onTapGesture { if acted == nil { onShowInApp() } }
         .contextMenu {
             if acted == nil {
+                if ring.video {
+                    Button("Answer Without Video") { act(.accept) { model.answer(ring, withoutVideo: true) } }
+                }
                 Menu("Decline with Message") {
                     ForEach(Self.reasons, id: \.self) { reason in
                         Button(reason) { act(.decline) { model.decline(ring, reason: reason) } }
@@ -153,7 +156,7 @@ struct CallBannerView: View {
         }
         .background { BannerBackground(radius: Self.radius) }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Incoming call from \(ring.from.label)")
+        .accessibilityLabel("Incoming \(ring.video ? "video " : "")call from \(ring.from.label)")
         .accessibilityAction(named: "Silence") { model.silence(ring) }
         .accessibilityAction(named: "Show in Ring", onShowInApp)
     }
@@ -167,7 +170,8 @@ struct CallBannerView: View {
     }
 
     private var subtitle: String {
-        let kind = ring.from.kind == .silicon ? "Ring Audio · Silicon" : "Ring Audio"
+        let medium = ring.video ? "Ring Video" : "Ring Audio"
+        let kind = ring.from.kind == .silicon ? "\(medium) · Silicon" : medium
         return ring.alreadyOnCall.isEmpty ? kind : "\(kind) · with \(ring.alreadyOnCall.joined(separator: ", "))"
     }
 }
@@ -176,12 +180,13 @@ struct CallBannerView: View {
 private struct CallBannerButton: View {
     enum Kind { case accept, decline }
     var kind: Kind
+    var video = false
     var action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: kind == .accept ? "phone.fill" : "phone.down.fill")
+            Image(systemName: kind == .accept ? (video ? "video.fill" : "phone.fill") : "phone.down.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 36, height: 36)

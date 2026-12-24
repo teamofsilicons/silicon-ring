@@ -44,6 +44,14 @@ protocol CallSystem: AnyObject {
     func requestHangUp(_ session: CallSession) -> Bool
     func requestMute(_ session: CallSession, muted: Bool) -> Bool
 
+    /// The call this device carries started or stopped showing video.
+    func videoChanged(showing: Bool)
+
+    /// This device was asked to take a call, and that offer is over. The app shows the prompt; the
+    /// platform tells the person when they are not looking at it.
+    func callOffered(_ offer: OfferedCall)
+    func offerEnded(ringid: String)
+
     /// A call action waits for the recording notice, which shows in the app's window: bring it
     /// forward, with `ring` on its incoming screen when the action was answering it.
     func showRecordingNotice(for ring: IncomingRing?)

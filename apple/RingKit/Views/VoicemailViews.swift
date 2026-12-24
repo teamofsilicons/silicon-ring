@@ -99,6 +99,9 @@ struct VoicemailListView: View {
         .padding(.vertical, 12)
         .contextMenu {
             Button("Call back", systemImage: "phone") { model.placeCall(to: voicemail.from.uuid) }
+            if model.offersVideo(to: voicemail.from) {
+                Button("Video call", systemImage: "video") { model.placeCall(to: voicemail.from.uuid, video: true) }
+            }
             Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.delete(voicemail) } }
             Divider()
             PersonSafetyActions(account: voicemail.from, ringid: voicemail.ringid, confirmBlock: $confirmBlock)
@@ -188,6 +191,9 @@ struct VoicemailDetailView: View {
                         Label("Call back", systemImage: "phone")
                     }
                     .buttonStyle(.ringPrimary)
+                    if model.offersVideo(to: voicemail.from) {
+                        VideoCallButton(account: voicemail.from) { model.placeCall(to: voicemail.from.uuid, video: true) }
+                    }
                     Button(role: .destructive) {
                         Task {
                             await model.delete(voicemail)

@@ -15,6 +15,10 @@ enum RealtimeEvent: Sendable {
     case ringingStopped(ringid: String, invitationID: String, reason: RingingStoppedReason, from: Account?)
     /// `device` is the device that now carries the call, when the server sends it.
     case handoff(ringid: String, deviceID: String, device: DeviceRef?)
+    /// One of this account's devices was asked to take a call this account is on.
+    case handoffOffered(call: Call, offer: HandoffOffer)
+    /// `by` took the offer back, or turned it down.
+    case handoffWithdrawn(ringid: String, by: DeviceRef?)
     case callEnded(Call)
     case transcriptEntry(ringid: String, entry: TranscriptEntry)
     case transcriptPartial(ringid: String, speaker: Account, segmentID: String, text: String)
@@ -46,6 +50,12 @@ enum RealtimeEvent: Sendable {
         case "call.handoff":
             let d = try body(Handoff.self)
             return .handoff(ringid: d.ringid, deviceID: d.deviceID, device: d.device)
+        case "call.handoff_offered":
+            let d = try body(OfferedHandoff.self)
+            return .handoffOffered(call: d.call, offer: d.offer)
+        case "call.handoff_withdrawn":
+            let d = try body(HandoffWithdrawn.self)
+            return .handoffWithdrawn(ringid: d.ringid, by: d.by)
         case "call.ended":
             return .callEnded(try body(CallEnvelope.self).call)
         case "transcript.entry":
@@ -117,6 +127,11 @@ enum RealtimeEvent: Sendable {
             }
             deviceID = id
         }
+    }
+
+    private struct HandoffWithdrawn: Decodable {
+        var ringid: String
+        var by: DeviceRef?
     }
 
     private struct Entry: Decodable {
@@ -196,10 +211,12 @@ extension AccountKind {
 
 /// The object every push channel carries (APNs adds `aps` beside it).
 enum PushPayload: Sendable {
-    case callIncoming(ringid: String, invitationID: String, callUUID: UUID, from: PushPerson, participants: [PushParticipant], expiresAt: Date?)
+    case callIncoming(ringid: String, invitationID: String, callUUID: UUID, from: PushPerson, participants: [PushParticipant], expiresAt: Date?, video: Bool)
     case callCancelled(ringid: String, invitationID: String, callUUID: UUID, reason: RingingStoppedReason)
     case callMissed(ringid: String, from: PushPerson?)
     case voicemailReceived(voicemailID: String, from: PushPerson?, transcript: String?)
+    /// This device was asked to take a call that is on `device`, with `participants`.
+    case callHandoff(ringid: String, device: DeviceRef?, participants: [PushParticipant], video: Bool, expiresAt: Date?)
 
     static func parse(_ dictionary: [AnyHashable: Any]) -> PushPayload? {
         var object: [String: Any] = [:]
@@ -216,7 +233,8 @@ enum PushPayload: Sendable {
             guard let ringid = raw.ringid, let invitationID = raw.invitationID,
                   let uuid = raw.callUUID.flatMap(UUID.init(uuidString:)), let from else { return nil }
             return .callIncoming(ringid: ringid, invitationID: invitationID, callUUID: uuid, from: from,
-                                 participants: raw.participants ?? [], expiresAt: raw.expiresAt.flatMap(RingJSON.parseDate))
+                                 participants: raw.participants ?? [], expiresAt: raw.expiresAt.flatMap(RingJSON.parseDate),
+                                 video: raw.video ?? false)
         case "call.cancelled":
             guard let ringid = raw.ringid, let invitationID = raw.invitationID,
                   let uuid = raw.callUUID.flatMap(UUID.init(uuidString:)) else { return nil }
@@ -228,6 +246,10 @@ enum PushPayload: Sendable {
         case "voicemail.received":
             guard let id = raw.voicemailID else { return nil }
             return .voicemailReceived(voicemailID: id, from: from, transcript: raw.transcript)
+        case "call.handoff":
+            guard let ringid = raw.ringid else { return nil }
+            return .callHandoff(ringid: ringid, device: raw.device, participants: raw.participants ?? [],
+                                video: raw.video ?? false, expiresAt: raw.expiresAt.flatMap(RingJSON.parseDate))
         default:
             return nil
         }
@@ -250,9 +272,11 @@ enum PushPayload: Sendable {
         var reason: String?
         var voicemailID: String?
         var transcript: String?
+        var video: Bool?
+        var device: DeviceRef?
 
         enum CodingKeys: String, CodingKey {
-            case type, ringid, from, caller, participants, reason, transcript
+            case type, ringid, from, caller, participants, reason, transcript, video, device
             case invitationID = "invitation_id"
             case callUUID = "call_uuid"
             case expiresAt = "expires_at"

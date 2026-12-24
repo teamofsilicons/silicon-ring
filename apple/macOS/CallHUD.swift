@@ -128,6 +128,13 @@ struct CallHUDView: View {
                     fill: session.muted ? Color.primary.opacity(0.85) : Color.primary.opacity(0.12),
                     tint: session.muted ? Color(nsColor: .windowBackgroundColor) : .primary,
                     action: model.toggleMute)
+                if session.cameraOn {
+                    // On again from the call itself, where the picture can be seen.
+                    HUDButton(
+                        symbol: "video.fill", label: "Turn camera off",
+                        fill: Color.primary.opacity(0.85), tint: Color(nsColor: .windowBackgroundColor),
+                        action: { model.setCamera(false) })
+                }
                 HUDButton(
                     symbol: "phone.down.fill", label: "End call",
                     fill: Color(nsColor: .systemRed), tint: .white,

@@ -69,6 +69,10 @@ struct RootView: View {
         .animation(.smooth(duration: 0.25), value: showsRecordingNotice)
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
+                if let offer = model.offeredCall {
+                    OfferedCallPrompt(offer: offer)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 if let notice = model.notice {
                     NoticeBanner(notice: notice)
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -76,6 +80,7 @@ struct RootView: View {
             }
             .padding(.top, 8)
             .animation(.smooth(duration: 0.25), value: model.notice)
+            .animation(.smooth(duration: 0.25), value: model.offeredCall?.ringid)
         }
         #if os(iOS)
         .preferredColorScheme(model.appearance.colorScheme)
@@ -112,6 +117,8 @@ struct HomeView: View {
     @State private var dialer: DialerMode?
     /// The split view's detail stack; choosing a sidebar section starts it again at that section's root.
     @State private var detailPath = NavigationPath()
+    /// A call to open once Recents is the section on screen, since changing section empties the stack.
+    @State private var linkedRoute: Route?
 
     var body: some View {
         content
@@ -123,6 +130,21 @@ struct HomeView: View {
             .onChange(of: model.activeCall?.ringid) { _, ringid in if ringid != nil { dialer = nil } }
             .onChange(of: model.inAppRing?.invitationID) { _, id in if id != nil { dialer = nil } }
             .onChange(of: model.recordingNoticePlacement) { _, placement in if placement == .window { dialer = nil } }
+            .onChange(of: model.offeredCall?.ringid) { _, ringid in if ringid != nil { dialer = nil } }
+            .onChange(of: model.requestedCall, initial: true) { _, requested in
+                guard let requested else { return }
+                dialer = nil
+                #if os(iOS)
+                if sizeClass == .compact { return }
+                #endif
+                model.requestedCall = nil
+                if section == .recents {
+                    detailPath = NavigationPath([Route.call(requested)])
+                } else {
+                    linkedRoute = .call(requested)
+                    section = .recents
+                }
+            }
             .onChange(of: model.requestedSection, initial: true) { _, requested in
                 guard let requested else { return }
                 section = requested
@@ -133,7 +155,8 @@ struct HomeView: View {
             }
             .onChange(of: section) { _, section in
                 HomeSection.remembered = section ?? .recents
-                detailPath = NavigationPath()
+                detailPath = NavigationPath(linkedRoute.map { [$0] } ?? [])
+                linkedRoute = nil
             }
     }
 
@@ -159,7 +182,7 @@ struct HomeView: View {
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
         } detail: {
             NavigationStack(path: $detailPath) {
-                SectionScreen(section: section ?? .recents)
+                SectionScreen(section: section ?? .recents, showsBanners: true)
                     .toolbar {
                         ToolbarItemGroup(placement: Self.newCallPlacement) {
                             #if os(macOS)
@@ -182,8 +205,6 @@ struct HomeView: View {
                         }
                     }
             }
-            // The handoff and return-to-call banners belong to the content, below the toolbar.
-            .safeAreaInset(edge: .top, spacing: 0) { CallBanners() }
         }
         .navigationSplitViewStyle(.balanced)
     }
@@ -201,9 +222,12 @@ struct HomeView: View {
 /// The screen for one home section, with its navigation destinations.
 struct SectionScreen: View {
     var section: HomeSection
+    /// On iPad and Mac the handoff and return-to-call banners belong to the content, below the
+    /// toolbar, of every screen: one opened on top would cover an inset of the whole stack.
+    var showsBanners = false
 
     var body: some View {
-        Group {
+        withBanners {
             switch section {
             case .recents: RecentsView()
             case .voicemail: VoicemailListView()
@@ -211,10 +235,21 @@ struct SectionScreen: View {
             }
         }
         .navigationDestination(for: Route.self) { route in
-            switch route {
-            case .call(let call): CallDetailView(call: call)
-            case .voicemail(let voicemail): VoicemailDetailView(voicemail: voicemail)
+            withBanners {
+                switch route {
+                case .call(let call): CallDetailView(call: call)
+                case .voicemail(let voicemail): VoicemailDetailView(voicemail: voicemail)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func withBanners<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if showsBanners {
+            content().safeAreaInset(edge: .top, spacing: 0) { CallBanners() }
+        } else {
+            content()
         }
     }
 }
@@ -298,11 +333,12 @@ struct PhoneTabs: View {
     @Binding var dialer: DialerMode?
     @Environment(AppModel.self) private var model
     @State private var tab: HomeSection = .remembered
+    @State private var paths: [HomeSection: NavigationPath] = [:]
 
     var body: some View {
         TabView(selection: $tab) {
             ForEach(HomeSection.allCases) { item in
-                NavigationStack {
+                NavigationStack(path: Binding { paths[item] ?? NavigationPath() } set: { paths[item] = $0 }) {
                     SectionScreen(section: item)
                         .overlay(alignment: .bottomTrailing) {
                             if item != .settings { newCallButton }
@@ -317,6 +353,12 @@ struct PhoneTabs: View {
             guard let requested else { return }
             tab = requested
             model.requestedSection = nil
+        }
+        .onChange(of: model.requestedCall, initial: true) { _, requested in
+            guard let requested else { return }
+            tab = .recents
+            paths[.recents] = NavigationPath([Route.call(requested)])
+            model.requestedCall = nil
         }
         .onChange(of: tab) { _, tab in HomeSection.remembered = tab }
     }
@@ -367,7 +409,7 @@ struct CallBanners: View {
         VStack(spacing: 0) {
             if let session = model.activeCall, session.isLive, session.minimized {
                 ReturnToCallBanner(session: session)
-            } else if let other = model.callOnOtherDevice {
+            } else if let other = model.callOnOtherDevice, other.call.ringid != model.offeredCall?.ringid {
                 HandoffBanner(call: other.call, device: other.device, moved: model.movedNotice)
             } else if let moved = model.movedNotice {
                 bannerRow {
@@ -398,19 +440,20 @@ struct HandoffBanner: View {
     var body: some View {
         let other = call.others(me: model.myUUID).first?.label ?? "someone"
         HStack(spacing: 10) {
-            Image(systemName: device.platform?.symbol ?? "iphone")
+            Image(systemName: device.platform?.symbol ?? DeviceName.symbol)
                 .font(.system(size: 15, weight: .light))
                 .foregroundStyle(Palette.textSecondary)
             // "On a call with TOS on Pixel 8 · Switch to this iPhone"
             Text(moved ?? "On a call with \(other) on \(model.deviceLabel(device))")
                 .font(RingFont.ui(14))
                 .foregroundStyle(Palette.foreground)
-                .lineLimit(2)
+                .lineLimit(3)
             Spacer(minLength: 8)
             Button("Switch to this \(AppInfo.platform.label)") {
                 model.switchHere(call)
             }
             .buttonStyle(RingButtonStyle(kind: .primary, small: true))
+            .fixedSize()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)

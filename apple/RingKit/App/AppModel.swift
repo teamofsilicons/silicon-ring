@@ -75,8 +75,14 @@ final class AppModel {
     var notice: Notice?
     /// "Moved to Mac": shown on the device a call just left.
     var movedNotice: String?
+    /// This device's call, offered to another device that has not answered yet (`pendingOffer`).
+    var sentOffer: HandoffOffer?
+    /// A call this device was asked to take.
+    var offeredCall: OfferedCall?
     /// A home section to bring forward, for example after tapping a voicemail notification.
     var requestedSection: HomeSection?
+    /// A call whose details to bring forward, after opening a link to it.
+    var requestedCall: Call?
     /// The recording notice: after sign-in, and before a call until this device agrees
     /// (AppModel+Calls.swift).
     var recordingNotice: RecordingNoticeRequest?
@@ -105,6 +111,10 @@ final class AppModel {
     @ObservationIgnored private var deletingAccount = false
     /// The microphone and notification prompts wait for the notice after sign-in.
     @ObservationIgnored var permissionsAfterNotice = false
+    /// The system is asking for the camera.
+    @ObservationIgnored var askingForCamera = false
+    /// The call a link just opened: an offer of it that arrives now is taken without asking.
+    @ObservationIgnored var linkedCall: String?
 
     init() {
         #if os(iOS)
@@ -121,10 +131,24 @@ final class AppModel {
         realtime.onEvent = { [weak self] event in self?.handle(event) }
         realtime.onStatus = { [weak self] status in self?.realtimeStatus = status }
         realtime.onUnauthorized = { [weak self] in self?.sessionInvalidated() }
-        media.onState = { [weak self] state in self?.activeCall?.mediaState = state }
+        media.onState = { [weak self] state in
+            let reconnected = state == .connected && self?.activeCall?.mediaState == .reconnecting
+            self?.activeCall?.mediaState = state
+            // A camera turned on meanwhile waited for the connection.
+            if reconnected { Task { await self?.restoreCallCamera() } }
+        }
         media.onSpeakers = { [weak self] identities in self?.activeCall?.speakingIdentities = identities }
         media.onLost = { [weak self] in self?.mediaLost() }
         media.onMicrophoneUnavailable = { [weak self] unavailable in self?.microphoneUnavailable(unavailable) }
+        media.onCameras = { [weak self] cameras in
+            self?.activeCall?.cameras = cameras
+            self?.videoChanged()
+        }
+        media.onLocalCamera = { [weak self] camera in
+            self?.activeCall?.localCamera = camera
+            self?.videoChanged()
+        }
+        media.onCameraFailed = { [weak self] in self?.cameraFailed() }
     }
 
     var api: APIClient {
@@ -157,7 +181,10 @@ final class AppModel {
         guard isSignedIn else { return }
         realtime.ensureConnected()
         Task { await reconcile() }
-        Task { await restoreCallMicrophone() }
+        Task {
+            await restoreCallMicrophone()
+            await restoreCallCamera()
+        }
     }
 
     // MARK: Sign-in
@@ -251,6 +278,9 @@ final class AppModel {
         liveCalls = [:]
         rings = [:]
         inAppRingIDs = []
+        sentOffer = nil
+        offeredCall = nil
+        requestedCall = nil
         recordingNotice = nil
         permissionsAfterNotice = false
         // The next sign-in shows the recording notice again, unless this device agreed.
@@ -271,6 +301,7 @@ final class AppModel {
             _ = await AVAudioApplication.requestRecordPermission()
         }
         await restoreCallMicrophone()
+        await restoreCallCamera()
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
     }
 

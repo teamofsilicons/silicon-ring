@@ -14,7 +14,8 @@ struct StoredSession: Codable, Sendable, Equatable {
 /// Keeps the session token in the Keychain. On iOS the item is readable after first unlock,
 /// so a VoIP push can wake the app on a locked phone and still answer the call.
 enum SessionStore {
-    private static let service = "com.teamofsilicons.ring.session"
+    /// By bundle id, so a development copy with its own id keeps a session of its own.
+    private static let service = "\(Bundle.main.bundleIdentifier ?? "com.teamofsilicons.ring").session"
     private static let account = "session"
 
     private static var baseQuery: [String: Any] {

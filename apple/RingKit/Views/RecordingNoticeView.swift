@@ -45,7 +45,7 @@ struct RecordingNoticeView: View {
                     .foregroundStyle(Palette.foreground)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            paragraph("Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript.")
+            paragraph("Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript. Video isn't recorded.")
             VStack(alignment: .leading, spacing: 10) {
                 item("text.bubble", "Deepgram transcribes what people say.")
                 item("waveform", "When a silicon is on the call, OpenAI produces its voice and hears the call.")

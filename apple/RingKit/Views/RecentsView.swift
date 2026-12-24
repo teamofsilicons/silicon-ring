@@ -76,23 +76,21 @@ struct RecentRow: View {
             }
             .buttonStyle(.plain)
 
-            Button {
-                model.placeCall(to: person.uuid)
-            } label: {
-                Image(systemName: "phone")
-                    .font(.system(size: 16, weight: .light))
-                    .foregroundStyle(Palette.accentText)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
+            HStack(spacing: 0) {
+                if model.offersVideo(to: person) {
+                    callButton("video", label: "Video call \(person.label)") { model.placeCall(to: person.uuid, video: true) }
+                }
+                callButton("phone", label: "Call \(person.label)") { model.placeCall(to: person.uuid) }
             }
-            .buttonStyle(PressScaleStyle())
-            .accessibilityLabel("Call \(person.label)")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .contentShape(Rectangle())
         .contextMenu {
             Button("Call \(person.label)", systemImage: "phone") { model.placeCall(to: person.uuid) }
+            if model.offersVideo(to: person) {
+                Button("Video call \(person.label)", systemImage: "video") { model.placeCall(to: person.uuid, video: true) }
+            }
             Divider()
             PersonSafetyActions(account: person, ringid: call.ringid, confirmBlock: $confirmBlock)
         }
@@ -100,6 +98,18 @@ struct RecentRow: View {
             Task { await model.block(account) }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private func callButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .light))
+                .foregroundStyle(Palette.accentText)
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(label)
     }
 
     private func directionSymbol(missed: Bool) -> String {
@@ -171,8 +181,24 @@ struct CallDetailView: View {
         .task { await load() }
     }
 
+    /// The person with the call buttons beside them, or below where they don't fit (iPhone).
     private func header(_ person: Account) -> some View {
-        HStack(alignment: .center, spacing: 16) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                headerPerson(person)
+                Spacer(minLength: 16)
+                callButtons(person)
+            }
+            VStack(alignment: .leading, spacing: 16) {
+                headerPerson(person)
+                callButtons(person, fullWidth: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func headerPerson(_ person: Account) -> some View {
+        HStack(spacing: 16) {
             AvatarView(account: person, size: 64)
             VStack(alignment: .leading, spacing: 6) {
                 Text(person.label)
@@ -186,13 +212,20 @@ struct CallDetailView: View {
                 Text("\(Format.timestamp(call.createdAt)) · \(Format.outcome(of: call, me: model.myUUID))")
                     .pixelLabel(11, color: Format.isMissed(call, me: model.myUUID) ? Palette.danger : Palette.textMuted)
             }
-            Spacer()
+        }
+    }
+
+    private func callButtons(_ person: Account, fullWidth: Bool = false) -> some View {
+        HStack(spacing: 10) {
             Button {
                 model.placeCall(to: person.uuid)
             } label: {
                 Label("Call", systemImage: "phone")
             }
-            .buttonStyle(.ringPrimary)
+            .buttonStyle(RingButtonStyle(kind: .primary, fullWidth: fullWidth))
+            if model.offersVideo(to: person) {
+                VideoCallButton(account: person) { model.placeCall(to: person.uuid, video: true) }
+            }
         }
     }
 

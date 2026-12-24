@@ -45,6 +45,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Team of Silicons</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Ring uses the camera when you turn on video in a call.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Ring uses the microphone so the people and silicons you call can hear you. Calls are recorded and transcribed.</string>
 	<key>NSPrincipalClass</key>

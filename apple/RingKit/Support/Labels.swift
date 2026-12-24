@@ -35,6 +35,12 @@ enum Labels {
         static let indicator = "Recorded · Transcribed"
     }
 
+    enum Handoff {
+        /// Answers to "Continue your call with Alice here?", in the app and on the notification.
+        static let take = "Take call"
+        static let notNow = "Not now"
+    }
+
     enum Safety {
         static func block(_ name: String) -> String { "Block \(name)…" }
         static func unblock(_ name: String) -> String { "Unblock \(name)" }

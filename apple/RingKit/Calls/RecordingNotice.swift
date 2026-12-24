@@ -39,7 +39,7 @@ struct RecordingNoticeRequest: Identifiable, Equatable, Sendable {
         /// Right after sign-in, before any call: nothing waits.
         case welcome
         /// Calling this id.
-        case place(String)
+        case place(String, video: Bool)
         /// Answering this ring in the app.
         case answer(IncomingRing)
         /// Moving this call here from another device.

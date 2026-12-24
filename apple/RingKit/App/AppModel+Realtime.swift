@@ -5,7 +5,12 @@ extension AppModel {
         switch event {
         case .ready(let account, _):
             me = account
+            #if DEBUG
+            DevHooks.ready(model: self)
+            #endif
             Task { await reconcile() }
+            // Video and moving calls show only once the server says it has them.
+            if meta?.features == nil { Task { await loadMeta() } }
 
         case .callIncoming(let call, let invitation):
             callChanged(call)
@@ -30,6 +35,12 @@ extension AppModel {
 
         case .handoff(let ringid, let deviceID, let device):
             handoffOccurred(ringid: ringid, deviceID: deviceID, device: device)
+
+        case .handoffOffered(let call, let offer):
+            handoffOffered(offer, call: call)
+
+        case .handoffWithdrawn(let ringid, let by):
+            handoffWithdrawn(ringid: ringid, by: by)
 
         case .transcriptEntry(let ringid, let entry):
             guard let session = activeCall, session.ringid == ringid else { return }

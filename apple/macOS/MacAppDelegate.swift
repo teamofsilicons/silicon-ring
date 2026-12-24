@@ -17,7 +17,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
 
             let center = UNUserNotificationCenter.current()
             center.delegate = self
-            center.setNotificationCategories([MacCallSystem.ringCategory])
+            center.setNotificationCategories([MacCallSystem.ringCategory, HandoffNotification.category])
 
             NSApp.registerForRemoteNotifications()
             model.start()
@@ -52,6 +52,20 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { MainActor.assumeIsolated { MainWindow.show() } }
         return true
+    }
+
+    /// Links to a call, `com.teamofsilicons.ring:/call/<ringid>`. Sign-in callbacks go to
+    /// ASWebAuthenticationSession instead.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            for url in urls where AppInfo.ringid(fromLink: url) != nil {
+                MainWindow.launchMode = .undecided
+                // Once macOS has brought Ring forward for the link: activating it again while that
+                // is under way sends the window to Stage Manager's strip instead.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { MainWindow.show() }
+                AppModel.shared.open(url)
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -102,6 +116,14 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
             await MainActor.run { AppModel.shared.resume() }
             return []
         }
+        if isRemote, let offer = HandoffNotification.offer(in: notification.request.content.userInfo) {
+            // Also only sent to a Mac that seems offline: ask in Ring itself.
+            await MainActor.run {
+                AppModel.shared.present(offer)
+                AppModel.shared.resume()
+            }
+            return []
+        }
         if isRemote { await MainActor.run { AppModel.shared.resume() } }
         return [.banner, .list, .sound]
     }
@@ -109,6 +131,13 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         let action = response.actionIdentifier
+        if let offer = HandoffNotification.offer(in: info) {
+            if action != HandoffNotification.notNowAction, action != UNNotificationDismissActionIdentifier {
+                await MainActor.run { MainWindow.show() }
+            }
+            await HandoffNotification.answer(offer, action: action)
+            return
+        }
         let ringid = info["ringid"] as? String
         let invitationID = info["invitation_id"] as? String
         let type = info["type"] as? String

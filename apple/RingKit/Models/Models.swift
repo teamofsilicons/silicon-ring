@@ -73,6 +73,31 @@ enum Platform: String, LenientStringEnum {
     }
 }
 
+/// What people call one of an account's devices.
+enum DeviceName {
+    /// The picture of a device that did not say what it is.
+    static let symbol = "laptopcomputer.and.iphone"
+
+    /// What a Silicon Interface's device is called until the Interface names it.
+    private static let unnamedInterface = "Silicon Interface"
+
+    /// The device's name, with the app in front when that is not Ring ("Beetle on Shubham's
+    /// iPhone", or just "Beetle"), and only failing both a platform word.
+    static func label(app: String?, name: String?, platform: Platform?) -> String? {
+        let name = trimmed(name)
+        if let app = trimmed(app), app != "Ring" {
+            guard let name, name != unnamedInterface else { return app }
+            return "\(app) on \(name)"
+        }
+        return name ?? platform?.label
+    }
+
+    private static func trimmed(_ text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+}
+
 enum PushKind: String, LenientStringEnum {
     case apnsVoip = "apns_voip"
     case apns, fcm, webpush, unknown
@@ -100,6 +125,8 @@ struct Device: Codable, Sendable, Hashable, Identifiable {
     var name: String?
     var platform: Platform?
     var appVersion: String?
+    /// "Ring" on Ring's own apps, or the name a Silicon Interface gave itself. Newer servers send it.
+    var app: String?
     var createdAt: Date
     var lastSeenAt: Date?
     var online: Bool
@@ -109,13 +136,10 @@ struct Device: Codable, Sendable, Hashable, Identifiable {
 
     var id: String { deviceID }
 
-    var label: String {
-        if let name, !name.isEmpty { return name }
-        return platform?.label ?? "Device"
-    }
+    var label: String { DeviceName.label(app: app, name: name, platform: platform) ?? "Device" }
 
     enum CodingKeys: String, CodingKey {
-        case name, platform, online, current, push
+        case name, platform, app, online, current, push
         case deviceID = "device_id"
         case appVersion = "app_version"
         case createdAt = "created_at"
@@ -129,6 +153,7 @@ struct Device: Codable, Sendable, Hashable, Identifiable {
         name = try c.decodeIfPresent(String.self, forKey: .name)
         platform = try c.decodeIfPresent(Platform.self, forKey: .platform)
         appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion)
+        app = try c.decodeIfPresent(String.self, forKey: .app)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         lastSeenAt = try c.decodeIfPresent(Date.self, forKey: .lastSeenAt)
         online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
@@ -260,9 +285,16 @@ struct Meta: Codable, Sendable {
     var voices: [Voice]
     var defaultVoice: String
     var webpushPublicKey: String?
+    /// What this server has beyond the first v1; older servers send none.
+    var features: [String]?
+
+    /// Cameras on calls, and calls placed as video calls.
+    var hasVideo: Bool { features?.contains("video") == true }
+    /// Offering a call to another device.
+    var hasHandoff: Bool { features?.contains("handoff") == true }
 
     enum CodingKeys: String, CodingKey {
-        case version, limits, voices
+        case version, limits, voices, features
         case appID = "app_id"
         case apiVersion = "api_version"
         case accountsURL = "accounts_url"
@@ -325,17 +357,16 @@ struct DeviceRef: Codable, Sendable, Hashable {
     var deviceID: String
     var name: String?
     var platform: Platform?
+    /// As in `Device`.
+    var app: String?
 
     enum CodingKeys: String, CodingKey {
-        case name, platform
+        case name, platform, app
         case deviceID = "device_id"
     }
 
-    /// The device's name ("Pixel 8"), or a platform word when it has none.
-    var label: String {
-        if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
-        return platform?.label ?? "another device"
-    }
+    /// The device's name ("Pixel 8", "Beetle on Pixel 8"), or a platform word when it has none.
+    var label: String { DeviceName.label(app: app, name: name, platform: platform) ?? "another device" }
 }
 
 enum RepresentativeStatus: String, LenientStringEnum {
@@ -410,11 +441,13 @@ struct Call: Codable, Sendable, Hashable, Identifiable {
     var invitations: [Invitation]
     var recording: RecordingSummary
     var voicemailID: String?
+    /// Started as a video call, or someone turned a camera on during it. Older servers send none.
+    var video = false
 
     var id: String { ringid }
 
     enum CodingKeys: String, CodingKey {
-        case ringid, state, direction, participants, invitations, recording
+        case ringid, state, direction, participants, invitations, recording, video
         case createdAt = "created_at"
         case answeredAt = "answered_at"
         case endedAt = "ended_at"
@@ -458,6 +491,26 @@ struct Call: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+extension Call {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ringid: try c.decode(String.self, forKey: .ringid),
+            state: try c.decode(CallState.self, forKey: .state),
+            createdAt: try c.decode(Date.self, forKey: .createdAt),
+            answeredAt: try c.decodeIfPresent(Date.self, forKey: .answeredAt),
+            endedAt: try c.decodeIfPresent(Date.self, forKey: .endedAt),
+            endReason: try c.decodeIfPresent(EndReason.self, forKey: .endReason),
+            createdBy: try c.decode(Account.self, forKey: .createdBy),
+            direction: try c.decode(CallDirection.self, forKey: .direction),
+            participants: try c.decode([Participant].self, forKey: .participants),
+            invitations: try c.decode([Invitation].self, forKey: .invitations),
+            recording: try c.decode(RecordingSummary.self, forKey: .recording),
+            voicemailID: try c.decodeIfPresent(String.self, forKey: .voicemailID),
+            video: try c.decodeIfPresent(Bool.self, forKey: .video) ?? false)
+    }
+}
+
 struct MediaGrant: Codable, Sendable, Hashable {
     var url: String
     var token: String
@@ -474,9 +527,20 @@ struct MediaGrant: Codable, Sendable, Hashable {
     }
 }
 
-/// `POST /v1/calls`. Carbons send only `to`.
+/// `POST /v1/calls`. Carbons send only `to`, and `video` for a call that rings as a video call.
 struct CreateCall: Encodable, Sendable {
     var to: String
+    var video = false
+
+    enum CodingKeys: String, CodingKey {
+        case to, video
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(to, forKey: .to)
+        if video { try c.encode(true, forKey: .video) }
+    }
 }
 
 struct CreatedCall: Decodable, Sendable {
@@ -502,6 +566,56 @@ struct AcceptCall: Encodable, Sendable {
 struct CallWithMedia: Decodable, Sendable {
     var call: Call
     var media: MediaGrant?
+    /// Set when the call moved here from another of this account's devices.
+    var handoff: HandedOff?
+}
+
+/// How the device a call moved from was set; the device it moved to starts the same way.
+struct HandedOff: Decodable, Sendable, Hashable {
+    var from: DeviceRef?
+    var muted: Bool
+    var camera: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case from, muted, camera
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        from = try c.decodeIfPresent(DeviceRef.self, forKey: .from)
+        muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+        camera = try c.decodeIfPresent(Bool.self, forKey: .camera) ?? false
+    }
+}
+
+/// `POST /v1/calls/{ringid}/handoff`: asks another of this account's devices to take the call.
+struct OfferHandoff: Encodable, Sendable {
+    var deviceID: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+    }
+}
+
+/// An offer to move a call from one of this account's devices to another. It moves nothing until
+/// the device asked takes the call.
+struct HandoffOffer: Codable, Sendable, Hashable {
+    var ringid: String
+    /// The device on the call.
+    var from: DeviceRef
+    /// The device asked to take it.
+    var to: DeviceRef
+    var expiresAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case ringid, from, to
+        case expiresAt = "expires_at"
+    }
+}
+
+struct OfferedHandoff: Decodable, Sendable {
+    var call: Call
+    var offer: HandoffOffer
 }
 
 /// `POST /v1/calls/{ringid}/decline`.

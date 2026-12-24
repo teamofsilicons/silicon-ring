@@ -21,10 +21,12 @@ final class CallKitBridge: NSObject {
     /// Start actions CallKit has performed, and connects reported before that happened.
     private var startPerformed: Set<UUID> = []
     private var pendingConnected: Set<UUID> = []
+    /// The call CallKit already knows as a video call.
+    private var videoReported: UUID?
 
     override init() {
         let configuration = CXProviderConfiguration()
-        configuration.supportsVideo = false
+        configuration.supportsVideo = true
         configuration.maximumCallGroups = 2
         configuration.maximumCallsPerCallGroup = 1
         configuration.supportedHandleTypes = [.generic]
@@ -67,7 +69,19 @@ final class CallKitBridge: NSObject {
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: ring.from.id)
         update.localizedCallerName = ring.from.label
-        update.hasVideo = false
+        update.hasVideo = ring.video && !ring.withoutVideo
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        return update
+    }
+
+    private func update(for session: CallSession, video: Bool) -> CXCallUpdate {
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: session.counterpart.id)
+        update.localizedCallerName = session.counterpart.label
+        update.hasVideo = video
         update.supportsHolding = false
         update.supportsGrouping = false
         update.supportsUngrouping = false
@@ -175,6 +189,12 @@ extension CallKitBridge: CallSystem {
             requestAnswer(ring)
             return true
         }
+        #if DEBUG
+        if DevHooks.withoutCallKit {
+            answerWithoutCallKit(ring)
+            return true
+        }
+        #endif
         // A ring the app shows itself (in the foreground). Hand it to CallKit and answer it there at
         // once, so Recents logs an answered incoming call rather than an outgoing one.
         model?.ringMovedToSystem(ring.invitationID)
@@ -198,9 +218,15 @@ extension CallKitBridge: CallSystem {
     func began(_ session: CallSession) {
         let uuid = session.localUUID
         guard !isKnown(uuid) else { return }
+        #if DEBUG
+        if DevHooks.withoutCallKit {
+            fallbackAudioActivation()
+            return
+        }
+        #endif
         carrying.insert(uuid)
         let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: session.counterpart.id))
-        action.isVideo = false
+        action.isVideo = session.cameraOn
         controller.request(CXTransaction(action: action)) { error in
             guard error != nil else { return }
             // CallKit refused (for example during a cellular call): carry on without it.
@@ -253,6 +279,27 @@ extension CallKitBridge: CallSystem {
         }
         return true
     }
+
+    /// The screen stays on while video shows, and the phone, held away from the ear then, moves to
+    /// its loudspeaker. The system call screen and Recents say it is a video call.
+    func videoChanged(showing: Bool) {
+        #if DEBUG
+        UIApplication.shared.isIdleTimerDisabled = showing || DevHooks.keepAwake
+        #else
+        UIApplication.shared.isIdleTimerDisabled = showing
+        #endif
+        guard showing, let session = model?.activeCall else { return }
+        CallAudioRoute.shared.videoStarted()
+        if carrying.contains(session.localUUID), videoReported != session.localUUID {
+            videoReported = session.localUUID
+            provider.reportCall(with: session.localUUID, updated: update(for: session, video: true))
+        }
+    }
+
+    /// The server's alert push says so (RingApp.swift), with Take call and Not now.
+    func callOffered(_ offer: OfferedCall) {}
+
+    func offerEnded(ringid: String) { HandoffNotification.withdraw(ringid) }
 }
 
 // MARK: - CXProviderDelegate
@@ -314,15 +361,7 @@ extension CallKitBridge: @preconcurrency CXProviderDelegate {
         startPerformed.insert(uuid)
         provider.reportOutgoingCall(with: uuid, startedConnectingAt: Date())
         if let session = model?.activeCall, session.localUUID == uuid {
-            let update = CXCallUpdate()
-            update.remoteHandle = CXHandle(type: .generic, value: session.counterpart.id)
-            update.localizedCallerName = session.counterpart.label
-            update.hasVideo = false
-            update.supportsHolding = false
-            update.supportsGrouping = false
-            update.supportsUngrouping = false
-            update.supportsDTMF = false
-            provider.reportCall(with: uuid, updated: update)
+            provider.reportCall(with: uuid, updated: update(for: session, video: session.cameraOn || session.showsVideo))
             // A call that starts muted (moved here before this device agreed to the recording
             // notice) shows muted on the system call screen too.
             if session.muted { _ = requestMute(session, muted: true) }
@@ -421,9 +460,9 @@ extension CallKitBridge: @preconcurrency PKPushRegistryDelegate {
         model.start()
 
         switch PushPayload.parse(dictionary) {
-        case .callIncoming(let ringid, let invitationID, let callUUID, let from, let participants, let expiresAt):
+        case .callIncoming(let ringid, let invitationID, let callUUID, let from, let participants, let expiresAt, let video):
             let ring = IncomingRing(ringid: ringid, invitationID: invitationID, callUUID: callUUID, from: from,
-                                    participants: participants, expiresAt: expiresAt)
+                                    participants: participants, expiresAt: expiresAt, video: video)
             let expired = expiresAt.map { $0 < Date() } ?? false
             if isKnown(callUUID) {
                 if mustReport {

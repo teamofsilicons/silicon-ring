@@ -234,6 +234,21 @@ extension ButtonStyle where Self == RingButtonStyle {
     static var ringGhost: RingButtonStyle { RingButtonStyle(kind: .ghost) }
 }
 
+/// Calling someone with video, next to Call: the camera glyph alone, since Call is the default.
+struct VideoCallButton: View {
+    var account: Account
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "video")
+        }
+        .buttonStyle(.ringSecondary)
+        .help("Video call")
+        .accessibilityLabel("Video call \(account.label)")
+    }
+}
+
 /// The round call controls: mute, speaker, add person, hang up, accept and decline.
 struct RoundCallButton: View {
     enum Kind { case normal, toggled, danger, success }

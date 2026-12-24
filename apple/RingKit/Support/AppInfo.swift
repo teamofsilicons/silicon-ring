@@ -47,6 +47,15 @@ enum AppInfo {
     static let defaultAccountsURL = URL(string: "https://accounts.teamofsilicons.com")!
     static let nativeRedirectURI = "com.teamofsilicons.ring:/auth/callback"
     static let callbackScheme = "com.teamofsilicons.ring"
+
+    /// The call a link opens: `com.teamofsilicons.ring:/call/<ringid>`, also written with `//`.
+    static func ringid(fromLink url: URL) -> String? {
+        guard url.scheme?.lowercased() == callbackScheme else { return nil }
+        let parts = ([url.host(percentEncoded: false)].compactMap { $0 } + url.pathComponents).filter { !$0.isEmpty && $0 != "/" }
+        guard parts.count == 2, parts[0] == "call",
+              parts[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return nil }
+        return parts[1]
+    }
 }
 
 /// Which Ring server this app talks to. Debug builds point at the developer's LAN server.

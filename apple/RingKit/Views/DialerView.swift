@@ -127,7 +127,25 @@ struct DialerView: View {
         return "Add c: for a person or si: for a silicon, like c:\(trimmed) or si:\(trimmed)."
     }
 
+    /// The person with the call buttons beside them, or below where they don't fit (iPhone).
     private func resultCard(_ lookup: AccountLookup) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                resultPerson(lookup)
+                Spacer(minLength: 8)
+                resultButtons(lookup)
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                resultPerson(lookup)
+                resultButtons(lookup, fullWidth: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .ringCard()
+    }
+
+    private func resultPerson(_ lookup: AccountLookup) -> some View {
         HStack(spacing: 14) {
             AvatarView(account: lookup.account, size: 48)
             VStack(alignment: .leading, spacing: 4) {
@@ -142,16 +160,24 @@ struct DialerView: View {
                 }
                 .padding(.top, 2)
             }
-            Spacer(minLength: 8)
+        }
+    }
+
+    private func resultButtons(_ lookup: AccountLookup, fullWidth: Bool = false) -> some View {
+        HStack(spacing: 10) {
             Button {
                 call(lookup.account)
             } label: {
                 Label(mode == .call ? "Call" : "Add", systemImage: mode == .call ? "phone" : "person.badge.plus")
             }
-            .buttonStyle(.ringPrimary)
+            .buttonStyle(RingButtonStyle(kind: .primary, fullWidth: fullWidth))
+            if mode == .call, model.offersVideo(to: lookup.account) {
+                VideoCallButton(account: lookup.account) {
+                    dismiss()
+                    model.placeCall(to: lookup.account.uuid, video: true)
+                }
+            }
         }
-        .padding(14)
-        .ringCard()
     }
 
     private func search() async {

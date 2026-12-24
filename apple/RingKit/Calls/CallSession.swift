@@ -11,6 +11,9 @@ struct IncomingRing: Identifiable, Hashable, Sendable {
     var alreadyOnCall: [String]
     var expiresAt: Date?
     var call: Call?
+    /// Rings as a video call: answering it turns the camera on, unless the person answers without.
+    var video: Bool
+    var withoutVideo = false
 
     var id: String { invitationID }
 
@@ -22,9 +25,10 @@ struct IncomingRing: Identifiable, Hashable, Sendable {
         alreadyOnCall = call.joined.map(\.account).filter { $0.uuid != invitation.from.uuid && $0.uuid != me }.map(\.label)
         expiresAt = invitation.expiresAt
         self.call = call
+        video = call.video
     }
 
-    init(ringid: String, invitationID: String, callUUID: UUID, from: PushPerson, participants: [PushParticipant], expiresAt: Date?) {
+    init(ringid: String, invitationID: String, callUUID: UUID, from: PushPerson, participants: [PushParticipant], expiresAt: Date?, video: Bool) {
         self.ringid = ringid
         self.invitationID = invitationID
         self.callUUID = callUUID
@@ -32,6 +36,7 @@ struct IncomingRing: Identifiable, Hashable, Sendable {
         alreadyOnCall = participants.filter { !$0.isSame(as: from) }.map(\.label)
         self.expiresAt = expiresAt
         call = nil
+        self.video = video
     }
 }
 
@@ -75,6 +80,12 @@ final class CallSession: Identifiable {
     var waitsForNotice = false
     var mediaState: CallMedia.State = .idle
     var speakingIdentities: Set<String> = []
+    /// The person wants their camera on. It runs once the call is connected and Ring may use it.
+    var cameraOn = false
+    /// This device's camera while it runs.
+    var localCamera: LocalCamera?
+    /// The cameras that are on, by LiveKit identity, without this device's own.
+    var cameras: [String: CameraFeed] = [:]
     /// Final lines in transcript order.
     var lines: [TranscriptLine] = []
     /// Interim speech, by segment id.
@@ -142,16 +153,36 @@ final class CallSession: Identifiable {
     }
 
     /// Accounts whose LiveKit identity is speaking.
-    var speakingUUIDs: Set<String> {
-        var result = Set<String>()
-        for identity in speakingIdentities {
-            if let participant = call.participants.first(where: { $0.mediaIdentity == identity }) {
-                result.insert(participant.account.uuid)
-            } else if let uuid = Self.accountUUID(fromIdentity: identity) {
-                result.insert(uuid)
-            }
+    var speakingUUIDs: Set<String> { Set(speakingIdentities.compactMap(accountUUID(of:))) }
+
+    /// The other people's cameras that are on, by account.
+    var remoteCameras: [String: CameraFeed] {
+        var result: [String: CameraFeed] = [:]
+        for (identity, camera) in cameras {
+            guard let uuid = accountUUID(of: identity), uuid != myUUID else { continue }
+            result[uuid] = camera
         }
         return result
+    }
+
+    /// Someone's camera is on, this device's own included.
+    var showsVideo: Bool {
+        phase != .voicemail && phase != .ended && (localCamera != nil || !remoteCameras.isEmpty)
+    }
+
+    /// A camera has someone to be seen by: another carbon is on the call, or it rings for one.
+    /// Silicons don't see video, and voicemail takes sound only.
+    var canUseCamera: Bool {
+        guard phase != .voicemail, phase != .ended else { return false }
+        let ringing = call.invitations.filter { $0.state == .ringing }.map(\.to)
+        return (call.joined.map(\.account) + ringing).contains { !$0.isSilicon && $0.uuid != myUUID }
+    }
+
+    var hasSilicon: Bool { call.joined.contains { $0.account.isSilicon } }
+
+    /// The account behind a LiveKit identity.
+    private func accountUUID(of identity: String) -> String? {
+        call.participants.first { $0.mediaIdentity == identity }?.account.uuid ?? Self.accountUUID(fromIdentity: identity)
     }
 
     func apply(_ call: Call) {

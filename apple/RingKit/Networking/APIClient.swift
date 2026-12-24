@@ -130,8 +130,8 @@ struct APIClient: Sendable {
 
     // MARK: Calls
 
-    func createCall(to ref: String, idempotencyKey: String = UUID().uuidString) async throws -> CreatedCall {
-        try await send("POST", "/v1/calls", body: CreateCall(to: ref), idempotencyKey: idempotencyKey)
+    func createCall(to ref: String, video: Bool = false, idempotencyKey: String = UUID().uuidString) async throws -> CreatedCall {
+        try await send("POST", "/v1/calls", body: CreateCall(to: ref, video: video), idempotencyKey: idempotencyKey)
     }
 
     func calls(states: [CallState] = [], limit: Int = 50, cursor: String? = nil) async throws -> Page<Call> {
@@ -175,6 +175,18 @@ struct APIClient: Sendable {
 
     func media(_ ringid: String) async throws -> CallWithMedia {
         try await send("POST", "/v1/calls/\(escape(ringid))/media", body: EmptyBody())
+    }
+
+    /// Asks another of this account's devices to take the call.
+    func offerHandoff(_ ringid: String, to deviceID: String) async throws -> OfferedHandoff {
+        try await send("POST", "/v1/calls/\(escape(ringid))/handoff", body: OfferHandoff(deviceID: deviceID))
+    }
+
+    /// Takes this account's offer on the call back, or turns it down.
+    @discardableResult
+    func withdrawHandoff(_ ringid: String) async throws -> Call {
+        let envelope: CallEnvelope = try await send("DELETE", "/v1/calls/\(escape(ringid))/handoff")
+        return envelope.call
     }
 
     func transcript(_ ringid: String, afterSeq: Int = 0, limit: Int = 200) async throws -> TranscriptPage {

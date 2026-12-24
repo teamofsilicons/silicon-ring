@@ -1,9 +1,24 @@
-import AVFAudio
+import AVFoundation
 import Foundation
 import LiveKit
 
-/// One device's audio in a call's LiveKit room: publishes the microphone, subscribes to every
-/// remote audio track, reports who is speaking.
+/// A camera that is on. Its track follows once this device has subscribed to it.
+struct CameraFeed {
+    var track: VideoTrack?
+}
+
+/// This device's own camera while it runs.
+struct LocalCamera {
+    var track: LocalVideoTrack
+    /// Shown as in a mirror to the person themselves: every camera but the one on the back.
+    var isMirrored: Bool
+    /// There is a front and a back camera to switch between.
+    var canFlip: Bool
+}
+
+/// One device's audio and video in a call's LiveKit room: publishes the microphone, and the camera
+/// while the person wants it on; subscribes to every remote track; reports who is speaking and
+/// whose camera is on.
 @MainActor
 final class CallMedia: NSObject {
     enum State: Equatable {
@@ -17,6 +32,12 @@ final class CallMedia: NSObject {
     var onLost: (() -> Void)?
     /// The microphone could not start for lack of access (true), or has started since (false).
     var onMicrophoneUnavailable: ((Bool) -> Void)?
+    /// The cameras that are on, by LiveKit identity, without this device's own.
+    var onCameras: (([String: CameraFeed]) -> Void)?
+    /// This device's camera started, or was flipped; nil once it is off.
+    var onLocalCamera: ((LocalCamera?) -> Void)?
+    /// The camera could not start, and is off again.
+    var onCameraFailed: (() -> Void)?
 
     private(set) var state: State = .idle {
         didSet { if state != oldValue { onState?(state) } }
@@ -39,6 +60,15 @@ final class CallMedia: NSObject {
     /// goes, until the microphone is published.
     private var preroll: Preroll?
     private var prerollTo: String?
+    /// The person wants the camera on.
+    private var cameraWanted = false
+    /// iOS: the app is in the background, where it gets no camera.
+    private var cameraPaused = false
+    /// The camera runs and is published, unmuted.
+    private var cameraRuns = false
+    /// Published when the camera first starts; off mutes it, which also stops the camera itself.
+    private var cameraTrack: LocalVideoTrack?
+    private var cameraWork: Task<Void, Never>?
 
     /// The instance carrying the current call, told when the audio session becomes active.
     private static weak var current: CallMedia?
@@ -52,7 +82,15 @@ final class CallMedia: NSObject {
     /// (join asks before connecting when no notice is up), then retries.
     private static var micUndecided: Bool { AVAudioApplication.shared.recordPermission == .undetermined }
     #else
+    #if DEBUG
+    /// LiveKit asks for the microphone itself on the Mac; a `-RingDevMedia` call never uses it, so
+    /// it does not ask.
+    private static var micUndecided: Bool {
+        DevHooks.devMedia && AVAudioApplication.shared.recordPermission == .undetermined
+    }
+    #else
     private static let micUndecided = false
+    #endif
     private static let audioReady = true
     #endif
 
@@ -61,9 +99,19 @@ final class CallMedia: NSObject {
         CallMedia.current = self
     }
 
+    #if DEBUG
+    /// `-RingDevMedia YES` keeps the audio engine off, so a test call neither hears nor plays anything.
+    private static var engineAvailability: AudioEngineAvailability { DevHooks.devMedia ? .none : .default }
+    #else
+    private static let engineAvailability = AudioEngineAvailability.default
+    #endif
+
     /// iOS hands the audio session to CallKit: LiveKit must not configure it, and its engine
     /// stays off until CallKit activates the session.
     static func prepareAudio() {
+        #if DEBUG && os(macOS)
+        if DevHooks.devMedia { try? AudioManager.shared.setEngineAvailability(.none) }
+        #endif
         #if os(iOS)
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
         try? AudioManager.shared.setEngineAvailability(.none)
@@ -73,7 +121,7 @@ final class CallMedia: NSObject {
     #if os(iOS)
     static func audioSessionActivated() {
         do {
-            try AudioManager.shared.setEngineAvailability(.default)
+            try AudioManager.shared.setEngineAvailability(engineAvailability)
         } catch {
             // Without microphone access LiveKit refuses to enable input; still play the call.
             try? AudioManager.shared.setEngineAvailability(AudioEngineAvailability(isInputAvailable: false, isOutputAvailable: true))
@@ -99,10 +147,31 @@ final class CallMedia: NSObject {
     /// published for speech quality: the platform's echo cancellation, noise suppression and gain
     /// control (Apple's voice processing), Opus at 32 kbps rather than LiveKit's 24 kbps speech preset,
     /// redundant audio (RED) against packet loss, and no DTX, which clips the start of words.
+    ///
+    /// The camera goes out as VP8, which every client decodes, in simulcast layers of up to
+    /// 1280x720 at 30 fps. Adaptive stream asks others for the size shown (nothing while their
+    /// video is off screen), and dynacast stops the layers nobody watches. The camera pauses in the
+    /// background through `pauseCamera`: LiveKit's own way would turn it back on in the foreground
+    /// even if the person, or voicemail, had turned it off meanwhile.
     private static var roomOptions: RoomOptions {
         RoomOptions(
+            defaultCameraCaptureOptions: cameraOptions,
             defaultAudioCaptureOptions: AudioCaptureOptions(echoCancellation: true, autoGainControl: true, noiseSuppression: true),
-            defaultAudioPublishOptions: AudioPublishOptions(encoding: AudioEncoding(maxBitrate: 32_000), dtx: false, red: true))
+            defaultVideoPublishOptions: VideoPublishOptions(
+                encoding: VideoEncoding(maxBitrate: 1_700_000, maxFps: 30), simulcast: true, preferredCodec: .vp8),
+            defaultAudioPublishOptions: AudioPublishOptions(encoding: AudioEncoding(maxBitrate: 32_000), dtx: false, red: true),
+            adaptiveStream: true,
+            dynacast: true,
+            suspendLocalVideoTracksInBackground: false)
+    }
+
+    /// The front camera; on the Mac, the one the person chose in the system's video menu.
+    private static var cameraOptions: CameraCaptureOptions {
+        #if os(macOS)
+        CameraCaptureOptions(device: AVCaptureDevice.systemPreferredCamera, position: .front, dimensions: .h720_169, fps: 30)
+        #else
+        CameraCaptureOptions(position: .front, dimensions: .h720_169, fps: 30)
+        #endif
     }
 
     func connect(_ grant: MediaGrant, muted: Bool, held: Bool = false) async throws {
@@ -126,6 +195,7 @@ final class CallMedia: NSObject {
             // alone the room this instance carries now.
             guard self.room === room else { throw CancellationError() }
             state = .connected
+            refreshCameras()
             if Self.audioReady {
                 try await publishMicrophoneOrRemember(room, muted: muted)
                 guard self.room === room else { throw CancellationError() }
@@ -246,7 +316,7 @@ final class CallMedia: NSObject {
         // Starting the microphone reconfigures the session, which drops a speaker override; keep it.
         Self.microphoneChanged?()
         // The engine was left output-only when input was refused; turn input back on.
-        try? AudioManager.shared.setEngineAvailability(.default)
+        try? AudioManager.shared.setEngineAvailability(Self.engineAvailability)
         #endif
         try? await publishMicrophoneOrRemember(room, muted: muted)
     }
@@ -295,11 +365,164 @@ final class CallMedia: NSObject {
         prerollTo = nil
         preroll?.discard()
         preroll = nil
+        cameraWanted = false
         guard let room else { return }
         self.room = nil
         generation += 1
         state = .idle
+        forgetCameras()
         await room.disconnect()
+    }
+
+    // MARK: Camera
+
+    /// Turns this device's camera on or off, once the call is connected. The caller has access to
+    /// the camera already.
+    func setCamera(_ on: Bool) {
+        cameraWanted = on
+        updateCamera()
+    }
+
+    /// iOS gives no camera in the background: it pauses there and comes back in the foreground.
+    func pauseCamera(_ paused: Bool) {
+        cameraPaused = paused
+        updateCamera()
+    }
+
+    /// Switches between the front and the back camera.
+    func flipCamera() async {
+        guard cameraRuns, let track = cameraTrack else { return }
+        #if DEBUG
+        if let camera = track.capturer as? BufferCapturer { DevCamera.flip(camera) }
+        #endif
+        do {
+            try await (track.capturer as? CameraCapturer)?.switchCameraPosition()
+        } catch {
+            DevLog.log("camera flip failed: \(error)")
+        }
+        guard cameraRuns, cameraTrack === track else { return }
+        await reportLocalCamera(track)
+    }
+
+    /// Brings the camera in line with what is wanted, one step at a time: a change made while it
+    /// starts or stops is picked up when that is done.
+    private func updateCamera() {
+        guard cameraWork == nil else { return }
+        cameraWork = Task {
+            while let room, cameraRuns != (cameraWanted && !cameraPaused) {
+                if cameraRuns {
+                    cameraRuns = false
+                    onLocalCamera?(nil)
+                    do {
+                        try await cameraTrack?.mute()
+                    } catch {
+                        DevLog.log("camera could not stop: \(error)")
+                    }
+                } else {
+                    // While reconnecting nothing can be published; `handleConnection` tries again.
+                    guard state == .connected else { break }
+                    do {
+                        try await startCamera(in: room)
+                        DevLog.log("camera on")
+                    } catch {
+                        DevLog.log("camera could not start: \(error)")
+                        guard room === self.room else { continue }
+                        cameraRuns = false
+                        onLocalCamera?(nil)
+                        // Off, or in the background, meanwhile: not a failure.
+                        guard cameraWanted, !cameraPaused, state == .connected else { continue }
+                        cameraWanted = false
+                        onCameraFailed?()
+                    }
+                }
+            }
+            cameraWork = nil
+        }
+    }
+
+    /// The camera starts, and its first picture arrives, before the track is published: LiveKit
+    /// publishes one track at a time, and a mute tapped meanwhile must not wait for a camera.
+    private func startCamera(in room: Room) async throws {
+        if let track = cameraTrack {
+            try await track.unmute()
+            guard room === self.room else {
+                try? await track.stop()
+                return
+            }
+            cameraRuns = true
+            await reportLocalCamera(track)
+            return
+        }
+        let track = await Self.makeCameraTrack()
+        do {
+            try await track.start()
+            for _ in 0..<100 where track.capturer.dimensions == nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard room === self.room, cameraWanted, !cameraPaused else { throw CancellationError() }
+            await reportLocalCamera(track)
+            try await room.localParticipant.publish(videoTrack: track)
+        } catch {
+            try? await track.stop()
+            throw error
+        }
+        guard room === self.room else {
+            // The room stops what it published when it disconnects; this one had already gone.
+            try? await track.stop()
+            return
+        }
+        cameraTrack = track
+        cameraRuns = true
+    }
+
+    private static func makeCameraTrack() async -> LocalVideoTrack {
+        #if DEBUG
+        if DevCamera.isUsed { return await DevCamera.makeTrack() }
+        #endif
+        let track = await LocalVideoTrack.createCameraTrack(options: cameraOptions)
+        // iPad: the camera goes on in Split View and Slide Over, where the system allows it.
+        if let camera = track.capturer as? CameraCapturer, camera.isMultitaskingAccessSupported {
+            camera.isMultitaskingAccessEnabled = true
+        }
+        return track
+    }
+
+    private func reportLocalCamera(_ track: LocalVideoTrack) async {
+        #if DEBUG
+        if let camera = track.capturer as? BufferCapturer {
+            onLocalCamera?(LocalCamera(track: track, isMirrored: DevCamera.isFront(camera), canFlip: Metrics.isTouch))
+            return
+        }
+        #endif
+        let position = (track.capturer as? CameraCapturer)?.position
+        #if os(iOS)
+        let canFlip = (try? await CameraCapturer.canSwitchPosition()) ?? false
+        // Turned off, or in the background, meanwhile.
+        guard cameraWanted, !cameraPaused else { return }
+        #else
+        let canFlip = false
+        #endif
+        onLocalCamera?(LocalCamera(track: track, isMirrored: position != .back, canFlip: canFlip))
+    }
+
+    /// Whose camera is on right now, from the room itself, so the order events arrive in never matters.
+    private func refreshCameras() {
+        guard let room else { return }
+        var cameras: [String: CameraFeed] = [:]
+        for participant in room.remoteParticipants.values {
+            guard let identity = participant.identity?.stringValue,
+                  let camera = participant.videoTracks.first(where: { $0.source == .camera && !$0.isMuted }) else { continue }
+            cameras[identity] = CameraFeed(track: camera.track as? VideoTrack)
+        }
+        onCameras?(cameras)
+    }
+
+    /// The room is gone, and every camera with it.
+    private func forgetCameras() {
+        cameraTrack = nil
+        cameraRuns = false
+        onLocalCamera?(nil)
+        onCameras?([:])
     }
 
     #if os(macOS)
@@ -318,12 +541,15 @@ final class CallMedia: NSObject {
         case .connected:
             state = .connected
             retryMicrophoneIfAllowed()
+            refreshCameras()
+            updateCamera()
         case .reconnecting: state = .reconnecting
         case .connecting: state = .connecting
         case .disconnected, .disconnecting:
             if state == .connected || state == .reconnecting {
                 self.room = nil
                 state = .disconnected
+                forgetCameras()
                 onLost?()
             }
         }
@@ -349,6 +575,39 @@ extension CallMedia: RoomDelegate {
         Task { @MainActor [weak self] in
             guard let self, room === self.room else { return }
             self.preroll?.subscribed()
+        }
+    }
+
+    // Any of these can turn someone's camera on or off.
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didPublishTrack publication: RemoteTrackPublication) {
+        camerasChanged(in: room)
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnpublishTrack publication: RemoteTrackPublication) {
+        camerasChanged(in: room)
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
+        camerasChanged(in: room)
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant, didUnsubscribeTrack publication: RemoteTrackPublication) {
+        camerasChanged(in: room)
+    }
+
+    nonisolated func room(_ room: Room, participant: LiveKit.Participant, trackPublication: TrackPublication, didUpdateIsMuted isMuted: Bool) {
+        camerasChanged(in: room)
+    }
+
+    nonisolated func room(_ room: Room, participantDidDisconnect participant: RemoteParticipant) {
+        camerasChanged(in: room)
+    }
+
+    private nonisolated func camerasChanged(in room: Room) {
+        Task { @MainActor [weak self] in
+            guard let self, room === self.room else { return }
+            self.refreshCameras()
         }
     }
 }
