@@ -169,6 +169,8 @@ struct Inner {
     move_call: gtk::MenuButton,
     asking: adw::Banner,
     people: gtk::FlowBox,
+    /// What the people scroll in when there are more than fit.
+    people_row: gtk::ScrolledWindow,
     voicemail_note: gtk::Box,
     /// The stage and the transcript, beside or above each other.
     panes: gtk::Box,
@@ -277,6 +279,28 @@ impl CallView {
             .column_spacing(24)
             .row_spacing(16)
             .build();
+        // The window's least height counts the people in a single column, which would push the
+        // controls out of the window. In a scroller they only take the height there is.
+        let people_view = gtk::Viewport::builder().child(&people).build();
+        let people_row = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&people_view)
+            .build();
+        let (row, view) = (people_row.downgrade(), people_view.downgrade());
+        people_row.vadjustment().connect_changed(move |adjustment| {
+            let (Some(row), Some(view)) = (row.upgrade(), view.upgrade()) else {
+                return;
+            };
+            // The rings around the avatars go past the row, so it only cuts them to scroll.
+            let overflow = if adjustment.upper() > adjustment.page_size() {
+                gtk::Overflow::Hidden
+            } else {
+                gtk::Overflow::Visible
+            };
+            row.set_overflow(overflow);
+            view.set_overflow(overflow);
+        });
 
         let voicemail_note = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         voicemail_note.set_halign(gtk::Align::Center);
@@ -317,7 +341,7 @@ impl CallView {
         panes.append(stage.root());
         panes.append(&overlay);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        body.append(&people);
+        body.append(&people_row);
         body.append(&voicemail_note);
         body.append(&panes);
         let middle = gtk::Overlay::builder().child(&body).build();
@@ -451,6 +475,7 @@ impl CallView {
             move_call,
             asking,
             people,
+            people_row,
             voicemail_note,
             panes,
             stage,
@@ -997,7 +1022,7 @@ impl CallView {
         let reading = self.0.read.is_active();
         let opens = !self.0.transcript_pane.get_visible() && (!video || reading);
 
-        self.0.people.set_visible(!video);
+        self.0.people_row.set_visible(!video);
         self.0.stage.root().set_visible(video);
         self.0.video_foot.set_visible(video);
         self.0.silicon_note.set_visible(silicon);
