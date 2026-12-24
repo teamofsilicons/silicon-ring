@@ -9,12 +9,13 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates gnupg wget pkg-config \
       libgtk-4-dev libadwaita-1-dev libglib2.0-dev libdbus-1-dev libssl-dev \
-      libpulse-dev libasound2-dev \
+      libpulse-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
       libx11-dev libxext-dev libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev \
       libdrm-dev libgbm-dev \
       dpkg-dev fakeroot file patchelf desktop-file-utils appstream librsvg2-bin librsvg2-common \
       xvfb xauth dbus dbus-x11 \
-      libgtk-4-media-gstreamer gstreamer1.0-plugins-good gstreamer1.0-pulseaudio \
+      libgtk-4-media-gstreamer gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+      gstreamer1.0-pipewire gstreamer1.0-pulseaudio \
  && rm -rf /var/lib/apt/lists/*
 
 # libwebrtc ships Chromium's hermetic libc++, which needs a recent clang (webrtc-sys enforces it).

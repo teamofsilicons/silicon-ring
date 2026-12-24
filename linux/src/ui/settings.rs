@@ -487,10 +487,10 @@ impl SettingsPage {
 }
 
 fn device_row(device: &Device) -> adw::ActionRow {
-    let name = device
-        .name
-        .clone()
-        .unwrap_or_else(|| widgets::platform_name(device.platform).to_string());
+    let name = match (&device.name, &device.app) {
+        (None, None) => widgets::platform_name(device.platform).to_string(),
+        _ => widgets::device_label(&widgets::device_ref(device)),
+    };
     let mut details = vec![widgets::platform_name(device.platform).to_string()];
     if device.current {
         details.push("This device".into());

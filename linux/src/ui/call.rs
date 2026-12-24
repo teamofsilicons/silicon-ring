@@ -1,16 +1,18 @@
 //! The call screen: outgoing ringing, voicemail recording and the live call, with the transcript
-//! moving up and fading as it goes.
+//! moving up and fading as it goes. With a camera on, the video takes the middle and the
+//! transcript shrinks to its last two lines (`stage`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use ring_core::media::{self, AudioDevice, MediaState};
+use ring_core::video::Frame;
 use ring_proto::{
-    Account, AccountKind, Call, CallState, EntryKind, InvitationState, ParticipantState,
+    Account, AccountKind, Call, CallState, Device, EntryKind, InvitationState, ParticipantState,
     TranscriptEntry,
 };
 
@@ -18,9 +20,16 @@ use crate::app::App;
 use crate::runtime;
 use crate::ui::dialer;
 use crate::ui::recording;
+use crate::ui::stage::{Caption, SelfView, Stage};
 use crate::ui::widgets;
+use crate::{APP_ID, frames};
+
+const CAMERA_ON: &str = "Turn the camera off";
+const CAMERA_OFF: &str = "Turn the camera on";
 
 const MAX_LINES: usize = 300;
+/// Lines of the transcript over the video.
+const CAPTIONS: usize = 2;
 
 /// How one transcript entry reads: an optional speaker label and the text. Events (joins,
 /// declines, …) have no speaker and render as a muted pixel line.
@@ -120,6 +129,7 @@ struct Tile {
 struct Partial {
     segment_id: String,
     speaker: String,
+    name: String,
     revealer: gtk::Revealer,
     label: gtk::Label,
 }
@@ -136,6 +146,15 @@ struct ViewState {
     /// Segments whose final entry has landed, so a late interim cannot bring them back.
     finished_segments: HashSet<String>,
     remote_muted: HashMap<String, bool>,
+    /// The last final speech lines, for the captions: `seq`, speaker, text.
+    spoken: VecDeque<(u64, String, String)>,
+    /// LiveKit identities whose camera is on, this device's own aside.
+    cameras: HashSet<String>,
+    /// This device's own camera is on.
+    own_camera: bool,
+    /// The server knows about cameras and moving calls (`Meta.features`).
+    video: bool,
+    handoff: bool,
     ended: bool,
 }
 
@@ -146,12 +165,28 @@ struct Inner {
     media_label: gtk::Label,
     /// "Recorded · Transcribed" on the outgoing and in-call screens.
     recorded: gtk::Box,
+    status_line: gtk::Box,
+    move_call: gtk::MenuButton,
+    asking: adw::Banner,
     people: gtk::FlowBox,
     voicemail_note: gtk::Box,
+    /// The stage and the transcript, beside or above each other.
+    panes: gtk::Box,
+    stage: Stage,
+    /// The people, the note and the panes: what the self view lies over without a stage.
+    middle: gtk::Overlay,
+    self_view: SelfView,
+    /// Under the video: what silicons get of it, and the Transcript button.
+    video_foot: gtk::Box,
+    silicon_note: gtk::Label,
+    read: gtk::ToggleButton,
     transcript: gtk::Box,
+    transcript_pane: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
     controls: gtk::Box,
     mute: gtk::ToggleButton,
+    camera: gtk::ToggleButton,
+    camera_box: gtk::Box,
     /// Set while the mute control is changed to show the call's state rather than by the person.
     syncing: Rc<Cell<bool>>,
     mute_box: gtk::Box,
@@ -192,6 +227,26 @@ impl CallView {
         back.connect_clicked(|_| App::get().show_home());
         let header = adw::HeaderBar::builder().show_title(false).build();
         header.pack_start(&back);
+        let move_call = gtk::MenuButton::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name(format!("{APP_ID}-move-symbolic"))
+                    .label("Move call")
+                    .build(),
+            )
+            .tooltip_text("Continue this call on another of your devices")
+            .visible(false)
+            .build();
+        let devices = gtk::Popover::new();
+        devices.connect_show(fill_move_menu);
+        move_call.set_popover(Some(&devices));
+        header.pack_end(&move_call);
+
+        let asking = adw::Banner::new("");
+        // The title carries a device's name, so it is plain text, never markup.
+        asking.set_use_markup(false);
+        asking.set_button_label(Some("Cancel"));
+        asking.connect_button_clicked(|_| App::get().withdraw_handoff());
 
         let status = gtk::Label::new(None);
         status.add_css_class("pixel");
@@ -255,6 +310,36 @@ impl CallView {
         overlay.add_overlay(&fade);
         overlay.set_vexpand(true);
 
+        // Video
+        let stage = Stage::new();
+        stage.root().set_visible(false);
+        let panes = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        panes.append(stage.root());
+        panes.append(&overlay);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        body.append(&people);
+        body.append(&voicemail_note);
+        body.append(&panes);
+        let middle = gtk::Overlay::builder().child(&body).build();
+        let self_view = SelfView::new();
+        self_view.lie_over(&middle);
+        stage.keep_captions_clear_of(&self_view);
+
+        let silicon_note = widgets::label(
+            "Silicons hear this call but don\u{2019}t see video.",
+            &["muted"],
+        );
+        silicon_note.set_hexpand(true);
+        let read = gtk::ToggleButton::with_label("Transcript");
+        read.add_css_class("flat");
+        read.set_tooltip_text(Some("Show the whole transcript"));
+        read.set_halign(gtk::Align::End);
+        read.set_hexpand(true);
+        let video_foot = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        video_foot.append(&silicon_note);
+        video_foot.append(&read);
+        video_foot.set_visible(false);
+
         // Controls
         let mute = gtk::ToggleButton::builder()
             .icon_name("audio-input-microphone-symbolic")
@@ -281,6 +366,25 @@ impl CallView {
         level.set_halign(gtk::Align::Center);
         let mute_box = control(&mute, "Mute");
         mute_box.append(&level);
+
+        let camera = gtk::ToggleButton::builder()
+            .icon_name("camera-video-symbolic")
+            .tooltip_text(CAMERA_OFF)
+            .build();
+        camera.add_css_class("call-control");
+        let guard = syncing.clone();
+        camera.connect_toggled(move |button| {
+            button.set_tooltip_text(Some(if button.is_active() {
+                CAMERA_ON
+            } else {
+                CAMERA_OFF
+            }));
+            if !guard.get() {
+                App::get().set_camera(button.is_active());
+            }
+        });
+        let camera_box = control(&camera, "Camera");
+        camera_box.set_visible(false);
 
         let devices = gtk::MenuButton::builder()
             .icon_name("audio-speakers-symbolic")
@@ -313,7 +417,14 @@ impl CallView {
         controls.set_halign(gtk::Align::Center);
         controls.set_margin_top(8);
         controls.set_margin_bottom(28);
-        for part in [&mute_box, &devices_box, &add_box, &hangup_box, &done_box] {
+        for part in [
+            &mute_box,
+            &camera_box,
+            &devices_box,
+            &add_box,
+            &hangup_box,
+            &done_box,
+        ] {
             controls.append(part);
         }
 
@@ -321,27 +432,40 @@ impl CallView {
         column.set_margin_start(16);
         column.set_margin_end(16);
         column.append(&status_line);
-        column.append(&people);
-        column.append(&voicemail_note);
-        column.append(&overlay);
+        column.append(&middle);
+        column.append(&video_foot);
         column.append(&controls);
 
         let root = adw::ToolbarView::new();
         root.add_top_bar(&header);
+        root.add_top_bar(&asking);
         root.set_content(Some(&column));
 
-        CallView(Rc::new(Inner {
+        let view = CallView(Rc::new(Inner {
             root,
             status,
             timer,
             media_label,
             recorded,
+            status_line,
+            move_call,
+            asking,
             people,
             voicemail_note,
+            panes,
+            stage,
+            middle,
+            self_view,
+            video_foot,
+            silicon_note,
+            read: read.clone(),
             transcript,
+            transcript_pane: overlay,
             scroller,
             controls,
             mute,
+            camera,
+            camera_box,
             syncing,
             mute_box,
             level,
@@ -351,11 +475,28 @@ impl CallView {
             done_box,
             state: RefCell::default(),
             timer_source: RefCell::default(),
-        }))
+        }));
+        let weak = Rc::downgrade(&view.0);
+        read.connect_toggled(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                CallView(inner).arrange();
+            }
+        });
+        view
     }
 
     pub fn root(&self) -> &adw::ToolbarView {
         &self.0.root
+    }
+
+    /// On a narrow window the transcript goes under the video, and the controls move together.
+    pub fn adapt(&self, breakpoint: &adw::Breakpoint) {
+        breakpoint.add_setter(
+            &self.0.panes,
+            "orientation",
+            Some(&gtk::Orientation::Vertical.to_value()),
+        );
+        breakpoint.add_setter(&self.0.controls, "spacing", Some(&10.to_value()));
     }
 
     fn clear(&self) {
@@ -370,12 +511,33 @@ impl CallView {
         self.0.media_label.set_label("");
         self.0.level.set_value(0.0);
         self.set_muted(false);
-        self.set_mic_held(false);
-        let me = std::mem::take(&mut self.0.state.borrow_mut().me);
-        *self.0.state.borrow_mut() = ViewState {
-            me,
-            ..Default::default()
-        };
+        self.set_held(false);
+        self.show_camera(false);
+        self.set_asking(None);
+        self.0.move_call.set_visible(false);
+        self.0.read.set_active(false);
+        {
+            let mut state = self.0.state.borrow_mut();
+            *state = ViewState {
+                me: std::mem::take(&mut state.me),
+                video: state.video,
+                handoff: state.handoff,
+                ..Default::default()
+            };
+        }
+        self.0.stage.set_people(&[]);
+        self.0.stage.set_captions(&[]);
+        self.arrange();
+    }
+
+    /// What the server can do with cameras and with moving calls.
+    pub fn set_features(&self, video: bool, handoff: bool) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.video = video;
+            state.handoff = handoff;
+        }
+        self.sync_call_buttons();
     }
 
     /// The moment "Call" is pressed, before the server answers.
@@ -423,6 +585,27 @@ impl CallView {
         self.0
             .controls
             .set_visible(mute || devices || add || hangup || done);
+        self.sync_call_buttons();
+    }
+
+    /// The camera and Move call: only while ringing or on the call. The camera is for other
+    /// carbons, on the call or being rung, but stays while it is on so it can be turned off.
+    fn sync_call_buttons(&self) {
+        let state = self.0.state.borrow();
+        let live = state.call.as_ref().filter(|call| {
+            !state.ended && matches!(call.state, CallState::Ringing | CallState::Active)
+        });
+        let seen = live.is_some_and(|call| {
+            widgets::people_on(call, &state.me)
+                .iter()
+                .any(|account| account.kind == AccountKind::Carbon)
+        });
+        self.0
+            .camera_box
+            .set_visible(live.is_some() && state.video && (seen || state.own_camera));
+        self.0
+            .move_call
+            .set_visible(live.is_some() && state.handoff);
     }
 
     fn add_tile(&self, account: &Account, large: bool, ringing: bool) {
@@ -472,6 +655,7 @@ impl CallView {
         // People: everyone but me who has joined, then whoever is still being rung.
         self.0.people.remove_all();
         self.0.state.borrow_mut().tiles.clear();
+        let mut on_stage: Vec<(Account, bool)> = Vec::new();
         let joined: Vec<&Account> = call
             .participants
             .iter()
@@ -491,16 +675,20 @@ impl CallView {
         let large = joined.len() + ringing.len() <= 1;
         for account in &joined {
             self.add_tile(account, large, false);
+            on_stage.push(((*account).clone(), false));
         }
         for account in &ringing {
             self.add_tile(account, large, true);
+            on_stage.push(((*account).clone(), true));
         }
         if joined.is_empty() && ringing.is_empty() {
             // A voicemail or a callee who already declined: still show who was called.
             if let Some(other) = widgets::others(call, &me).first() {
                 self.add_tile(other, true, false);
+                on_stage.push((other.clone(), false));
             }
         }
+        self.0.stage.set_people(&on_stage);
         let muted: Vec<(String, bool)> = self
             .0
             .state
@@ -554,6 +742,7 @@ impl CallView {
             }
             CallState::Ended => self.show_ended(call, &me),
         }
+        self.arrange();
     }
 
     fn start_timer(&self, call: &Call) {
@@ -613,6 +802,8 @@ impl CallView {
             tile.frame.remove_css_class("speaking");
         }
         self.show_controls(false, false, false, false, false);
+        self.set_asking(None);
+        self.arrange();
     }
 
     /// The call carries on on another of this account's devices.
@@ -643,14 +834,22 @@ impl CallView {
         }
     }
 
-    /// While the call waits for the recording notice, its microphone is off and the mute
-    /// control cannot turn it on.
-    pub fn set_mic_held(&self, held: bool) {
+    /// While the call waits for the recording notice, its microphone and camera are off and
+    /// their controls cannot turn them on.
+    pub fn set_held(&self, held: bool) {
         self.0.mute.set_sensitive(!held);
         self.0.mute.set_tooltip_text(Some(if held {
             "Your microphone stays off until you agree to the recording notice"
         } else {
             "Mute"
+        }));
+        self.0.camera.set_sensitive(!held);
+        self.0.camera.set_tooltip_text(Some(if held {
+            "Your camera stays off until you agree to the recording notice"
+        } else if self.0.camera.is_active() {
+            CAMERA_ON
+        } else {
+            CAMERA_OFF
         }));
     }
 
@@ -685,6 +884,7 @@ impl CallView {
                 tile.frame.remove_css_class("speaking");
             }
         }
+        self.0.stage.set_speaking(&speaking);
     }
 
     pub fn set_remote_muted(&self, identity: &str, muted: bool) {
@@ -697,7 +897,165 @@ impl CallView {
             if let Some(tile) = self.0.state.borrow().tiles.get(&uuid) {
                 tile.muted.set_visible(muted);
             }
+            self.0.stage.set_muted(&uuid, muted);
         }
+    }
+
+    // ---- video ------------------------------------------------------------------------------------
+
+    /// Shows this device's camera as on or off, without acting on it.
+    pub fn show_camera(&self, on: bool) {
+        if self.0.camera.is_active() != on {
+            self.0.syncing.set(true);
+            self.0.camera.set_active(on);
+            self.0.syncing.set(false);
+        }
+        let changed = {
+            let mut state = self.0.state.borrow_mut();
+            std::mem::replace(&mut state.own_camera, on) != on
+        };
+        if changed {
+            if !on {
+                self.0.self_view.clear();
+            }
+            self.arrange();
+            self.sync_call_buttons();
+        }
+    }
+
+    /// Someone else's camera went on or off.
+    pub fn set_remote_camera(&self, identity: &str, on: bool) {
+        {
+            let mut state = self.0.state.borrow_mut();
+            if state.local_identity.as_deref() == Some(identity) {
+                return;
+            }
+            if on {
+                state.cameras.insert(identity.to_string());
+            } else {
+                state.cameras.remove(identity);
+            }
+        }
+        self.arrange();
+    }
+
+    /// Joining a room starts with nobody's camera; the room says whose are on.
+    pub fn forget_remote_cameras(&self) {
+        self.0.state.borrow_mut().cameras.clear();
+        self.arrange();
+    }
+
+    /// Whether any video shows, this device's own included, in a window that is open.
+    pub fn shows_video(&self) -> bool {
+        self.0.root.is_visible()
+            && (self.0.state.borrow().own_camera || self.0.stage.root().get_visible())
+    }
+
+    /// The newest picture of someone (a LiveKit identity, or `frames::SELF`).
+    pub fn draw(&self, who: &str, frame: Frame) {
+        if who == frames::SELF {
+            if self.0.state.borrow().own_camera {
+                self.0.self_view.draw(frame);
+            }
+        } else if let Some(uuid) = self.uuid_for_identity(who) {
+            self.0.stage.draw(&uuid, frame);
+        }
+    }
+
+    /// The accounts whose camera is on. My other devices' cameras are not among them.
+    fn cameras_of_others(&self) -> Vec<String> {
+        let (identities, me) = {
+            let state = self.0.state.borrow();
+            (state.cameras.clone(), state.me.clone())
+        };
+        identities
+            .iter()
+            .filter_map(|identity| self.uuid_for_identity(identity))
+            .filter(|uuid| *uuid != me)
+            .collect()
+    }
+
+    /// Chooses between the audio layout and the stage. The stage shows on the call while a
+    /// camera is on; before it is answered only the self view joins the audio layout.
+    fn arrange(&self) {
+        let others = self.cameras_of_others();
+        self.0.stage.set_cameras(&others);
+        let (video, silicon) = {
+            let state = self.0.state.borrow();
+            let call = state
+                .call
+                .as_ref()
+                .filter(|call| !state.ended && call.state == CallState::Active);
+            (
+                call.is_some() && (state.own_camera || !others.is_empty()),
+                call.is_some_and(|call| {
+                    call.joined()
+                        .any(|p| p.account.kind == AccountKind::Silicon)
+                }),
+            )
+        };
+        let reading = self.0.read.is_active();
+        let opens = !self.0.transcript_pane.get_visible() && (!video || reading);
+
+        self.0.people.set_visible(!video);
+        self.0.stage.root().set_visible(video);
+        self.0.video_foot.set_visible(video);
+        self.0.silicon_note.set_visible(silicon);
+        self.0.transcript_pane.set_visible(!video || reading);
+        if opens {
+            self.scroll_to_end();
+        }
+        self.0.transcript_pane.set_hexpand(!video);
+        self.0
+            .transcript_pane
+            .set_size_request(if video { 300 } else { -1 }, -1);
+        // One line over the video, so it keeps the height.
+        self.0.status_line.set_orientation(if video {
+            gtk::Orientation::Horizontal
+        } else {
+            gtk::Orientation::Vertical
+        });
+        self.0.status_line.set_spacing(if video { 16 } else { 4 });
+        self.0.self_view.lie_over(if video {
+            self.0.stage.root()
+        } else {
+            &self.0.middle
+        });
+        self.refresh_captions();
+        if let Some(app) = App::try_get() {
+            app.keep_awake(self.shows_video());
+        }
+    }
+
+    /// The last two lines of speech over the video, unless the whole transcript is open.
+    fn refresh_captions(&self) {
+        if !self.0.stage.root().get_visible() || self.0.read.is_active() {
+            self.0.stage.set_captions(&[]);
+            return;
+        }
+        let state = self.0.state.borrow();
+        let interim = state.partials.iter().map(|partial| {
+            let speaker = partial.name.clone();
+            (speaker, partial.label.text().to_string())
+        });
+        let lines: Vec<Caption> = state
+            .spoken
+            .iter()
+            .map(|(_, speaker, text)| (speaker.clone(), text.clone()))
+            .chain(interim)
+            .map(|(speaker, text)| Caption { speaker, text })
+            .collect();
+        self.0
+            .stage
+            .set_captions(&lines[lines.len().saturating_sub(CAPTIONS)..]);
+    }
+
+    /// "Asking Shubham's Mac… Cancel", while another device is asked to take the call.
+    pub fn set_asking(&self, device: Option<&str>) {
+        if let Some(device) = device {
+            self.0.asking.set_title(&format!("Asking {device}\u{2026}"));
+        }
+        self.0.asking.set_revealed(device.is_some());
     }
 
     // ---- transcript -------------------------------------------------------------------------------
@@ -771,6 +1129,13 @@ impl CallView {
         let revealer = Self::reveal(&line, animate);
         {
             let mut state = self.0.state.borrow_mut();
+            if let (EntryKind::Speech, Some(speaker)) = (entry.kind, speaker) {
+                let at = state.spoken.partition_point(|(seq, ..)| *seq < entry.seq);
+                state.spoken.insert(at, (entry.seq, speaker, text));
+                while state.spoken.len() > CAPTIONS {
+                    state.spoken.pop_front();
+                }
+            }
             let previous = state
                 .lines
                 .range(..entry.seq)
@@ -801,6 +1166,7 @@ impl CallView {
                 }
             }
         }
+        self.refresh_captions();
         true
     }
 
@@ -883,11 +1249,13 @@ impl CallView {
                 self.0.state.borrow_mut().partials.push(Partial {
                     segment_id,
                     speaker: speaker.uuid.clone(),
+                    name,
                     revealer,
                     label,
                 });
             }
         }
+        self.refresh_captions();
         if stick {
             self.scroll_to_end();
         }
@@ -987,6 +1355,9 @@ fn rebuild_device_menu(popover: &gtk::Popover) {
             Err(err) => column.append(&widgets::label(&format!("{title}: {err}"), &["muted"])),
         }
     }
+    if let Some(section) = camera_section() {
+        column.append(&section);
+    }
     if fixed {
         let hint = widgets::label(
             "Ring uses your system\u{2019}s default microphone and speaker. Change them in your sound settings. Calls are recorded and transcribed.",
@@ -996,4 +1367,115 @@ fn rebuild_device_menu(popover: &gtk::Popover) {
         column.append(&hint);
     }
     popover.set_child(Some(&column));
+}
+
+/// Which camera to use, when this one is on and there are others.
+fn camera_section() -> Option<gtk::Box> {
+    let (name, names) = App::get().cameras()?;
+    if names.len() < 2 {
+        return None;
+    }
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let heading = widgets::pixel("Camera");
+    heading.add_css_class("muted");
+    heading.add_css_class("tiny");
+    section.append(&heading);
+    let mut group: Option<gtk::CheckButton> = None;
+    for camera in names {
+        let check = gtk::CheckButton::with_label(&camera);
+        check.set_group(group.as_ref());
+        check.set_active(camera == name);
+        check.connect_toggled(move |button| {
+            if button.is_active() {
+                App::get().choose_camera(camera.clone());
+            }
+        });
+        section.append(&check);
+        group.get_or_insert(check);
+    }
+    Some(section)
+}
+
+/// "Move call": the account's other devices, asked for each time it opens. The call stays here
+/// until the chosen one takes it.
+fn fill_move_menu(popover: &gtk::Popover) {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    column.set_margin_top(6);
+    column.set_margin_bottom(6);
+    column.set_margin_start(6);
+    column.set_margin_end(6);
+    column.set_width_request(240);
+    let spinner = gtk::Spinner::builder()
+        .spinning(true)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+    column.append(&spinner);
+    popover.set_child(Some(&column));
+    let popover = popover.downgrade();
+    glib::spawn_future_local(async move {
+        let client = App::get().client();
+        let devices = runtime::run(async move { client.devices().await }).await;
+        column.remove(&spinner);
+        let note = |text: &str| {
+            let label = widgets::label(text, &["muted"]);
+            label.set_max_width_chars(32);
+            label
+        };
+        let mut devices = match devices {
+            Ok(devices) => App::get().other_devices(devices),
+            Err(err) => {
+                column.append(&note(&widgets::error_text(&err)));
+                return;
+            }
+        };
+        if devices.is_empty() {
+            column.append(&note(
+                "You aren\u{2019}t signed in to Ring anywhere else. Sign in on another device to move calls to it.",
+            ));
+            return;
+        }
+        let heading = widgets::pixel("Move call to");
+        heading.add_css_class("muted");
+        heading.add_css_class("tiny");
+        heading.set_margin_start(6);
+        column.append(&heading);
+        devices.sort_by_key(|device| !device.online);
+        for device in devices {
+            let button = device_button(&device);
+            let popover = popover.clone();
+            button.connect_clicked(move |_| {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                App::get().offer_handoff(&device);
+            });
+            column.append(&button);
+        }
+    });
+}
+
+fn device_button(device: &Device) -> gtk::Button {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_margin_top(6);
+    row.set_margin_bottom(6);
+    row.append(&gtk::Image::from_icon_name(widgets::platform_icon(
+        device.platform,
+    )));
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let name = widgets::label(&widgets::device_label(&widgets::device_ref(device)), &[]);
+    text.append(&name);
+    let seen = match device.last_seen_at.as_ref() {
+        _ if device.online => "Online".to_string(),
+        Some(seen) => format!("Seen {}", widgets::format_when(seen)),
+        None => "Offline".to_string(),
+    };
+    let meta = widgets::pixel(&seen);
+    meta.add_css_class("muted");
+    meta.add_css_class("tiny");
+    text.append(&meta);
+    row.append(&text);
+    let button = gtk::Button::builder().child(&row).build();
+    button.add_css_class("flat");
+    button
 }

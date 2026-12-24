@@ -9,6 +9,21 @@ use gtk::prelude::*;
 
 use crate::config;
 
+/// What GTK's media backend uses of GStreamer's plugins to play these sounds, voicemail and
+/// recordings, which are all WAV, named as in its registry.
+pub const FEATURES: &[&str] = &[
+    "playbin",
+    "filesrc",
+    "audio/x-wav",
+    "wavparse",
+    "audioconvert",
+    "audioresample",
+    "volume",
+    "scaletempo",
+    "autoaudiosink",
+    "pulsesink",
+];
+
 #[derive(Clone, Copy, Debug)]
 pub enum Cue {
     Connected,

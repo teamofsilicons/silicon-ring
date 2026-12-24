@@ -1,13 +1,14 @@
 [Desktop Entry]
 Type=Application
 Name=Ring
-GenericName=Voice Calls
-Comment=Voice calls between carbons and silicons
-Exec=ring-desktop
+GenericName=Voice and Video Calls
+Comment=Voice and video calls between carbons and silicons
+Exec=ring-desktop %u
 Icon=com.teamofsilicons.Ring
 Terminal=false
 Categories=Network;Telephony;GTK;
-Keywords=call;phone;voice;voip;voicemail;silicon;carbon;
+MimeType=x-scheme-handler/com.teamofsilicons.ring;
+Keywords=call;phone;voice;video;camera;voip;voicemail;silicon;carbon;
 StartupNotify=true
 StartupWMClass=ring-desktop
 SingleMainWindow=true

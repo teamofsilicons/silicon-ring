@@ -36,6 +36,22 @@ This directory is its own Cargo workspace (not a member of the root workspace).
   this computer" (`POST /calls/{ringid}/media`); a call moved away shows "Moved to …" (the
   device's name, else a word for its platform). If Ring restarts mid-call while the server says
   this computer still carries the call, it rejoins it the same way within the 30 s grace period.
+- **Video** between carbons, when the server's `GET /v1/meta` lists `video`: "Video call" next to
+  every Call button for a carbon, "is video calling" with "Answer without video" in the ringing
+  window and its notification, and a camera button next to mute while another carbon is on the call
+  or ringing. With a camera on, everyone is a tile (`src/ui/stage.rs`; people without a camera show
+  their avatar), the transcript shrinks to its last two lines over the video, and **Transcript**
+  opens the whole one beside it (under it in a narrow window). The mirrored self view can be dragged
+  to another corner. The screen stays on while video shows. Video is never recorded. Without video
+  the call screen is the one above.
+- **Moving calls.** "Move call" on the call screen lists the account's other devices and asks the
+  chosen one (`POST /v1/calls/{ringid}/handoff`); the call stays here until it is taken there. A
+  call offered to this computer shows "Continue your call with … here?", and a notification with
+  Take call and Not now when Ring isn't in front. A call that moves here keeps being muted, and its
+  camera on, as it was.
+- **Links.** `com.teamofsilicons.ring:/call/<ringid>` (the desktop entry's `MimeType`, opened
+  through GApplication) takes the call when it is offered to this computer, else shows it, with
+  "Switch to this computer" when another of your devices is on it.
 - **Recording notice** (as on Apple 1.0.1): after sign-in, and before placing, answering in the
   ringing window or switching a call here until this computer agrees, a dialog says that calls
   are recorded and transcribed, by whom, and links the privacy policy ("Agree and continue" is
@@ -63,16 +79,38 @@ Serif) and pixel labels and timers (Geist Pixel Square).
 |---|---|
 | `src/main.rs` | GApplication setup and command-line options |
 | `src/app.rs` | The controller: session, realtime events, call state, media |
+| `src/app/video.rs`, `src/app/handoff.rs` | Its camera, and moving calls and links |
+| `src/camera.rs`, `src/frames.rs` | Capturing the camera with GStreamer, and handing pictures to the main loop |
 | `src/runtime.rs` | The Tokio runtime and the bridge to the GLib main loop |
-| `src/ui/` | Screens: window, home, recents, voicemail, settings, call, incoming, dialer, details, player |
+| `src/ui/` | Screens: window, home, recents, voicemail, settings, call, stage (video), handoff, incoming, dialer, details, player |
 | `src/style.rs`, `src/fonts.rs` | Design tokens and app-local fonts |
 | `src/secret.rs`, `src/notify.rs`, `src/autostart.rs`, `src/sound.rs` | Platform integration |
-| `data/` | Desktop entry, AppStream metainfo, D-Bus service, the symbolic icon |
+| `data/` | Desktop entry, AppStream metainfo, D-Bus service, the symbolic icons |
 | `package.sh` | Builds a `.deb` and an AppImage |
 | `docker/Dockerfile` | A build environment (Debian trixie, GTK 4.18, clang 21) for building from macOS |
 
 Fonts, sounds and the app icon come from the repository's `assets/` and are copied in by
 `package.sh`. A development build finds them in the repository instead.
+
+## Camera
+
+`src/camera.rs` captures with GStreamer. It asks the XDG Camera portal for a PipeWire connection
+when there is one (always under Flatpak; otherwise only with GStreamer's PipeWire plugin), and else
+opens what `GstDeviceMonitor` finds, which is Video4Linux on most desktops. It picks the smoothest
+format up to 1280x720, raw or JPEG, because many cameras give 720p only as JPEG. One branch goes to
+the call as BT.601 I420 at 30 frames a second at most, one makes the self view. Pictures arrive on
+other threads; `src/frames.rs` keeps only the newest of each person for the main loop to draw.
+
+Only GStreamer's core and base libraries are linked, which GTK's media backend brings along anyway.
+Plugins are looked up when a camera is turned on (`videoconvert`, `videoscale` and `videorate` from
+plugins-base, `v4l2src` and JPEG from plugins-good, `pipewiresrc` from PipeWire). Without them, or
+without a camera, Ring says "Ring can't find a camera" and the call goes on.
+
+The camera is on only while Ring's window is open: closing the window to the background pauses it,
+and opening the window brings it back.
+
+Debug builds read `RING_TEST_CAMERA` instead of using a camera: a `videotestsrc` pattern (`smpte`,
+`ball`), `jpeg` (a camera that only gives JPEG), `none` or `denied`.
 
 ## Building
 
@@ -83,7 +121,8 @@ to link libwebrtc). On Ubuntu 24.04:
 
 ```sh
 sudo apt install pkg-config libgtk-4-dev libadwaita-1-dev libdbus-1-dev libpulse-dev \
-  libgtk-4-media-gstreamer gstreamer1.0-plugins-good
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  libgtk-4-media-gstreamer gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 # clang/lld 21 from apt.llvm.org, then make `clang`, `clang++` and `ld.lld` point at them
 cd linux && cargo build --release
 ```
@@ -105,7 +144,9 @@ RING_API_URL=http://192.168.29.75:8765 ring-desktop   # a development ring-serve
 ring-desktop --api-url URL      # same, as an option
 ring-desktop --background       # start hidden (what autostart runs); exits if not signed in
 ring-desktop --new-call         # open the dialer
+ring-desktop com.teamofsilicons.ring:/call/<ringid>   # open a call, as a link does
 ring-desktop --audio-devices    # list the microphones and speakers libwebrtc can open
+ring-desktop --media-plugins    # list the GStreamer plugins behind the sounds and the camera
 RUST_LOG=ring_desktop=debug ring-desktop
 ```
 
@@ -129,6 +170,13 @@ GTK's, libadwaita's and AppStream's libraries back unmodified after linuxdeploy,
 patchelf pass moves the resources they embed and GTK then aborts at start-up. With
 `appimagetool` alone it builds an AppImage that uses the system's GTK4 and libadwaita.
 
+GStreamer refuses plugins of a newer version than its core library, and hosts have any version, so
+the AppImage also bundles the plugins behind the sounds and the camera (`GST_PLUGINS` in
+`package.sh`), the scanner that loads them, the libraries they need and their licences. The hook
+`ring.sh` points GStreamer at those alone, with a registry of their own in Ring's cache that starts
+empty each time. `package.sh` fails when one of them does not load from the finished AppDir. The
+hook also names GLib's helper for opening links, for systems without a desktop portal.
+
 `.github/workflows/linux.yml` builds, starts the app headless once (with a virtual PulseAudio for
 `--audio-devices`), packages both formats and starts the AppImage, on `ubuntu-24.04` (x86_64)
 and `ubuntu-24.04-arm` (aarch64).
@@ -146,8 +194,14 @@ icons, and `/usr/share/com.teamofsilicons.Ring/{fonts,sounds}`.
 - **Always on top.** GTK4 cannot keep a window above others, so the ringing window asks for
   attention instead (the X11 urgency hint; on Wayland the compositor decides). The notification's
   Answer and Decline buttons work either way.
-- **AppImage sounds.** The AppImage bundles GTK4, libadwaita and the GStreamer core libraries but
-  not GStreamer's plugins, so ringtones play through the host's plugins when they are installed.
+- **AppImage sounds and camera.** The AppImage uses only the GStreamer plugins it bundles, never the
+  host's, which are for the host's version of GStreamer. It bundles `libpulse` too, which works
+  with other versions of PulseAudio and with PipeWire. `libpipewire` is the host's, because it loads
+  the host's modules; without it cameras are opened directly instead of through the portal.
+- **AppImage links.** Links to a call open in the AppImage only once its desktop entry is installed
+  (by AppImageLauncher or a similar tool).
+- **Camera and minimised windows.** GTK doesn't say reliably whether a window is minimised or
+  covered, so the camera stays on then. Closing the window to the background turns it off.
 - **AppImage host libraries.** Like every linuxdeploy AppImage it leaves out the libraries on the
   AppImage exclude list (fontconfig, HarfBuzz, FreeType, X11, EGL, …), which every desktop
   already has; a bare container without them cannot start it.

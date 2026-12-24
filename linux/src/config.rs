@@ -40,6 +40,9 @@ pub struct Config {
     pub input_device: Option<String>,
     #[serde(default)]
     pub output_device: Option<String>,
+    /// Preferred camera, by name. `None` leaves it to `camera::open`.
+    #[serde(default)]
+    pub camera: Option<String>,
     /// Set once the user has been told that closing the window keeps Ring running.
     #[serde(default)]
     pub told_about_background: bool,
@@ -68,6 +71,7 @@ impl Default for Config {
             open_at_login: false,
             input_device: None,
             output_device: None,
+            camera: None,
             told_about_background: false,
             open_at_login_initialized: false,
             recording_notice_accepted: 0,

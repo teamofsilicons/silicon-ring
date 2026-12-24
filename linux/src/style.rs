@@ -295,6 +295,21 @@ banner > revealer > widget, banner > revealer > widget:backdrop {{ background-co
 .recording-notice .muted {{ color: @ring_text_muted; }}
 .recording-notice button.link {{ color: @ring_accent_text; }}
 
+/* Video: tiles as the web client has them, and what lies over a picture is light on dark in
+   both themes */
+.tile {{ background-color: @ring_surface_muted; border-radius: 16px; box-shadow: inset 0 0 0 1px @ring_border; transition: outline-color 150ms ease; outline: 2px solid transparent; outline-offset: -2px; }}
+.tile.camera {{ background-color: #181818; }}
+.tile.speaking {{ outline-color: @ring_accent; }}
+.tile-name {{ margin: 10px; padding: 4px 10px; border-radius: 9999px; background-color: @ring_surface; color: @ring_foreground; font-size: 13px; }}
+.tile.camera .tile-name {{ background-color: rgba(24,24,24,0.72); color: #FFFDF9; }}
+.tile.camera .tile-name .badge.silicon {{ background-color: rgba(91,143,217,0.16); color: #8DB2EC; border-color: rgba(91,143,217,0.35); }}
+.captions {{ padding: 10px 14px; border-radius: 12px; background-color: rgba(24,24,24,0.76); color: #FFFDF9; font-size: 15px; }}
+.captions .speaker {{ color: #C9C3B6; }}
+.self-view {{ border-radius: 12px; background-color: #181818; box-shadow: 0 0 0 1px alpha(@ring_border_strong, 0.6), 0 6px 20px rgba(24,24,24,0.24); }}
+
+/* Call details: the call goes on, on another device */
+.switch-card {{ padding: 10px 14px; border-radius: 12px; background-color: @ring_beige; }}
+
 .lookup-card {{ padding: 12px; }}
 .ring-empty image.icon {{ opacity: 0.3; }}
 "#

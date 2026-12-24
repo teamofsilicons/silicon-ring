@@ -46,13 +46,35 @@ fn action_button(mode: Mode, account: &Account) -> gtk::Button {
 
 impl Dialer {
     fn choose(&self, account: &Account) {
-        if let Some(dialog) = self.dialog.upgrade() {
-            dialog.close();
-        }
+        self.close();
         match self.mode {
             Mode::Call => App::get().start_call(account.id.clone()),
             Mode::Invite => App::get().invite(account.id.clone()),
         }
+    }
+
+    fn close(&self) {
+        if let Some(dialog) = self.dialog.upgrade() {
+            dialog.close();
+        }
+    }
+
+    /// "Video call", for a carbon who can be called.
+    fn video_button(self: &Rc<Self>, account: &Account) -> Option<gtk::Button> {
+        if self.mode == Mode::Invite {
+            return None;
+        }
+        let button = widgets::video_button(account)?;
+        button.add_css_class("circular");
+        let this = Rc::downgrade(self);
+        let to = account.id.clone();
+        button.connect_clicked(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.close();
+                App::get().start_video_call(to.clone());
+            }
+        });
+        Some(button)
     }
 
     fn show_card(self: &Rc<Self>, lookup: &AccountLookup) {
@@ -82,6 +104,9 @@ impl Dialer {
         });
         text.append(&badges);
         self.card.append(&text);
+        if let Some(button) = self.video_button(account) {
+            self.card.append(&button);
+        }
         let button = action_button(self.mode, account);
         button.add_css_class("suggested-action");
         button.add_css_class("circular");
@@ -124,6 +149,10 @@ impl Dialer {
             if let Some(badge) = widgets::kind_badge(&person.account) {
                 row.add_suffix(&badge);
             }
+            if let Some(button) = self.video_button(&person.account) {
+                button.add_css_class("flat");
+                row.add_suffix(&button);
+            }
             let button = action_button(self.mode, &person.account);
             button.add_css_class("flat");
             button.add_css_class("circular");
@@ -165,10 +194,10 @@ impl Dialer {
             let result =
                 runtime::run(async move { c.recent_people(filter.as_deref(), Some(20)).await })
                     .await;
-            if this.generation.get() == generation {
-                if let Ok(people) = result {
-                    this.show_recents(people);
-                }
+            if this.generation.get() == generation
+                && let Ok(people) = result
+            {
+                this.show_recents(people);
             }
         });
 

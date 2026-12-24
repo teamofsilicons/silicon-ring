@@ -119,15 +119,15 @@ pub async fn store(api_url: &str, token: &str) -> Result<(), String> {
 
 /// Removes the token for `api_url` from every store.
 pub async fn clear(api_url: &str) {
-    if let Some(keyring) = keyring().await {
-        if let Err(err) = keyring.delete(&attributes(api_url)).await {
-            tracing::warn!("could not remove the session from the keyring: {err}");
-        }
+    if let Some(keyring) = keyring().await
+        && let Err(err) = keyring.delete(&attributes(api_url)).await
+    {
+        tracing::warn!("could not remove the session from the keyring: {err}");
     }
     let mut map = read_fallback();
-    if map.remove(api_url).is_some() {
-        if let Err(err) = write_fallback(&map) {
-            tracing::warn!("could not remove the stored session: {err}");
-        }
+    if map.remove(api_url).is_some()
+        && let Err(err) = write_fallback(&map)
+    {
+        tracing::warn!("could not remove the stored session: {err}");
     }
 }

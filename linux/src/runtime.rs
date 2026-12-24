@@ -52,6 +52,11 @@ where
     runtime().spawn(fut);
 }
 
+/// Work that blocks (closing a camera), on one of the runtime's threads for that.
+pub fn spawn_blocking(work: impl FnOnce() + Send + 'static) {
+    runtime().spawn_blocking(work);
+}
+
 /// Enters the runtime context, for synchronous ring-core calls that may spawn Tokio tasks
 /// internally (LiveKit's mute and device switching).
 pub fn enter() -> tokio::runtime::EnterGuard<'static> {

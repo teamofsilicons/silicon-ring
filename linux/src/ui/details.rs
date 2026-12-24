@@ -53,6 +53,16 @@ fn timeline_row(text: &str, when: &str, danger: bool, last: bool) -> gtk::Box {
     row
 }
 
+/// Closes the dialog a button is in, before the screen behind it changes.
+fn close_dialog(button: &gtk::Button) {
+    if let Some(dialog) = button
+        .ancestor(adw::Dialog::static_type())
+        .and_then(|w| w.downcast::<adw::Dialog>().ok())
+    {
+        dialog.close();
+    }
+}
+
 fn offset_text(entry: &TranscriptEntry) -> String {
     match entry.offset_ms {
         Some(ms) if ms >= 0 => format!("+{}", widgets::format_duration(ms as u64)),
@@ -102,6 +112,24 @@ pub fn present(call: &Call) {
     });
     summary.set_halign(gtk::Align::Center);
     content.append(&summary);
+
+    // The call goes on, on another of this account's devices.
+    if let Some(device) = app.carried_elsewhere(call) {
+        let card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        card.add_css_class("switch-card");
+        let on = widgets::label(&format!("On {}", widgets::device_label(&device)), &[]);
+        on.set_hexpand(true);
+        card.append(&on);
+        let switch = gtk::Button::with_label("Switch to this computer");
+        switch.set_valign(gtk::Align::Center);
+        let ringid = call.ringid.clone();
+        switch.connect_clicked(move |button| {
+            close_dialog(button);
+            App::get().switch_here(ringid.clone());
+        });
+        card.append(&switch);
+        content.append(&card);
+    }
 
     // Decline reasons are kept in the call log.
     let declines: Vec<String> = call
@@ -170,6 +198,14 @@ pub fn present(call: &Call) {
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     if let Some(first) = people.first().cloned() {
+        if let Some(video) = widgets::video_button(&first) {
+            let to = first.id.clone();
+            video.connect_clicked(move |button| {
+                close_dialog(button);
+                App::get().start_video_call(to.clone());
+            });
+            actions.append(&video);
+        }
         let call_back = gtk::Button::builder()
             .child(
                 &adw::ButtonContent::builder()
@@ -182,12 +218,7 @@ pub fn present(call: &Call) {
         call_back.add_css_class("suggested-action");
         actions.append(&call_back);
         call_back.connect_clicked(move |button| {
-            if let Some(dialog) = button
-                .ancestor(adw::Dialog::static_type())
-                .and_then(|w| w.downcast::<adw::Dialog>().ok())
-            {
-                dialog.close();
-            }
+            close_dialog(button);
             App::get().start_call(first.id.clone());
         });
     }

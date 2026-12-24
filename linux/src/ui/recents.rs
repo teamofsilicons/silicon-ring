@@ -169,10 +169,10 @@ fn row(call: &Call, me: &str) -> gtk::ListBoxRow {
         name.add_css_class("danger-text");
     }
     title_line.append(&name);
-    if people.len() <= 1 {
-        if let Some(badge) = widgets::kind_badge(&first) {
-            title_line.append(&badge);
-        }
+    if people.len() <= 1
+        && let Some(badge) = widgets::kind_badge(&first)
+    {
+        title_line.append(&badge);
     }
     text.append(&title_line);
 
@@ -197,6 +197,13 @@ fn row(call: &Call, me: &str) -> gtk::ListBoxRow {
     text.append(&meta_line);
     line.append(&text);
 
+    if let Some(video) = widgets::video_button(&first) {
+        video.add_css_class("flat");
+        video.add_css_class("circular");
+        let to = first.id.clone();
+        video.connect_clicked(move |_| App::get().start_video_call(to.clone()));
+        line.append(&video);
+    }
     let redial = gtk::Button::from_icon_name("call-start-symbolic");
     redial.add_css_class("flat");
     redial.add_css_class("circular");

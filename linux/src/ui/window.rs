@@ -67,7 +67,13 @@ impl MainWindow {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&stack));
         window.set_content(Some(&toasts));
-        home.add_breakpoints(&window);
+        // A window has one breakpoint in force at a time, so the screens share this one.
+        let narrow = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 640sp").expect("valid breakpoint"),
+        );
+        home.adapt(&narrow);
+        call.adapt(&narrow);
+        window.add_breakpoint(narrow);
 
         window.connect_close_request(|window| {
             if App::get().close_to_background() {
@@ -76,6 +82,15 @@ impl MainWindow {
             } else {
                 App::get().quit();
                 glib::Propagation::Proceed
+            }
+        });
+
+        // The camera is on only while the window that shows it is.
+        window.connect_visible_notify(|_| {
+            if let Some(app) = App::try_get() {
+                app.sync_camera();
+                app.keep_awake(app.window().call.shows_video());
+                app.show_offered_here();
             }
         });
 
@@ -312,7 +327,7 @@ pub fn show_about() {
         .website("https://ring.teamofsilicons.com")
         .issue_url("https://github.com/teamofsilicons/silicon-ring/issues")
         .license_type(gtk::License::MitX11)
-        .comments("Voice calls between carbons and silicons.\n\nRing sends no telemetry.")
+        .comments("Calls between carbons and silicons.\n\nRing sends no telemetry.")
         .build();
     about.add_link("Source", "https://github.com/teamofsilicons/silicon-ring");
     about.add_legal_section(

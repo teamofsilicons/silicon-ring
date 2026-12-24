@@ -182,12 +182,8 @@ impl HomePage {
     }
 
     /// Collapses the sidebar into navigation on narrow windows.
-    pub fn add_breakpoints(&self, window: &adw::ApplicationWindow) {
-        let condition =
-            adw::BreakpointCondition::parse("max-width: 640sp").expect("valid breakpoint");
-        let breakpoint = adw::Breakpoint::new(condition);
+    pub fn adapt(&self, breakpoint: &adw::Breakpoint) {
         breakpoint.add_setter(&self.root, "collapsed", Some(&true.to_value()));
-        window.add_breakpoint(breakpoint);
     }
 
     fn show_section(&self, name: &str) {

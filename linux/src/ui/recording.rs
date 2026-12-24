@@ -2,7 +2,7 @@
 //! calls, and which providers process the audio. It shows once after sign-in, and before a call
 //! until this device agrees. "Agree and continue" (Enter) carries on with what waited for it;
 //! "Not now" (Esc) drops it. Over a call that connected before this device agreed, with its
-//! microphone off, agreeing turns the microphone on and "Not now" ends the call.
+//! microphone and camera off, agreeing turns them on and "Not now" ends the call.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,8 +21,8 @@ const PRIVACY_POLICY: &str = "Privacy Policy";
 /// On the outgoing and in-call screens, and atop the notice.
 const INDICATOR: &str = "Recorded \u{b7} Transcribed";
 
-/// Over a call that connected before this device agreed, while its microphone is off.
-pub const OVER_CALL: &str = "This call is recorded and transcribed, like every Ring call. Your microphone stays off until you agree; Not now ends the call.";
+/// Over a call that connected before this device agreed, while its microphone and camera are off.
+pub const OVER_CALL: &str = "This call is recorded and transcribed, like every Ring call. Your microphone and camera stay off until you agree; Not now ends the call.";
 /// The same notice once that call has ended.
 pub const AFTER_CALL: &str = "Your last call was recorded and transcribed, like every Ring call.";
 
@@ -37,7 +37,9 @@ pub fn indicator() -> gtk::Box {
     label.add_css_class("tiny");
     label.add_css_class("muted");
     row.append(&label);
-    row.set_tooltip_text(Some("This call is recorded and transcribed"));
+    row.set_tooltip_text(Some(
+        "This call is recorded and transcribed. Video isn\u{2019}t recorded.",
+    ));
     row
 }
 
@@ -91,7 +93,7 @@ impl NoticeDialog {
         column.append(&context_label);
 
         column.append(&widgets::label(
-            "Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript.",
+            "Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript. Video isn\u{2019}t recorded.",
             &[],
         ));
         let items = gtk::Box::new(gtk::Orientation::Vertical, 10);

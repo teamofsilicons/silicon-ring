@@ -244,10 +244,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libgtk-4-dev libadwaita-1-dev libglib2.0-dev libglib2.0-bin libdbus-1-dev \
-            libpulse-dev libasound2-dev \
+            libpulse-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             libx11-dev libxext-dev libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev libdrm-dev libgbm-dev \
             dpkg-dev file patchelf desktop-file-utils appstream libgdk-pixbuf2.0-bin librsvg2-common \
-            libgtk-4-media-gstreamer gstreamer1.0-plugins-good
+            libgtk-4-media-gstreamer gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-pipewire
       - name: Install clang ${{ env.LLVM_VERSION }}
         run: |
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null

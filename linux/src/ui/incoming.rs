@@ -8,6 +8,7 @@ use gtk::glib;
 use ring_proto::{Account, Call, Invitation, limits};
 
 use crate::app::App;
+use crate::notify::ANSWER_WITHOUT_VIDEO;
 use crate::ui::widgets;
 
 const REASONS: [&str; 4] = [
@@ -20,6 +21,8 @@ const REASONS: [&str; 4] = [
 struct Inner {
     window: adw::Window,
     ringid: String,
+    /// It rang as a video call, and answering turns the camera on.
+    video: bool,
     invitation_id: String,
     caller: Account,
     me: String,
@@ -31,6 +34,12 @@ struct Inner {
 
 #[derive(Clone)]
 pub struct IncomingWindow(Rc<Inner>);
+
+/// "Alice is calling", as the window's title and the notification have it.
+pub fn calling_title(caller: &Account, video: bool) -> String {
+    let how = if video { "video calling" } else { "calling" };
+    format!("{} is {how}", caller.label())
+}
 
 fn with_text(call: &Call, caller: &str, me: &str) -> String {
     let others: Vec<String> = call
@@ -56,7 +65,7 @@ impl IncomingWindow {
         let caller = invitation.from.clone();
         let window = adw::Window::builder()
             .application(app)
-            .title(format!("{} is calling", caller.label()))
+            .title(calling_title(&caller, call.video))
             .default_width(400)
             .default_height(640)
             .resizable(false)
@@ -75,7 +84,11 @@ impl IncomingWindow {
         column.append(&frame);
         column.append(&widgets::identity_block(&caller, "hero"));
 
-        let calling = widgets::pixel("Is calling");
+        let calling = widgets::pixel(if call.video {
+            "Is video calling"
+        } else {
+            "Is calling"
+        });
         calling.add_css_class("muted");
         calling.set_halign(gtk::Align::Center);
         calling.set_margin_top(6);
@@ -130,12 +143,18 @@ impl IncomingWindow {
         let decline_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
         decline_box.append(&decline);
         decline_box.append(&decline_caption);
-        let accept = gtk::Button::from_icon_name("call-start-symbolic");
+        let accept = gtk::Button::from_icon_name(if call.video {
+            "camera-video-symbolic"
+        } else {
+            "call-start-symbolic"
+        });
         accept.add_css_class("call-control");
         accept.add_css_class("big");
         accept.add_css_class("accept");
         let accept_text = if in_call { "End & accept" } else { "Accept" };
         accept.set_tooltip_text(Some(accept_text));
+        // Round, however wide the words under it are.
+        accept.set_halign(gtk::Align::Center);
         let accept_caption = gtk::Label::new(Some(accept_text));
         accept_caption.add_css_class("control-label");
         let accept_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -144,6 +163,12 @@ impl IncomingWindow {
         buttons.append(&decline_box);
         buttons.append(&accept_box);
         column.append(&buttons);
+
+        let without_video = gtk::Button::with_label(ANSWER_WITHOUT_VIDEO);
+        without_video.add_css_class("flat");
+        without_video.set_halign(gtk::Align::Center);
+        without_video.set_visible(call.video);
+        column.append(&without_video);
 
         let silence = gtk::Button::with_label("Silence");
         silence.add_css_class("flat");
@@ -160,6 +185,7 @@ impl IncomingWindow {
         let this = IncomingWindow(Rc::new(Inner {
             window: window.clone(),
             ringid: call.ringid.clone(),
+            video: call.video,
             invitation_id: invitation.invitation_id.clone(),
             caller,
             me: me.to_string(),
@@ -200,7 +226,10 @@ impl IncomingWindow {
         });
         // Until this device agrees to the recording notice, the notice comes first.
         let id = this.0.invitation_id.clone();
-        accept.connect_clicked(move |_| App::get().answer(&id));
+        let video = call.video;
+        accept.connect_clicked(move |_| App::get().answer(&id, video));
+        let id = this.0.invitation_id.clone();
+        without_video.connect_clicked(move |_| App::get().answer(&id, false));
         let id = this.0.invitation_id.clone();
         silence.connect_clicked(move |_| App::get().silence(&id));
         let id = this.0.invitation_id.clone();
@@ -228,6 +257,10 @@ impl IncomingWindow {
         self.0.ringid.clone()
     }
 
+    pub fn video(&self) -> bool {
+        self.0.video
+    }
+
     pub fn caller(&self) -> Account {
         self.0.caller.clone()
     }
@@ -246,10 +279,10 @@ impl IncomingWindow {
     /// Shows the window and asks the window manager for attention.
     pub fn present(&self) {
         self.0.window.present();
-        if let Some(surface) = self.0.window.surface() {
-            if let Ok(x11) = surface.downcast::<gdk_x11::X11Surface>() {
-                x11.set_urgency_hint(true);
-            }
+        if let Some(surface) = self.0.window.surface()
+            && let Ok(x11) = surface.downcast::<gdk_x11::X11Surface>()
+        {
+            x11.set_urgency_hint(true);
         }
     }
 

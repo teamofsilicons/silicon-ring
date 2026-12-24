@@ -20,6 +20,8 @@ use gtk::prelude::*;
 
 use crate::{APP_ID, runtime};
 
+pub const ANSWER_WITHOUT_VIDEO: &str = "Answer without video";
+
 /// What to show. Every notification carries a target string passed to its actions.
 #[derive(Clone, Debug)]
 pub struct Note {
@@ -34,23 +36,36 @@ pub struct Note {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteKind {
     IncomingCall,
+    IncomingVideoCall,
+    /// Another of the person's devices asks this one to take its call.
+    Handoff,
     MissedCall,
     Voicemail,
     Info,
 }
 
 static PORTAL: OnceLock<tokio::sync::OnceCell<Option<NotificationProxy>>> = OnceLock::new();
+static REGISTERED: OnceLock<tokio::sync::OnceCell<()>> = OnceLock::new();
+
+/// Host (non-Flatpak) apps must tell the portals who they are, once, before using any of them.
+pub async fn register_with_portal() {
+    REGISTERED
+        .get_or_init(tokio::sync::OnceCell::new)
+        .get_or_init(|| async {
+            if let Ok(app_id) = ashpd::AppID::try_from(APP_ID)
+                && let Err(err) = ashpd::register_host_app(app_id).await
+            {
+                tracing::debug!("portal host registration unavailable: {err}");
+            }
+        })
+        .await;
+}
 
 async fn portal() -> Option<&'static NotificationProxy> {
     PORTAL
         .get_or_init(tokio::sync::OnceCell::new)
         .get_or_init(|| async {
-            // Host (non-Flatpak) apps must tell the portal who they are before using it.
-            if let Ok(app_id) = ashpd::AppID::try_from(APP_ID) {
-                if let Err(err) = ashpd::register_host_app(app_id).await {
-                    tracing::debug!("portal host registration unavailable: {err}");
-                }
-            }
+            register_with_portal().await;
             match NotificationProxy::new().await {
                 Ok(proxy) => {
                     tracing::debug!("notification portal version {}", proxy.version());
@@ -84,7 +99,7 @@ fn portal_notification(note: &Note) -> Notification {
             format!("{}:{}", kind_key(note.kind), note.target).as_str(),
         ));
     match note.kind {
-        NoteKind::IncomingCall => {
+        NoteKind::IncomingCall | NoteKind::IncomingVideoCall => {
             notification = notification
                 .category(Category::IncomingCall)
                 .priority(Priority::Urgent)
@@ -92,11 +107,29 @@ fn portal_notification(note: &Note) -> Notification {
                     Button::new("Decline", "app.decline-call")
                         .target::<&str>(Some(note.target.as_str()))
                         .purpose(ButtonPurpose::CallDecline),
+                );
+            if note.kind == NoteKind::IncomingVideoCall {
+                notification = notification.button(
+                    Button::new(ANSWER_WITHOUT_VIDEO, "app.answer-call-without-video")
+                        .target::<&str>(Some(note.target.as_str())),
+                );
+            }
+            notification = notification.button(
+                Button::new("Answer", "app.answer-call")
+                    .target::<&str>(Some(note.target.as_str()))
+                    .purpose(ButtonPurpose::CallAccept),
+            );
+        }
+        NoteKind::Handoff => {
+            notification = notification
+                .priority(Priority::High)
+                .button(
+                    Button::new("Not now", "app.refuse-handoff")
+                        .target::<&str>(Some(note.target.as_str())),
                 )
                 .button(
-                    Button::new("Answer", "app.answer-call")
-                        .target::<&str>(Some(note.target.as_str()))
-                        .purpose(ButtonPurpose::CallAccept),
+                    Button::new("Take call", "app.take-call")
+                        .target::<&str>(Some(note.target.as_str())),
                 );
         }
         NoteKind::MissedCall => {
@@ -128,11 +161,27 @@ fn gio_notification(note: &Note) -> gio::Notification {
         Some(&format!("{}:{}", kind_key(note.kind), note.target).to_variant()),
     );
     match note.kind {
-        NoteKind::IncomingCall => {
+        NoteKind::IncomingCall | NoteKind::IncomingVideoCall => {
             notification.set_priority(gio::NotificationPriority::Urgent);
             notification.set_category(Some("call.incoming"));
             notification.add_button_with_target_value("Decline", "app.decline-call", Some(&target));
+            if note.kind == NoteKind::IncomingVideoCall {
+                notification.add_button_with_target_value(
+                    ANSWER_WITHOUT_VIDEO,
+                    "app.answer-call-without-video",
+                    Some(&target),
+                );
+            }
             notification.add_button_with_target_value("Answer", "app.answer-call", Some(&target));
+        }
+        NoteKind::Handoff => {
+            notification.set_priority(gio::NotificationPriority::High);
+            notification.add_button_with_target_value(
+                "Not now",
+                "app.refuse-handoff",
+                Some(&target),
+            );
+            notification.add_button_with_target_value("Take call", "app.take-call", Some(&target));
         }
         NoteKind::MissedCall => {
             notification.set_category(Some("call.missed"));
@@ -147,7 +196,8 @@ fn gio_notification(note: &Note) -> gio::Notification {
 /// `show-target` parameters are `<kind>:<target>` so one action can route every notification.
 fn kind_key(kind: NoteKind) -> &'static str {
     match kind {
-        NoteKind::IncomingCall => "call",
+        NoteKind::IncomingCall | NoteKind::IncomingVideoCall => "call",
+        NoteKind::Handoff => "handoff",
         NoteKind::MissedCall => "missed",
         NoteKind::Voicemail => "voicemail",
         NoteKind::Info => "info",

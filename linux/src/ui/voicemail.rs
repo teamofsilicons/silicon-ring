@@ -132,7 +132,7 @@ impl VoicemailPage {
                 Some(existing) => *existing = voicemail,
                 None => items.insert(0, voicemail),
             }
-            items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            items.sort_by_key(|item| std::cmp::Reverse(item.created_at));
         }
         self.rebuild();
     }

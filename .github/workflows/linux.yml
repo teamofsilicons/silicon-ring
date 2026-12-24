@@ -6,6 +6,11 @@ name: Linux app
 
 on:
   workflow_dispatch:
+    inputs:
+      debug:
+        description: Also build a debug ring-desktop (aarch64) for tests with RING_TEST_CAMERA
+        type: boolean
+        default: false
   push:
     branches: [rebuild-v1, main]
     paths:
@@ -52,10 +57,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libgtk-4-dev libadwaita-1-dev libglib2.0-dev libglib2.0-bin libdbus-1-dev \
-            libpulse-dev libasound2-dev \
+            libpulse-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             libx11-dev libxext-dev libxfixes-dev libxdamage-dev libxrandr-dev libxcomposite-dev libdrm-dev libgbm-dev \
             dpkg-dev file patchelf desktop-file-utils appstream libgdk-pixbuf2.0-bin librsvg2-common \
-            xvfb xauth dbus-x11 pulseaudio pulseaudio-utils libgtk-4-media-gstreamer gstreamer1.0-plugins-good
+            xvfb xauth dbus-x11 pulseaudio pulseaudio-utils libgtk-4-media-gstreamer \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire
 
       - name: Install clang ${{ env.LLVM_VERSION }}
         run: |
@@ -78,9 +84,29 @@ jobs:
           workspaces: "linux -> ../target/linux"
           key: linux-${{ matrix.arch }}
 
+      - name: Lint and unit tests
+        if: matrix.arch == 'x86_64'
+        working-directory: linux
+        run: |
+          rustup component add clippy
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
       - name: Build
         working-directory: linux
         run: cargo build --release --locked
+
+      - name: Debug binary for tests
+        if: inputs.debug && matrix.arch == 'aarch64'
+        working-directory: linux
+        run: cargo build --locked && strip --strip-debug "$CARGO_TARGET_DIR/debug/ring-desktop"
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.debug && matrix.arch == 'aarch64'
+        with:
+          name: ring-linux-debug-aarch64
+          path: target/linux/debug/ring-desktop
+          if-no-files-found: error
 
       - name: Start the app headless
         run: |

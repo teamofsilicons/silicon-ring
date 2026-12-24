@@ -75,6 +75,8 @@ stage() {
   install -Dm644 "$ROOT/assets/icon/icon-macos.svg" "$share/icons/hicolor/scalable/apps/$APP_ID.svg"
   install -Dm644 "$HERE/data/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg" \
     "$share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg"
+  install -Dm644 "$HERE/data/icons/hicolor/symbolic/apps/$APP_ID-move-symbolic.svg" \
+    "$share/icons/hicolor/symbolic/apps/$APP_ID-move-symbolic.svg"
 
   # Brand fonts (loaded app-locally through fontconfig) and call sounds.
   local data="$share/$APP_ID"
@@ -105,7 +107,7 @@ deb_depends() {
       return
     fi
   fi
-  echo "libc6 (>= 2.35), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libglib2.0-0t64 (>= 2.70) | libglib2.0-0 (>= 2.70), libfontconfig1"
+  echo "libc6 (>= 2.35), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libglib2.0-0t64 (>= 2.70) | libglib2.0-0 (>= 2.70), libfontconfig1, libgstreamer1.0-0 (>= 1.22), libgstreamer-plugins-base1.0-0 (>= 1.22)"
 }
 
 build_deb() {
@@ -124,12 +126,13 @@ Priority: optional
 Maintainer: Team of Silicons <https://github.com/teamofsilicons/silicon-ring/issues>
 Installed-Size: $installed_kb
 Depends: $(deb_depends), libpulse0
-Recommends: libgtk-4-media-gstreamer, gstreamer1.0-plugins-good, gstreamer1.0-pulseaudio, xdg-desktop-portal, gnome-keyring | kwalletmanager | keepassxc
+Recommends: libgtk-4-media-gstreamer, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-pipewire, gstreamer1.0-pulseaudio, xdg-desktop-portal, gnome-keyring | kwalletmanager | keepassxc
 Homepage: https://ring.teamofsilicons.com
-Description: Voice calls between carbons and silicons
+Description: Voice and video calls between carbons and silicons
  Ring lets people (carbons) and AI agents (silicons) talk over voice calls,
  calling Silicon Accounts ids instead of phone numbers. Calls ring on every
- device, with live transcripts, voicemail and handoff between devices.
+ device, with live transcripts, voicemail and handoff between devices, and
+ carbons can turn on their cameras.
  .
  Ring sends no telemetry.
 EOF
@@ -149,27 +152,52 @@ find_tool() {
   done
 }
 
+# Adds the licence notices linuxdeploy leaves out: it finds them for most libraries, but not for
+# liblzo2, GTK's modules, the settings schemas or the plugins added above.
+add_licences() {
+  local appdir="$1" package
+  while IFS= read -r package; do
+    [ -s "$appdir/usr/share/doc/$package/copyright" ] ||
+      install -Dm644 "/usr/share/doc/$package/copyright" "$appdir/usr/share/doc/$package/copyright"
+  done < <(
+    {
+      find "$appdir/usr/lib" "$appdir/usr/libexec" -type f -printf '*/%f\n'
+      find "$appdir/usr/share" -type f -not -path '*/share/doc/*' -printf '/usr/share/%P\n'
+    } | xargs dpkg -S 2>/dev/null | grep -v '^diversion' | cut -d: -f1 | grep -v -- '-dev$' | sort -u
+  )
+  # The notices name these files for the full text of the common licences.
+  mkdir -p "$appdir/usr/share/common-licenses"
+  cp -L /usr/share/common-licenses/* "$appdir/usr/share/common-licenses/"
+}
+
+# Where this system has a library.
+system_library() {
+  local ldconfig
+  ldconfig="$(command -v ldconfig || echo /sbin/ldconfig)"
+  "$ldconfig" -p | awk -v n="$1" '$1 == n { print $NF; exit }'
+}
+
 # Repairs two things linuxdeploy's patchelf pass gets wrong for GTK 4. Rewriting the search path
 # relocates the .gresource.* sections that GTK 4.18, libadwaita and AppStream embed, while their
 # code keeps reading the old addresses (GTK then aborts with "Cannot find resource"); those
 # libraries go back unmodified, and the executable gets a DT_RPATH, which unlike RUNPATH also
 # serves the dependencies of libraries that have no search path of their own.
 fix_library_paths() {
-  local appdir="$1" lib name original ldconfig
-  ldconfig="$(command -v ldconfig || echo /sbin/ldconfig)"
+  local appdir="$1" lib name original
   for lib in "$appdir"/usr/lib/*.so*; do
     [ -f "$lib" ] && [ ! -L "$lib" ] || continue
     readelf -S -W "$lib" | grep -q ' \.gresource\.' || continue
     name="$(basename "$lib")"
-    original="$("$ldconfig" -p | awk -v n="$name" '$1 == n { print $NF; exit }')"
+    original="$(system_library "$name")"
     [ -n "$original" ] || { echo "cannot find the system copy of $name" >&2; exit 1; }
     install -m644 "$(readlink -f "$original")" "$lib"
   done
   patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/$BIN"
+  patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$appdir/usr/libexec/gst-plugin-scanner"
 
-  # Modules in subdirectories (GTK's media and print backends, gdk-pixbuf loaders) must find
-  # their dependencies in usr/lib. The SVG loader is also linked into usr/lib, where gdk-pixbuf
-  # opens it by bare name and `$ORIGIN` is usr/lib itself, so both paths are listed.
+  # Modules in subdirectories (GTK's media and print backends, gdk-pixbuf loaders, GStreamer's
+  # plugins) must find their dependencies in usr/lib. The SVG loader is also linked into usr/lib,
+  # where gdk-pixbuf opens it by bare name and `$ORIGIN` is usr/lib itself, so both paths are listed.
   local module relative
   while IFS= read -r -d '' module; do
     relative="$(realpath --relative-to="$(dirname "$module")" "$appdir/usr/lib")"
@@ -177,10 +205,69 @@ fix_library_paths() {
   done < <(find "$appdir/usr/lib" -mindepth 2 -name '*.so' -type f -print0)
 }
 
+# GStreamer refuses plugins of a newer version than its core library, so the AppImage carries the
+# ones Ring uses next to the core libraries: for the sounds, voicemail and recordings, and for the
+# camera. `ring-desktop --media-plugins` lists what they have to provide.
+GST_PLUGINS=(
+  coreelements typefindfunctions playback
+  wavparse audioconvert audioresample volume audiofx autodetect pulseaudio
+  videoconvertscale videorate jpeg video4linux2 pipewire
+)
+
+add_gstreamer_plugins() {
+  local appdir="$1" plugins scanner name file
+  plugins="$(pkg-config --variable=pluginsdir gstreamer-1.0)"
+  scanner="$(pkg-config --variable=pluginscannerdir gstreamer-1.0)/gst-plugin-scanner"
+  install -Dm755 "$scanner" "$appdir/usr/libexec/gst-plugin-scanner"
+  for name in "${GST_PLUGINS[@]}"; do
+    file="$plugins/libgst$name.so"
+    [ -f "$file" ] || { echo "missing $file, which the AppImage bundles" >&2; exit 1; }
+    install -Dm644 "$file" "$appdir/usr/lib/gstreamer-1.0/libgst$name.so"
+  done
+}
+
+# Points the bundled GStreamer and GLib at what the AppImage carries for them, instead of the paths
+# of the system they were built for.
+add_hook() {
+  local appdir="$1"
+  # GLib opens links with this when there is no desktop portal.
+  install -Dm755 "$(pkg-config --variable=libdir gio-2.0)/glib-2.0/gio-launch-desktop" \
+    "$appdir/usr/libexec/gio-launch-desktop"
+  install -Dm644 /dev/stdin "$appdir/apprun-hooks/ring.sh" <<'EOF'
+export GIO_LAUNCH_DESKTOP="$APPDIR/usr/libexec/gio-launch-desktop"
+
+# Only the bundled plugins: the host's are for its own GStreamer.
+unset GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SCANNER GST_REGISTRY
+export GST_PLUGIN_SYSTEM_PATH_1_0="$APPDIR/usr/lib/gstreamer-1.0"
+export GST_PLUGIN_SCANNER_1_0="$APPDIR/usr/libexec/gst-plugin-scanner"
+# Their registry starts empty. An AppImage is mounted somewhere else each time, so an old one is of
+# no use, and it would remember a plugin as broken after the host got the library it lacked.
+ring_cache="${XDG_CACHE_HOME:-$HOME/.cache}/com.teamofsilicons.Ring"
+if mkdir -p "$ring_cache"; then
+  export GST_REGISTRY_1_0="$ring_cache/gstreamer-registry.bin"
+  rm -f "$GST_REGISTRY_1_0"
+fi
+unset ring_cache
+EOF
+}
+
+# Starts the finished AppDir as a user would and has Ring load every plugin it uses.
+check_gstreamer_plugins() {
+  local appdir="$1" listed
+  if ! listed="$(XDG_CACHE_HOME="$WORK/cache" "$appdir/AppRun" --media-plugins)"; then
+    printf '%s\n' "$listed" "a GStreamer plugin does not load from the AppDir" >&2
+    exit 1
+  fi
+  if grep -F '[' <<<"$listed" | grep -vF "[$appdir/usr/lib/gstreamer-1.0/" >&2; then
+    echo "these GStreamer plugins are not the AppDir's" >&2
+    exit 1
+  fi
+}
+
 # The GTK plugin's hook forces GTK_THEME, which fights libadwaita's own stylesheet.
 trim_gtk_hook() {
   local hook="$1/apprun-hooks/linuxdeploy-plugin-gtk.sh"
-  [ -f "$hook" ] && sed -i '/^export GTK_THEME=/d' "$hook"
+  [ -f "$hook" ] && sed -i '/^export GTK_THEME=/d; /^export GI_TYPELIB_PATH=/d' "$hook"
   return 0
 }
 
@@ -208,6 +295,13 @@ build_appimage() {
 
   if [ -n "$linuxdeploy" ] && [ -n "$gtk_plugin" ] && [ -n "$APPIMAGETOOL_BIN" ] && command -v patchelf >/dev/null; then
     log "Packaging AppImage (linuxdeploy bundles GTK4 and libadwaita, appimagetool packs it)"
+    add_gstreamer_plugins "$appdir"
+    add_hook "$appdir"
+    # linuxdeploy counts on every system having libgpg-error, which the bundled libgcrypt needs.
+    # Debian 13 no longer always does.
+    local also=() gpg_error
+    gpg_error="$(system_library libgpg-error.so.0)"
+    [ -z "$gpg_error" ] || also+=(--library "$gpg_error")
     local plugins="$WORK/plugins"
     mkdir -p "$plugins"
     ln -s "$gtk_plugin" "$plugins/linuxdeploy-plugin-gtk.sh"
@@ -219,10 +313,17 @@ build_appimage() {
         --executable "$appdir/usr/bin/$BIN" \
         --desktop-file "$appdir/usr/share/applications/$APP_ID.desktop" \
         --icon-file "$appdir/usr/share/icons/hicolor/256x256/apps/$APP_ID.png" \
+        --deploy-deps-only "$appdir/usr/lib/gstreamer-1.0" \
+        --deploy-deps-only "$appdir/usr/libexec" \
+        "${also[@]}" \
         --plugin gtk >/dev/null
     )
+    # Descriptions of the libraries, which only scripting languages read.
+    rm -rf "$appdir/usr/lib/girepository-1.0"
+    add_licences "$appdir"
     fix_library_paths "$appdir"
     trim_gtk_hook "$appdir"
+    check_gstreamer_plugins "$appdir"
     pack_appimage "$appdir" "$image"
   elif [ -n "$APPIMAGETOOL_BIN" ]; then
     log "Packaging AppImage with appimagetool (uses the system's GTK4 and libadwaita)"

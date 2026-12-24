@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use ring_proto::{
-    Account, AccountKind, Call, CallState, DeviceRef, Direction, EndReason, InvitationState,
-    Platform, Time,
+    Account, AccountKind, Call, CallState, Device, DeviceRef, Direction, EndReason,
+    InvitationState, Platform, Time,
 };
 
 use crate::app::App;
@@ -259,16 +259,37 @@ pub fn platform_name(platform: Option<Platform>) -> &'static str {
     }
 }
 
-/// How a device is named in "Moved to …" and "On a call … on …": its name, else a word for its
-/// platform.
+/// A device from the account's list, as calls and offers name devices.
+pub fn device_ref(device: &Device) -> DeviceRef {
+    DeviceRef {
+        device_id: device.device_id.clone(),
+        name: device.name.clone(),
+        platform: device.platform,
+        app: device.app.clone(),
+    }
+}
+
+/// What the server calls a Silicon Interface's device until the Interface names it.
+const UNNAMED_INTERFACE: &str = "Silicon Interface";
+
+/// How a device is named in "Moved to …" and "On a call … on …": its name, with the app in
+/// front when that is not Ring ("Beetle on Shubham's iPhone"), else a word for its platform.
 pub fn device_label(device: &DeviceRef) -> String {
-    if let Some(name) = device
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        return name.to_string();
+    let filled = |text: &Option<String>| {
+        text.as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    };
+    let name = filled(&device.name);
+    if let Some(app) = filled(&device.app).filter(|app| app != "Ring") {
+        return match name.filter(|name| name != UNNAMED_INTERFACE) {
+            Some(name) => format!("{app} on {name}"),
+            None => app,
+        };
+    }
+    if let Some(name) = name {
+        return name;
     }
     match device.platform {
         Some(Platform::Ios) => "iPhone",
@@ -301,6 +322,49 @@ pub fn others(call: &Call, me: &str) -> Vec<Account> {
     }
     push(&call.created_by);
     people
+}
+
+/// The people on a call now other than `me`: joined, or still being rung. When that is nobody,
+/// everyone who was ever on it.
+pub fn people_on(call: &Call, me: &str) -> Vec<Account> {
+    let everyone = others(call, me);
+    let now: Vec<Account> = everyone
+        .iter()
+        .filter(|account| {
+            call.joined().any(|p| p.account.uuid == account.uuid)
+                || call
+                    .invitations
+                    .iter()
+                    .any(|i| i.state == InvitationState::Ringing && i.to.uuid == account.uuid)
+        })
+        .cloned()
+        .collect();
+    if now.is_empty() { everyone } else { now }
+}
+
+/// Names as a sentence has them: "Alice", "Alice and Bob", "Alice, Bob and Carol".
+pub fn sentence_names(people: &[Account]) -> String {
+    match people {
+        [] => "someone".to_string(),
+        [one] => one.label().to_string(),
+        [first @ .., last] => {
+            let first: Vec<&str> = first.iter().map(|a| a.label()).collect();
+            format!("{} and {}", first.join(", "), last.label())
+        }
+    }
+}
+
+/// The button beside Call that calls with the camera on. Only for carbons, and only when the
+/// server knows about video.
+pub fn video_button(account: &Account) -> Option<gtk::Button> {
+    let offered =
+        account.kind == AccountKind::Carbon && App::try_get().is_some_and(|app| app.has_video());
+    offered.then(|| {
+        let button = gtk::Button::from_icon_name("camera-video-symbolic");
+        button.set_valign(gtk::Align::Center);
+        button.set_tooltip_text(Some(&format!("Video call {}", account.label())));
+        button
+    })
 }
 
 /// Whether a call counts as missed for this viewer (an incoming call nobody here answered).
@@ -363,5 +427,57 @@ pub fn error_text(err: &ring_core::Error) -> String {
         (ring_core::Error::Api { error, .. }, Some(hint)) => format!("{} {}", error.message, hint),
         (ring_core::Error::Api { error, .. }, None) => error.message.clone(),
         (other, _) => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(name: Option<&str>, platform: Option<Platform>, app: Option<&str>) -> String {
+        device_label(&DeviceRef {
+            device_id: "dev_1".into(),
+            name: name.map(str::to_string),
+            platform,
+            app: app.map(str::to_string),
+        })
+    }
+
+    #[test]
+    fn devices_are_named_with_their_app_when_it_is_not_ring() {
+        let iphone = Some("Shubham\u{2019}s iPhone");
+        assert_eq!(
+            device(iphone, None, Some("Ring")),
+            "Shubham\u{2019}s iPhone"
+        );
+        // Older servers send no app.
+        assert_eq!(device(iphone, None, None), "Shubham\u{2019}s iPhone");
+        assert_eq!(
+            device(iphone, None, Some("Beetle")),
+            "Beetle on Shubham\u{2019}s iPhone"
+        );
+        assert_eq!(
+            device(Some("Silicon Interface"), None, Some("Beetle")),
+            "Beetle"
+        );
+        assert_eq!(device(None, None, Some("Beetle")), "Beetle");
+        assert_eq!(device(None, Some(Platform::Macos), Some("Ring")), "Mac");
+        assert_eq!(device(Some("  "), None, None), "another device");
+    }
+
+    #[test]
+    fn names_read_as_a_sentence() {
+        let person = |id: &str| Account {
+            uuid: id.into(),
+            id: id.into(),
+            kind: AccountKind::Carbon,
+            display_name: None,
+            pfp_url: None,
+        };
+        let people = [person("c:a"), person("c:b"), person("c:c")];
+        assert_eq!(sentence_names(&people[..0]), "someone");
+        assert_eq!(sentence_names(&people[..1]), "c:a");
+        assert_eq!(sentence_names(&people[..2]), "c:a and c:b");
+        assert_eq!(sentence_names(&people), "c:a, c:b and c:c");
     }
 }

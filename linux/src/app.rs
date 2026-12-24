@@ -3,9 +3,13 @@
 //! Everything here runs on the GTK main thread. Network and media work is handed to the Tokio
 //! runtime through `runtime::run`, and results come back to this thread to touch the UI.
 
+mod handoff;
+mod video;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use adw::prelude::*;
@@ -15,14 +19,16 @@ use ring_core::media::{CallMedia, MediaEvent, MediaOptions, MediaState};
 use ring_core::{CallFilter, Client, VoicemailFilter};
 use ring_proto::{
     AcceptCall, Call, CallState, CarbonLogin, CreateCall, DeclineCall, Device, DeviceRef,
-    DeviceUpdate, Event, Invitation, InvitationState, Me, MediaGrant, Meta, ParticipantState,
-    Platform, RingingStoppedReason, SettingsPatch, Voicemail, codes,
+    DeviceUpdate, Event, HandedOff, Invitation, InvitationState, Me, MediaGrant, Meta,
+    ParticipantState, Platform, RingingStoppedReason, SettingsPatch, Voicemail, codes, features,
 };
 
+use crate::camera::Camera;
 use crate::config::{Appearance, Config, RECORDING_NOTICE_VERSION};
+use crate::frames::Frames;
 use crate::notify::{Note, NoteKind, Notifier};
 use crate::sound::{Cue, Sounds};
-use crate::ui::incoming::IncomingWindow;
+use crate::ui::incoming::{IncomingWindow, calling_title};
 use crate::ui::recording::{self, NoticeDialog};
 use crate::ui::widgets;
 use crate::ui::window::{MainWindow, Page};
@@ -42,13 +48,32 @@ struct ActiveCall {
     identity: Option<String>,
     /// The person's own mute.
     muted: bool,
+    /// The person wants their camera on. It is on once the call has it (`video`).
+    camera: bool,
     /// The call connected before this device agreed to the recording notice (answered from a
-    /// notification, or rejoined after a restart): its microphone stays off until they agree.
+    /// notification, or rejoined after a restart): its microphone and camera stay off until
+    /// they agree.
     held: bool,
     /// Set while a rejoin is in flight so media drops do not stack retries.
     rejoining: bool,
     /// Rejoins since the media last connected, for backing off.
     rejoins: u32,
+}
+
+/// How a call starts here: as the person asked, or as it was on the device it moves from.
+#[derive(Clone, Copy, Debug, Default)]
+struct Start {
+    muted: bool,
+    camera: bool,
+}
+
+impl From<Option<HandedOff>> for Start {
+    fn from(handoff: Option<HandedOff>) -> Start {
+        handoff.map_or_else(Start::default, |before| Start {
+            muted: before.muted,
+            camera: before.camera,
+        })
+    }
 }
 
 /// What a rejoin found when it looked at the call again.
@@ -63,10 +88,10 @@ enum Rejoin {
 enum NoticeAction {
     /// Right after sign-in, before any call: nothing waits.
     Welcome,
-    /// Calling this id.
-    Place(String),
-    /// Answering this invitation from the incoming window.
-    Answer(String),
+    /// Calling this id, with the camera on or not.
+    Place(String, bool),
+    /// Answering this invitation from the incoming window, with the camera on or not.
+    Answer(String, bool),
     /// Moving this call (ringid) here from another device.
     SwitchHere(String),
     /// The call this device carries, which connected before it agreed and goes on with the
@@ -88,8 +113,8 @@ impl NoticeAction {
     fn not_now_tip(&self, live: bool) -> &'static str {
         match self {
             NoticeAction::Welcome => "Asks again before your first call",
-            NoticeAction::Place(_) => "Doesn\u{2019}t place the call",
-            NoticeAction::Answer(_) => "Doesn\u{2019}t answer the call",
+            NoticeAction::Place(..) => "Doesn\u{2019}t place the call",
+            NoticeAction::Answer(..) => "Doesn\u{2019}t answer the call",
             NoticeAction::SwitchHere(_) => "Leaves the call on your other device",
             NoticeAction::Answered if live => "Ends the call",
             NoticeAction::Answered => "Closes the notice",
@@ -120,6 +145,25 @@ pub struct Inner {
     active: RefCell<Option<ActiveCall>>,
     media: RefCell<Option<CallMedia>>,
     media_generation: Cell<u64>,
+    /// This computer's camera while it is on.
+    camera: RefCell<Option<Camera>>,
+    /// The media connection (its generation) the camera is published in.
+    camera_in: Cell<Option<u64>>,
+    /// The camera is being turned on or off; what is wanted then is looked at again after.
+    camera_busy: Cell<bool>,
+    /// Pictures on their way to the call screen, from everyone's cameras.
+    frames: Arc<Frames>,
+    /// Keeps the screen on while video shows.
+    awake: Cell<Option<u32>>,
+    /// A call another of this account's devices asks this one to take.
+    offered_here: RefCell<Option<handoff::OfferedHere>>,
+    /// The other device this device's call was offered to.
+    offered_away: RefCell<Option<handoff::OfferedAway>>,
+    offer_ids: Cell<u64>,
+    /// A `com.teamofsilicons.ring:/call/…` link that waits for Ring to be connected.
+    link: RefCell<Option<String>>,
+    /// The history was last drawn for a server with video.
+    video_offered: Cell<bool>,
     incoming: RefCell<HashMap<String, IncomingWindow>>,
     /// Invitations already answered, declined or put away on this device, so reconnecting does
     /// not ring them again.
@@ -190,6 +234,7 @@ impl App {
     pub fn new(gtk: &adw::Application, options: Options) -> Result<App, ring_core::Error> {
         let user_agent = format!("ring-desktop/{VERSION} (linux)");
         let client = Client::new(&options.api_url, None, &user_agent)?;
+        let (frames, pictures) = Frames::new();
         let app = App(Rc::new(Inner {
             gtk: gtk.clone(),
             options,
@@ -206,6 +251,16 @@ impl App {
             active: RefCell::new(None),
             media: RefCell::new(None),
             media_generation: Cell::new(0),
+            camera: RefCell::new(None),
+            camera_in: Cell::new(None),
+            camera_busy: Cell::new(false),
+            frames,
+            awake: Cell::new(None),
+            offered_here: RefCell::new(None),
+            offered_away: RefCell::new(None),
+            offer_ids: Cell::new(0),
+            link: RefCell::new(None),
+            video_offered: Cell::new(false),
             incoming: RefCell::new(HashMap::new()),
             handled: RefCell::new(HashSet::new()),
             live: RefCell::new(HashMap::new()),
@@ -218,6 +273,7 @@ impl App {
             notice_ids: Cell::new(0),
         }));
         INSTANCE.with(|i| i.replace(Some(app.clone())));
+        app.draw_pictures(pictures);
         Ok(app)
     }
 
@@ -257,6 +313,15 @@ impl App {
 
     pub fn meta(&self) -> Option<Meta> {
         self.0.meta.borrow().clone()
+    }
+
+    /// Whether the server knows about something newer than the first v1 (`ring_proto::features`).
+    fn server_has(&self, feature: &str) -> bool {
+        self.0
+            .meta
+            .borrow()
+            .as_ref()
+            .is_some_and(|meta| meta.features.iter().any(|f| f == feature))
     }
 
     pub fn config(&self) -> Config {
@@ -444,6 +509,14 @@ impl App {
             if let Ok(meta) = runtime::run(async move { client.meta().await }).await {
                 app.window().home.settings.set_voices(&meta.voices);
                 app.0.meta.replace(Some(meta));
+                let had_video = app.0.video_offered.replace(app.has_video());
+                app.window()
+                    .call
+                    .set_features(app.has_video(), app.server_has(features::HANDOFF));
+                if had_video != app.has_video() {
+                    // The rows have, or lose, their Video call button.
+                    app.refresh_recents();
+                }
             }
         });
     }
@@ -463,6 +536,7 @@ impl App {
             window.close();
         }
         self.0.sounds.stop_ringtone();
+        self.drop_offers();
         self.0.me.replace(None);
         self.0.live.borrow_mut().clear();
         self.0.handled.borrow_mut().clear();
@@ -760,6 +834,9 @@ impl App {
             Update::Connected => {
                 self.set_online(true);
                 self.reconcile();
+                // Ring runs for weeks at a time, and the server can learn something in between.
+                self.load_meta();
+                self.follow_waiting_link();
             }
             Update::Disconnected {
                 reason,
@@ -794,8 +871,18 @@ impl App {
                 ..
             } => self.ringing_stopped(&ringid, &invitation_id, reason),
             Event::CallHandoff {
-                ringid, device_id, ..
-            } => self.handoff(&ringid, &device_id),
+                ringid,
+                device_id,
+                device,
+            } => {
+                self.drop_offers_of(&ringid);
+                self.handoff(&ringid, &device_id, device);
+            }
+            Event::CallHandoffOffered { call, offer } => {
+                self.call_changed(call.clone());
+                self.handoff_offered(&call, offer);
+            }
+            Event::CallHandoffWithdrawn { ringid, by } => self.handoff_withdrawn(&ringid, &by),
             Event::TranscriptEntry { ringid, entry, .. } => {
                 if self.active_ringid().as_deref() == Some(ringid.as_str()) {
                     self.window().call.add_entry(&entry);
@@ -854,15 +941,15 @@ impl App {
                         app.0.live.borrow_mut().remove(&ringid);
                         app.close_incoming_for_call(&ringid);
                     }
-                    if let Some(ringid) = app.active_ringid() {
-                        if !live.contains(&ringid) {
-                            let client = app.client();
-                            let id = ringid.clone();
-                            let ended = runtime::run(async move { client.call(&id).await })
-                                .await
-                                .ok();
-                            app.end_local_call(ended, true);
-                        }
+                    if let Some(ringid) = app.active_ringid()
+                        && !live.contains(&ringid)
+                    {
+                        let client = app.client();
+                        let id = ringid.clone();
+                        let ended = runtime::run(async move { client.call(&id).await })
+                            .await
+                            .ok();
+                        app.end_local_call(ended, true);
                     }
                     let me = app.my_uuid();
                     // The server says this device still carries a live call the app has no
@@ -885,10 +972,10 @@ impl App {
                         .map(|call| call.ringid.clone());
                     for call in page.items {
                         app.call_changed(call.clone());
-                        if let Some(invitation) = call.ringing_invitation_for(&me).cloned() {
-                            if !invitation.silenced {
-                                app.ring(&call, &invitation);
-                            }
+                        if let Some(invitation) = call.ringing_invitation_for(&me).cloned()
+                            && !invitation.silenced
+                        {
+                            app.ring(&call, &invitation);
                         }
                     }
                     if let Some(ringid) = carried {
@@ -1129,9 +1216,13 @@ impl App {
             &self.0.gtk,
             Note {
                 id: format!("call-{}", invitation.invitation_id),
-                title: format!("{} is calling", caller.label()),
+                title: calling_title(caller, call.video),
                 body,
-                kind: NoteKind::IncomingCall,
+                kind: if call.video {
+                    NoteKind::IncomingVideoCall
+                } else {
+                    NoteKind::IncomingCall
+                },
                 target: invitation.invitation_id.clone(),
             },
         );
@@ -1223,22 +1314,32 @@ impl App {
         self.schedule_recents_refresh();
     }
 
-    /// Accept in the incoming window. Until this device agrees to the recording notice, the
-    /// notice comes first, over that window; "Not now" leaves the call ringing.
-    pub fn answer(&self, invitation_id: &str) {
+    /// Accept in the incoming window, with the camera on when `camera`. Until this device agrees
+    /// to the recording notice, the notice comes first, over that window; "Not now" leaves the
+    /// call ringing.
+    pub fn answer(&self, invitation_id: &str, camera: bool) {
         let ringing = self.0.incoming.borrow().contains_key(invitation_id);
         if ringing
-            && self.hold_for_recording_notice(NoticeAction::Answer(invitation_id.to_string()))
+            && self
+                .hold_for_recording_notice(NoticeAction::Answer(invitation_id.to_string(), camera))
         {
             return;
         }
-        self.accept(invitation_id);
+        self.accept(invitation_id, camera);
     }
 
     /// Answers a ring: a notification's Answer button, or the incoming window once the notice
-    /// allows it. Before this device agrees to the recording notice, the call goes ahead with the
-    /// microphone held (`begin_call`).
-    pub fn accept(&self, invitation_id: &str) {
+    /// allows it. `camera` turns the camera on, and only counts for a ring that said it was a
+    /// video call. Before this device agrees to the recording notice, the call goes ahead with
+    /// the microphone and camera held (`begin_call`).
+    pub fn accept(&self, invitation_id: &str, camera: bool) {
+        let camera = camera
+            && self
+                .0
+                .incoming
+                .borrow()
+                .get(invitation_id)
+                .is_some_and(IncomingWindow::video);
         let Some((ringid, invitation_id)) = self.incoming_call_ids(invitation_id) else {
             self.toast("That call is no longer ringing.");
             return;
@@ -1259,7 +1360,14 @@ impl App {
             };
             let id = ringid.clone();
             match runtime::run(async move { client.accept(&id, &req).await }).await {
-                Ok(answer) => app.begin_call(answer.call, answer.media),
+                Ok(answer) => app.begin_call(
+                    answer.call,
+                    answer.media,
+                    Start {
+                        muted: false,
+                        camera,
+                    },
+                ),
                 Err(err) if err.code() == codes::INVITATION_NOT_RINGING => {
                     app.toast("That call was answered on another device.")
                 }
@@ -1282,10 +1390,9 @@ impl App {
         };
         glib::spawn_future_local(async move {
             if let Err(err) = runtime::run(async move { client.decline(&ringid, &req).await }).await
+                && err.code() != codes::INVITATION_NOT_RINGING
             {
-                if err.code() != codes::INVITATION_NOT_RINGING {
-                    app.error(&err);
-                }
+                app.error(&err);
             }
         });
     }
@@ -1302,10 +1409,9 @@ impl App {
             let id = invitation_id.clone();
             if let Err(err) =
                 runtime::run(async move { client.silence(&ringid, Some(&id)).await }).await
+                && err.code() != codes::INVITATION_NOT_RINGING
             {
-                if err.code() != codes::INVITATION_NOT_RINGING {
-                    app.error(&err);
-                }
+                app.error(&err);
             }
         });
     }
@@ -1331,12 +1437,21 @@ impl App {
     }
 
     pub fn start_call(&self, to: String) {
+        self.place_call(to, false);
+    }
+
+    /// Rings as a video call, with this computer's camera on.
+    pub fn start_video_call(&self, to: String) {
+        self.place_call(to, true);
+    }
+
+    fn place_call(&self, to: String, video: bool) {
         if self.has_active_call() {
             self.toast("Hang up before starting another call, or add them to this one.");
             self.window().show(Page::Call);
             return;
         }
-        if self.hold_for_recording_notice(NoticeAction::Place(to.clone())) {
+        if self.hold_for_recording_notice(NoticeAction::Place(to.clone(), video)) {
             return;
         }
         let client = self.client();
@@ -1347,10 +1462,18 @@ impl App {
         glib::spawn_future_local(async move {
             let req = CreateCall {
                 to,
+                video,
                 ..Default::default()
             };
             match runtime::run(async move { client.create_call(&req, None).await }).await {
-                Ok(created) => app.begin_call(created.call, created.media),
+                Ok(created) => app.begin_call(
+                    created.call,
+                    created.media,
+                    Start {
+                        muted: false,
+                        camera: video,
+                    },
+                ),
                 Err(err) => {
                     app.error(&err);
                     app.window().show(Page::Home);
@@ -1363,15 +1486,17 @@ impl App {
     ///
     /// A call that connects before this device agreed to the recording notice (answered from a
     /// notification, or rejoined after a restart; placing, answering in the incoming window and
-    /// switching here ask first) joins with the microphone held, so none of this person's audio
-    /// reaches the room, the recording or the transcription, and the notice shows over it.
-    fn begin_call(&self, call: Call, media: Option<MediaGrant>) {
+    /// switching here ask first) joins with the microphone and camera held, so none of this
+    /// person's audio reaches the room, the recording or the transcription, and the notice shows
+    /// over it.
+    fn begin_call(&self, call: Call, media: Option<MediaGrant>, start: Start) {
         let me = self.my_uuid();
         let held = self.needs_recording_notice();
         self.0.active.replace(Some(ActiveCall {
             call: call.clone(),
             identity: media.as_ref().map(|m| m.identity.clone()),
-            muted: false,
+            muted: start.muted,
+            camera: start.camera && call.state != CallState::Voicemail,
             held,
             rejoining: false,
             rejoins: 0,
@@ -1499,6 +1624,7 @@ impl App {
                 active.call = call.clone();
                 previous
             });
+        self.keep_offers_of(&call);
         if let Some(previous) = previous {
             let still_here = call.state != CallState::Ended
                 && call
@@ -1509,6 +1635,10 @@ impl App {
                 self.window().call.update(&call);
                 self.window().home.set_return_to_call(Some(&call), &me);
                 self.sync_call_sounds(Some(previous), &call);
+                if call.state == CallState::Voicemail {
+                    // A message is sound only.
+                    self.set_camera(false);
+                }
             } else {
                 self.end_local_call(Some(call), true);
             }
@@ -1518,20 +1648,36 @@ impl App {
 
     /// A call this account is on, carried by another of its devices.
     fn call_elsewhere(&self) -> Option<(Call, DeviceRef)> {
-        let me = self.my_uuid();
-        let my_device = self.my_device_id();
-        let here = self.active_ringid();
         self.0.live.borrow().values().find_map(|call| {
-            if call.state != CallState::Active || Some(&call.ringid) == here.as_ref() {
+            if call.state != CallState::Active {
                 return None;
             }
-            let mine = call
-                .participants
-                .iter()
-                .find(|p| p.account.uuid == me && p.state == ParticipantState::Joined)?;
-            let device = mine.device.as_ref()?;
-            (device.device_id != my_device).then(|| (call.clone(), device.clone()))
+            let device = self.carried_elsewhere(call)?;
+            Some((call.clone(), device))
         })
+    }
+
+    /// The other device of this account that carries `call`, while the call can come from there.
+    pub fn carried_elsewhere(&self, call: &Call) -> Option<DeviceRef> {
+        if !matches!(call.state, CallState::Ringing | CallState::Active)
+            || self.active_ringid().as_deref() == Some(call.ringid.as_str())
+        {
+            return None;
+        }
+        let me = self.my_uuid();
+        let mine = call
+            .participants
+            .iter()
+            .find(|p| p.account.uuid == me && p.state == ParticipantState::Joined)?;
+        mine.device
+            .clone()
+            .filter(|device| device.device_id != self.my_device_id())
+    }
+
+    /// The live call `ringid` is on another of this account's devices, from where it can come.
+    fn can_switch_here(&self, ringid: &str) -> bool {
+        let call = self.0.live.borrow().get(ringid).cloned();
+        call.is_some_and(|call| self.carried_elsewhere(&call).is_some())
     }
 
     /// The banner offered when this account is on a call on another device.
@@ -1580,6 +1726,8 @@ impl App {
         };
         self.0.sounds.stop_ringback();
         self.drop_media();
+        self.sync_camera();
+        self.drop_offers_of(&active.call.ringid);
         if audible {
             self.0.sounds.play(Cue::Ended);
         }
@@ -1640,7 +1788,10 @@ impl App {
         let app = self.clone();
         glib::spawn_future_local(async move {
             match runtime::run(async move { client.media(&ringid).await }).await {
-                Ok(answer) => app.begin_call(answer.call, answer.media),
+                // Muted, and with the camera on, as it was on the other device.
+                Ok(answer) => {
+                    app.begin_call(answer.call, answer.media, Start::from(answer.handoff))
+                }
                 Err(err) => app.error(&err),
             }
         });
@@ -1664,22 +1815,22 @@ impl App {
                 return;
             }
             match result {
-                Ok(answer) => app.begin_call(answer.call, answer.media),
+                Ok(answer) => app.begin_call(answer.call, answer.media, Start::default()),
                 Err(err) => tracing::warn!("could not rejoin call {ringid}: {err}"),
             }
         });
     }
 
-    fn handoff(&self, ringid: &str, device_id: &str) {
+    /// The call this device carried is on another device now. `device` names it; older servers
+    /// do not send it.
+    fn handoff(&self, ringid: &str, device_id: &str, device: Option<DeviceRef>) {
         if self.active_ringid().as_deref() != Some(ringid) || device_id == self.my_device_id() {
             return;
         }
-        let known = self
-            .0
-            .active
-            .borrow()
-            .as_ref()
-            .and_then(|a| device_in(&a.call, device_id));
+        let known = device.or_else(|| {
+            let active = self.0.active.borrow();
+            active.as_ref().and_then(|a| device_in(&a.call, device_id))
+        });
         self.end_local_call(None, false);
         if let Some(device) = &known {
             self.show_moved(Some(device));
@@ -1740,6 +1891,10 @@ impl App {
             input_device: config.input_device.filter(|id| !id.is_empty()),
             output_device: config.output_device.filter(|id| !id.is_empty()),
             muted,
+            frames: Some({
+                let frames = self.0.frames.clone();
+                Arc::new(move |identity: &str, frame| frames.put(identity, frame))
+            }),
         };
         self.window().call.set_media_state(&MediaState::Connecting);
         let app = self.clone();
@@ -1760,6 +1915,9 @@ impl App {
                     }
                     app.0.media.replace(Some(media));
                     app.window().call.set_media_state(&MediaState::Connected);
+                    // The room says again whose cameras are on, and has to get this one.
+                    app.window().call.forget_remote_cameras();
+                    app.sync_camera();
                     while let Some(event) = events.recv().await {
                         if app.0.media_generation.get() != generation {
                             break;
@@ -1803,6 +1961,7 @@ impl App {
             MediaEvent::ActiveSpeakers { identities } => view.set_speaking(&identities),
             MediaEvent::LocalLevel { level } => view.set_level(level),
             MediaEvent::RemoteMuted { identity, muted } => view.set_remote_muted(&identity, muted),
+            MediaEvent::Camera { identity, on } => view.set_remote_camera(&identity, on),
             MediaEvent::ParticipantJoined { .. } | MediaEvent::ParticipantLeft { .. } => {}
         }
     }
@@ -1874,7 +2033,7 @@ impl App {
                     if let Some(active) = app.0.active.borrow_mut().as_mut() {
                         active.call = call;
                     }
-                    app.handoff(&ringid, &device_id);
+                    app.handoff(&ringid, &device_id, None);
                 }
                 Ok(Rejoin::Over(call)) => app.end_local_call(Some(call), true),
                 Err(err) => {
@@ -1908,6 +2067,7 @@ impl App {
     }
 
     fn drop_media_only(&self) {
+        self.0.camera_in.set(None);
         if let Some(media) = self.0.media.take() {
             runtime::spawn(async move { media.disconnect().await });
         }
@@ -1946,7 +2106,7 @@ impl App {
             .is_none_or(|a| a.muted || a.held)
     }
 
-    /// Applies the person's mute and the notice's hold to the call audio and the mute control.
+    /// Applies the person's mute and the notice's hold to the call audio and the controls.
     fn apply_microphone(&self) {
         let Some(held) = self.0.active.borrow().as_ref().map(|a| a.held) else {
             return;
@@ -1957,8 +2117,9 @@ impl App {
             media.set_muted(off);
         }
         let view = self.window().call;
-        view.set_mic_held(held);
+        view.set_held(held);
         view.set_muted(off);
+        self.sync_camera();
     }
 
     /// Chooses the microphone (`None` follows the system default) and switches a live call to it.
@@ -1969,10 +2130,10 @@ impl App {
         }
         let _guard = runtime::enter();
         let target = id.or_else(|| default_device(ring_core::media::input_devices()));
-        if let (Some(media), Some(id)) = (self.0.media.borrow().as_ref(), target) {
-            if let Err(err) = media.set_input_device(&id) {
-                self.error(&err);
-            }
+        if let (Some(media), Some(id)) = (self.0.media.borrow().as_ref(), target)
+            && let Err(err) = media.set_input_device(&id)
+        {
+            self.error(&err);
         }
     }
 
@@ -1984,10 +2145,10 @@ impl App {
         }
         let _guard = runtime::enter();
         let target = id.or_else(|| default_device(ring_core::media::output_devices()));
-        if let (Some(media), Some(id)) = (self.0.media.borrow().as_ref(), target) {
-            if let Err(err) = media.set_output_device(&id) {
-                self.error(&err);
-            }
+        if let (Some(media), Some(id)) = (self.0.media.borrow().as_ref(), target)
+            && let Err(err) = media.set_output_device(&id)
+        {
+            self.error(&err);
         }
     }
 
@@ -2035,7 +2196,7 @@ impl App {
         let dialog = NoticeDialog::new(id, action.context(live), action.not_now_tip(live));
         // Answering shows it over the ringing window that was answered; the rest over Ring's.
         let ringing = match &action {
-            NoticeAction::Answer(invitation_id) => self
+            NoticeAction::Answer(invitation_id, _) => self
                 .0
                 .incoming
                 .borrow()
@@ -2114,19 +2275,16 @@ impl App {
             self.apply_microphone();
         }
         match notice.action {
-            NoticeAction::Place(to) => self.start_call(to),
-            NoticeAction::Answer(invitation_id) => {
+            NoticeAction::Place(to, video) => self.place_call(to, video),
+            NoticeAction::Answer(invitation_id, camera) => {
                 // Only while it still rings.
                 let ringing = self.0.incoming.borrow().contains_key(&invitation_id);
                 if ringing {
-                    self.accept(&invitation_id);
+                    self.accept(&invitation_id, camera);
                 }
             }
             NoticeAction::SwitchHere(ringid) => {
-                let elsewhere = self
-                    .call_elsewhere()
-                    .is_some_and(|(call, _)| call.ringid == ringid);
-                if elsewhere {
+                if self.can_switch_here(&ringid) {
                     self.switch_here(ringid);
                 }
             }
@@ -2157,12 +2315,10 @@ impl App {
     fn drop_stale_recording_notice(&self) {
         let action = self.0.notice.borrow().as_ref().map(|n| n.action.clone());
         let stale = match action {
-            Some(NoticeAction::Answer(invitation_id)) => {
+            Some(NoticeAction::Answer(invitation_id, _)) => {
                 !self.0.incoming.borrow().contains_key(&invitation_id)
             }
-            Some(NoticeAction::SwitchHere(ringid)) => self
-                .call_elsewhere()
-                .is_none_or(|(call, _)| call.ringid != ringid),
+            Some(NoticeAction::SwitchHere(ringid)) => !self.can_switch_here(&ringid),
             _ => false,
         };
         if !stale {
@@ -2241,6 +2397,10 @@ impl App {
                     self.present();
                 }
             }
+            "handoff" => {
+                // The question waits over the main window.
+                self.present();
+            }
             "voicemail" => {
                 self.present();
                 self.window().home.select_section("voicemail");
@@ -2283,7 +2443,31 @@ pub fn install_actions(gtk_app: &adw::Application) {
     let action = gio::SimpleAction::new("answer-call", string);
     action.connect_activate(|_, param| {
         if let (Some(app), Some(id)) = (App::try_get(), param.and_then(|p| p.str())) {
-            app.accept(id);
+            app.accept(id, true);
+        }
+    });
+    gtk_app.add_action(&action);
+
+    let action = gio::SimpleAction::new("answer-call-without-video", string);
+    action.connect_activate(|_, param| {
+        if let (Some(app), Some(id)) = (App::try_get(), param.and_then(|p| p.str())) {
+            app.accept(id, false);
+        }
+    });
+    gtk_app.add_action(&action);
+
+    let action = gio::SimpleAction::new("take-call", string);
+    action.connect_activate(|_, param| {
+        if let (Some(app), Some(ringid)) = (App::try_get(), param.and_then(|p| p.str())) {
+            app.take_call(ringid);
+        }
+    });
+    gtk_app.add_action(&action);
+
+    let action = gio::SimpleAction::new("refuse-handoff", string);
+    action.connect_activate(|_, param| {
+        if let (Some(app), Some(ringid)) = (App::try_get(), param.and_then(|p| p.str())) {
+            app.refuse_handoff(ringid);
         }
     });
     gtk_app.add_action(&action);

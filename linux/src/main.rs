@@ -1,12 +1,14 @@
-//! Silicon Ring for Linux: voice calls between carbons and silicons.
+//! Silicon Ring for Linux: voice and video calls between carbons and silicons.
 //!
 //! A GTK4/libadwaita app on top of `ring-core`. It keeps running in the background while signed
 //! in so the realtime connection can ring this computer, and it sends no telemetry.
 
 mod app;
 mod autostart;
+mod camera;
 mod config;
 mod fonts;
+mod frames;
 mod notify;
 mod runtime;
 mod secret;
@@ -40,7 +42,8 @@ fn main() -> glib::ExitCode {
 
     let gtk_app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::empty())
+        // Links to a call: `com.teamofsilicons.ring:/call/<ringid>`.
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     gtk_app.add_main_option(
         "background",
@@ -75,6 +78,14 @@ fn main() -> glib::ExitCode {
         None,
     );
     gtk_app.add_main_option(
+        "media-plugins",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::None,
+        "List the GStreamer plugins Ring uses for sounds and the camera, then exit",
+        None,
+    );
+    gtk_app.add_main_option(
         "version",
         glib::Char::from(b'V'),
         glib::OptionFlags::NONE,
@@ -95,6 +106,9 @@ fn main() -> glib::ExitCode {
             }
             if options.contains("audio-devices") {
                 return ControlFlow::Break(print_audio_devices());
+            }
+            if options.contains("media-plugins") {
+                return ControlFlow::Break(print_media_plugins());
             }
             // Registering below runs `startup`, which reads these, so they are set first.
             let wants_background = options.contains("background");
@@ -150,6 +164,15 @@ fn main() -> glib::ExitCode {
     }
 
     let first_activation = Rc::new(Cell::new(true));
+    {
+        let first_activation = first_activation.clone();
+        gtk_app.connect_open(move |_, links, _| {
+            first_activation.set(false);
+            if let (Some(app), Some(link)) = (app::App::try_get(), links.first()) {
+                app.open_link(&link.uri());
+            }
+        });
+    }
     gtk_app.connect_activate(move |_| {
         let Some(app) = app::App::try_get() else {
             return;
@@ -188,6 +211,42 @@ fn print_audio_devices() -> glib::ExitCode {
             Err(err) => {
                 ok = false;
                 println!("  unavailable: {err}");
+            }
+        }
+    }
+    if ok {
+        glib::ExitCode::SUCCESS
+    } else {
+        glib::ExitCode::FAILURE
+    }
+}
+
+/// `--media-plugins`: where each part of GStreamer that Ring uses comes from. It fails when one is
+/// missing or does not load, which is how `package.sh` checks the AppImage.
+fn print_media_plugins() -> glib::ExitCode {
+    use gst::prelude::*;
+
+    if !camera::initialized() {
+        println!("GStreamer did not start");
+        return glib::ExitCode::FAILURE;
+    }
+    println!("{}", gst::version_string());
+    let registry = gst::Registry::get();
+    let mut ok = true;
+    for (title, features) in [("Sounds", sound::FEATURES), ("Camera", camera::FEATURES)] {
+        println!("{title}:");
+        for name in features {
+            let file = registry
+                .lookup_feature(name)
+                .and_then(|feature| feature.load().ok())
+                .and_then(|feature| feature.plugin())
+                .and_then(|plugin| plugin.filename());
+            match file {
+                Some(file) => println!("  {name}  [{}]", file.display()),
+                None => {
+                    ok = false;
+                    println!("  {name}  missing");
+                }
             }
         }
     }
