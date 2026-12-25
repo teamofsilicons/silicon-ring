@@ -1,5 +1,7 @@
 # Ring for Android
 
+Last updated: 2026-12-26
+
 Kotlin + Jetpack Compose, one module (`:app`), `com.teamofsilicons.ring`, minSdk 26, target 36.
 Calls ring through FCM high-priority data messages and Jetpack Telecom (`core-telecom`), with a
 `phoneCall` foreground service and a CallStyle full-screen notification. Media is LiveKit Android
@@ -37,6 +39,25 @@ Outputs: `app/build/outputs/apk/debug/app-debug.apk` and `app/build/outputs/apk/
 
 Change it in Settings > About > Server, or on the sign-in screen by tapping the Ring mark five
 times. A session belongs to one server, so changing it signs out.
+
+The addresses are build settings in `app/build.gradle.kts`: the server, and the Accounts and privacy pages.
+
+## How it works
+
+| Folder in `app/src/main/java/com/teamofsilicons/ring` | What it does |
+|---|---|
+| `data/` | the API client, the live connection, the saved session and settings |
+| `call/` | the call itself: Telecom, the foreground service, sound and camera |
+| `push/` | wakes the app through FCM when a call comes in |
+| `auth/` | sign-in with Silicon Accounts in the browser |
+| `ui/` | the screens |
+
+## Where data is kept
+
+- The Ring session: the app's private preferences (`ring-session`), encrypted with a key from the Android
+  Keystore.
+- Settings: the private preferences `ring-prefs`.
+- Calls, transcripts and voicemail stay on the server.
 
 ## On a physical phone
 

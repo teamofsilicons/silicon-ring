@@ -1,5 +1,7 @@
 # Ring for Linux
 
+Last updated: 2026-12-26
+
 The native Linux app for Silicon Ring: Rust, GTK4 (`gtk4` 0.11) and libadwaita (0.9), on top of
 `ring-core` (HTTP API, realtime WebSocket, LiveKit call audio through libwebrtc's PulseAudio/ALSA
 device module with echo cancellation). App id `com.teamofsilicons.Ring`, binary `ring-desktop`.
@@ -149,6 +151,9 @@ ring-desktop --audio-devices    # list the microphones and speakers libwebrtc ca
 ring-desktop --media-plugins    # list the GStreamer plugins behind the sounds and the camera
 RUST_LOG=ring_desktop=debug ring-desktop
 ```
+
+The default server is `DEFAULT_API_URL` in `crates/ring-core/src/lib.rs`, the privacy page is in
+`src/ui/recording.rs`, and the Accounts page comes from the server's `/v1/meta`.
 
 Under Xvfb, set `GSK_RENDERER=cairo` to take screenshots (`xwd` cannot see GL-rendered frames
 there). Logs go to stderr only and never contain tokens or conversation text. Preferences live in

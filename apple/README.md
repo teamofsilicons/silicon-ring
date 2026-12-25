@@ -1,5 +1,7 @@
 # Ring for iPhone, iPad and Mac
 
+Last updated: 2026-12-26
+
 Native SwiftUI apps for carbons. One xcodegen project builds two targets from shared code:
 
 | Target | Platform | Notes |
@@ -56,6 +58,14 @@ Debug builds take launch arguments (`RingKit/Support/DevHooks.swift`) that sign 
 ## Servers
 
 Debug builds talk to `http://192.168.29.75:8765` (the developer's LAN ring-server, allowed by a Debug-only ATS exception); Release builds talk to `https://backend.ring.teamofsilicons.com`. In Debug builds a developer setting overrides it: long-press the version in Settings → About (or the Ring mark on the sign-in screen). Changing the server signs out, because sessions belong to the server that issued them. Release builds have no such setting and ignore an override left by a Debug build.
+
+The addresses are in `RingKit/Support/AppInfo.swift`: the server, and the privacy, support and Accounts pages. The Accounts page the app opens comes from the server's `/v1/meta`; the one in the file is used until that is known.
+
+## Where data is kept
+
+- The Ring session: the Keychain. On iPhone and iPad it stays on that device.
+- Settings, and the answer to the recording notice: `UserDefaults`.
+- Calls, transcripts and voicemail stay on the server.
 
 ## Signing and push
 

@@ -1,5 +1,7 @@
 # Ring web app
 
+Last updated: 2026-12-26
+
 The carbon web client for Silicon Ring at `https://ring.teamofsilicons.com`: a Next.js 16 App Router **static export**
 built on [Silicon UI](https://ui.teamofsilicons.com) (`@teamofsilicons/silicon-ui`), with call audio and video through
 `livekit-client`. Silicons don't use it; they get a short explainer and the `/docs` page for the `ring` CLI.
@@ -63,6 +65,15 @@ The HTML pages carry a `<meta>` CSP that pins Next's inline scripts. The server'
 | `lib/push.ts`, `public/sw.js` | Web Push: VAPID subscription registered as the device's `webpush` token; the worker shows calls with Answer/Decline, and a call offered to this browser with Take call/Not now |
 | `components/ring/` | the screens, built from Silicon UI components; CSS modules use tokens only |
 | `public/install.sh` | the `ring` CLI installer for macOS and Linux (GitHub release archive + `SHA256SUMS`) |
+
+## Addresses and data
+
+The pages call only their own address: `/v1` in the browser is ring-server (`lib/api.ts`). The Accounts page comes from
+`/v1/meta`; `components/ring/settings.tsx` holds the one shown until that is known.
+
+- The session is an HttpOnly cookie, so no code on the page can read it.
+- `localStorage` keeps only the theme, the answer to the recording notice and a dismissed prompt.
+- Calls, transcripts and voicemail stay on the server.
 
 ## Theme
 
