@@ -43,11 +43,10 @@ async fn run(supervisor: &Supervisor, dir: &Path, from_key: &str, to_key: &str) 
     // The WAV will be deleted, so the copy has to play back to its full length first.
     let made = blocking(move || {
         let made = compress::wav_file(&from)?;
-        let bytes = std::fs::metadata(&from)?.len().saturating_sub(44);
+        let bytes = compress::full_length(&from)?;
         compress::to_wav(&made, &copy)?;
         let played = std::fs::metadata(&copy)?.len().saturating_sub(44);
-        // Synthesised voicemail comes back at twice its rate.
-        if played != bytes && played != bytes * 2 {
+        if played != bytes {
             bail!("the compressed copy holds {played} bytes of audio, not {bytes}");
         }
         std::fs::remove_file(&copy)?;

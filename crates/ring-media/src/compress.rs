@@ -37,25 +37,17 @@ const VAD_FRAME: usize = (RECORD_RATE as u128 * TICK.as_millis() / 1000) as usiz
 const CHUNK: usize = 50;
 /// A decoder needs 80 ms before the point it seeks to.
 const ROLL_PACKETS: i16 = 2;
+/// Samples on either side that a sample between two others is worked out from. Enough to keep
+/// speech clean up to 7 kHz of a 16 kHz recording.
+const REACH: usize = 16;
 
 /// Compresses a WAV written by [`crate::audio`] into an `.m4a` beside it and returns its path.
 /// Blocking, and a minute of audio takes tens of milliseconds: run it on a blocking thread.
 pub fn wav_file(wav: &Path) -> Result<PathBuf> {
     lower_priority();
     let out = wav.with_extension(EXTENSION);
-    let (rate, pcm) = open_wav(wav)?;
-    // Synthesised voicemail is 24 kHz; each of its samples is played twice as long.
-    let repeat = match RECORD_RATE.checked_div(rate) {
-        Some(n) if n > 0 && rate * n == RECORD_RATE => n as usize,
-        _ => bail!("cannot compress {rate} Hz audio"),
-    };
-    let mut frames = Frames {
-        pcm,
-        repeat,
-        previous: 0,
-        samples: 0,
-        vad: Vad::new()?,
-    };
+    let (times, pcm) = open_wav(wav)?;
+    let mut frames = Frames::new(pcm, times)?;
     let mut encoder = Encoder::new(BITRATE, COMPLEXITY)?;
     let skip = encoder.lookahead()?;
     let mut packets = Packets::default();
@@ -100,34 +92,73 @@ pub fn wav_file(wav: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// The packets' worth of audio in a WAV, at [`RECORD_RATE`].
+/// The packets' worth of audio in a WAV, at [`RECORD_RATE`]. The first recordings were 16 kHz and
+/// synthesised voicemail is 24 kHz: the samples missing between theirs are worked out with a
+/// windowed sinc, which adds no sound that was not there.
 struct Frames<R> {
     pcm: R,
-    /// How many times each sample is played to reach that rate.
-    repeat: usize,
-    previous: i16,
-    /// Samples read, at [`RECORD_RATE`].
+    /// What each sample around a new one counts for, for every new sample from one read to the
+    /// next. The first of these is the read sample itself.
+    weights: Vec<[f32; 2 * REACH]>,
+    /// Samples read and still needed: `REACH - 1` that were played, then those to play.
+    window: Vec<i16>,
+    /// Samples played, at [`RECORD_RATE`].
     samples: u64,
     vad: Vad,
 }
 
 impl<R: Read> Frames<R> {
+    fn new(pcm: R, times: usize) -> Result<Self> {
+        let weights = (0..times)
+            .map(|step| {
+                let mut weights = [0.0; 2 * REACH];
+                for (i, weight) in weights.iter_mut().enumerate() {
+                    let away = i as f32 - (REACH - 1) as f32 - step as f32 / times as f32;
+                    let x = std::f32::consts::PI * away;
+                    let sinc = if away == 0.0 { 1.0 } else { x.sin() / x };
+                    *weight = sinc * (x / (2 * REACH) as f32).cos().powi(2);
+                }
+                let sum: f32 = weights.iter().sum();
+                weights.map(|weight| weight / sum)
+            })
+            .collect();
+        Ok(Self {
+            pcm,
+            weights,
+            window: vec![0; REACH - 1],
+            samples: 0,
+            vad: Vad::new()?,
+        })
+    }
+
     /// The next frame, filled up with silence at the end, and whether someone speaks in it.
     fn next(&mut self) -> Result<Option<(Vec<i16>, bool)>> {
-        let mut bytes = [0u8; FRAME * 2];
-        let read = read_full(&mut self.pcm, &mut bytes[..FRAME / self.repeat * 2])? / 2;
-        if read == 0 {
+        let times = self.weights.len();
+        let full = REACH - 1 + FRAME / times + REACH;
+        let mut bytes = vec![0u8; (full - self.window.len()) * 2];
+        let read = read_full(&mut self.pcm, &mut bytes)? / 2 * 2;
+        let pairs = bytes[..read].as_chunks::<2>().0;
+        self.window
+            .extend(pairs.iter().map(|pair| i16::from_le_bytes(*pair)));
+        let held = self.window.len();
+        let play = (held - (REACH - 1)).min(FRAME / times);
+        if play == 0 {
             return Ok(None);
         }
         let mut frame = Vec::with_capacity(FRAME);
-        for pair in bytes[..read * 2].as_chunks::<2>().0 {
-            let (from, to) = (self.previous as i32, i16::from_le_bytes(*pair) as i32);
-            // Straight lines between the samples, which is enough for a doubled rate.
-            for step in 1..=self.repeat as i32 {
-                frame.push((from + (to - from) * step / self.repeat as i32) as i16);
+        if times == 1 {
+            frame.extend_from_slice(&self.window[REACH - 1..][..play]);
+        } else {
+            self.window.resize(full, 0);
+            for around in self.window.windows(2 * REACH).take(play) {
+                for weights in &self.weights {
+                    let sum: f32 = around.iter().zip(weights).map(|(s, w)| *s as f32 * w).sum();
+                    frame.push(sum.round() as i16);
+                }
             }
-            self.previous = to as i16;
+            self.window.truncate(held);
         }
+        self.window.drain(..play);
         self.samples += frame.len() as u64;
         frame.resize(FRAME, 0);
         let mut speech = false;
@@ -218,9 +249,16 @@ fn child<'a>(mut boxes: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     None
 }
 
-/// The rate and the samples of a WAV this service wrote. The length comes from the file, not its
-/// header, so a recording past WAV's 4 GB limit is still compressed whole.
-fn open_wav(path: &Path) -> Result<(u32, impl Read)> {
+/// The bytes of audio in a WAV once it is at [`RECORD_RATE`], which its compressed copy must play.
+pub fn full_length(wav: &Path) -> Result<u64> {
+    let (times, _) = open_wav(wav)?;
+    Ok((std::fs::metadata(wav)?.len() - 44) / 2 * 2 * times as u64)
+}
+
+/// How many times [`RECORD_RATE`] is the rate of a WAV this service wrote, and its samples. The
+/// length comes from the file, not its header, so a recording past WAV's 4 GB limit is still
+/// compressed whole.
+fn open_wav(path: &Path) -> Result<(usize, impl Read)> {
     let mut file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut header = [0u8; 44];
     file.read_exact(&mut header)
@@ -230,7 +268,11 @@ fn open_wav(path: &Path) -> Result<(u32, impl Read)> {
         bail!("{} is not a recording", path.display());
     }
     let rate = u32::from_le_bytes(header[24..28].try_into()?);
-    Ok((rate, BufReader::with_capacity(1 << 16, file)))
+    let times = match RECORD_RATE.checked_div(rate) {
+        Some(n) if n > 0 && rate * n == RECORD_RATE => n as usize,
+        _ => bail!("cannot compress {rate} Hz audio"),
+    };
+    Ok((times, BufReader::with_capacity(1 << 16, file)))
 }
 
 fn read_full(from: &mut impl Read, into: &mut [u8]) -> Result<usize> {
@@ -500,6 +542,52 @@ mod tests {
     fn synthesised_speech_at_half_the_rate_keeps_its_length() {
         let file = compress("half", &tone(24_000, 2.0), 24_000);
         assert_eq!(word(&after(&file, b"mvhd")[16..]), 96_000);
+    }
+
+    /// The strength of one pitch in some audio.
+    fn strength(samples: &[i16], hz: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, s) in samples.iter().enumerate() {
+            let turn = std::f64::consts::TAU * hz * i as f64 / RECORD_RATE as f64;
+            re += *s as f64 * turn.cos();
+            im += *s as f64 * turn.sin();
+        }
+        2.0 * re.hypot(im) / samples.len() as f64
+    }
+
+    #[test]
+    fn a_lower_rate_is_raised_without_new_sounds() {
+        for (rate, hz) in [(16_000u32, 6_000.0), (24_000, 9_000.0)] {
+            let samples: Vec<u8> = (0..rate)
+                .map(|i| (std::f64::consts::TAU * hz * i as f64 / rate as f64).sin() * 10_000.0)
+                .flat_map(|s| (s as i16).to_le_bytes())
+                .collect();
+            let times = (RECORD_RATE / rate) as usize;
+            let mut frames = Frames::new(&samples[..], times).unwrap();
+            let mut played = vec![];
+            while let Some((frame, _)) = frames.next().unwrap() {
+                played.extend(frame);
+            }
+            assert_eq!(frames.samples, RECORD_RATE as u64);
+            let middle = &played[4_800..43_200];
+            let kept = strength(middle, hz);
+            assert!((9_700.0..10_300.0).contains(&kept), "{rate}: {kept}");
+            let mirrored = strength(middle, rate as f64 - hz);
+            assert!(mirrored < 50.0, "{rate}: {mirrored}");
+        }
+    }
+
+    #[test]
+    fn full_rate_audio_is_left_as_it_is() {
+        let samples = tone(RECORD_RATE, 0.5);
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut frames = Frames::new(&bytes[..], 1).unwrap();
+        let mut played = vec![];
+        while let Some((frame, _)) = frames.next().unwrap() {
+            played.extend(frame);
+        }
+        assert_eq!(played[..samples.len()], samples);
+        assert!(played[samples.len()..].iter().all(|s| *s == 0));
     }
 
     #[test]
