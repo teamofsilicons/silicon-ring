@@ -30,7 +30,7 @@ tower-http = { version = "0.6", default-features = false, features = ["cors", "f
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "form"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
-silicon-accounts-client = "0.6"
+silicon-accounts-client = "0.9"
 aes-gcm = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
