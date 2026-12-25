@@ -20,6 +20,15 @@
   box-shadow: var(--shadow-resting);
 }
 
+/* Two actions leave no room for the name beside them, so they get their own row. */
+.found:has(.actions > :nth-child(2)) {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.found:has(.actions > :nth-child(2)) > .actions {
+  grid-column: 1 / -1;
+}
+
 .foundText {
   display: flex;
   min-width: 0;

@@ -49,13 +49,11 @@ const VIDEO_BITRATE: BitrateSettings = BitrateSettings {
     max_bitrate_bps: Some(2_500_000),
 };
 
-/// Ring's own, beside the one the LiveKit SDK keeps for the rooms.
-static FACTORY: LazyLock<PeerConnectionFactory> = LazyLock::new(PeerConnectionFactory::default);
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
 
 /// The one video format GPT-Live takes.
-fn h264() -> Vec<RtpCodecCapability> {
-    FACTORY
+fn h264(factory: &PeerConnectionFactory) -> Vec<RtpCodecCapability> {
+    factory
         .get_rtp_sender_capabilities(MediaType::Video)
         .codecs
         .into_iter()
@@ -65,7 +63,7 @@ fn h264() -> Vec<RtpCodecCapability> {
 
 /// Whether this build of libwebrtc can encode video for GPT-Live.
 pub fn can_show() -> bool {
-    !h264().is_empty()
+    !h264(&PeerConnectionFactory::default()).is_empty()
 }
 
 /// What arrives from GPT-Live.
@@ -88,6 +86,9 @@ pub struct Peer {
     showing: bool,
     /// Reads the voice's track.
     voice: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
+    /// This connection's own. libwebrtc shuts a factory's audio down when its last connection
+    /// closes, and the LiveKit binding never starts it again: every later voice would be silent.
+    factory: PeerConnectionFactory,
 }
 
 impl Peer {
@@ -97,13 +98,14 @@ impl Peer {
         let (tx, incoming) = mpsc::unbounded_channel();
         let mut config = RtcConfiguration::default();
         config.continual_gathering_policy = ContinualGatheringPolicy::GatherOnce;
-        let connection = FACTORY
+        let factory = PeerConnectionFactory::default();
+        let connection = factory
             .create_peer_connection(config)
             .map_err(rtc("create the connection"))?;
 
         let source =
             NativeAudioSource::new(voice_options(), LIVE_RATE, 1, Playout::SOURCE_QUEUE_MS);
-        let track = FACTORY.create_audio_track("call", source.clone());
+        let track = factory.create_audio_track("call", source.clone());
         connection
             .add_transceiver(track.into(), transceiver(RtpTransceiverDirection::SendRecv))
             .map_err(rtc("add the audio"))?;
@@ -115,7 +117,7 @@ impl Peer {
             )
             .map_err(rtc("add the video"))?;
         video
-            .set_codec_preferences(h264())
+            .set_codec_preferences(h264(&factory))
             .map_err(rtc("choose H.264"))?;
 
         let events = connection
@@ -159,6 +161,7 @@ impl Peer {
             pictures: None,
             showing: false,
             voice,
+            factory,
         };
         let offer = peer.offer().await?;
         let answer = negotiate(api_key, session, &offer).await?;
@@ -261,7 +264,7 @@ impl Peer {
                 // A couple of pictures a second to be read, not watched: like a shared screen,
                 // sharpness goes before smoothness.
                 let source = NativeVideoSource::new(resolution, true);
-                let track = FACTORY.create_video_track("cameras", source.clone());
+                let track = self.factory.create_video_track("cameras", source.clone());
                 self.camera
                     .set_track(Some(track.into()))
                     .map_err(rtc("show video"))?;
