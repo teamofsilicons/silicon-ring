@@ -13,7 +13,7 @@ tokens or conversation text.
 
 | Piece | Where | Notes |
 |---|---|---|
-| Stack `silicon-ring` | `deploy/stack.yaml` | EC2 t4g.medium (AL2023 arm64, IMDSv2, encrypted gp3 30 GiB), Elastic IP 13.57.4.48, S3 bucket `silicon-ring-assets-smdjuu0paizr`, the instance role, the security group |
+| Stack `silicon-ring` | `deploy/stack.yaml` | EC2 t4g.small (the template defaults to t4g.medium; AL2023 arm64, IMDSv2, encrypted gp3 30 GiB), Elastic IP 13.57.4.48, S3 bucket `silicon-ring-assets-smdjuu0paizr`, the instance role, the security group |
 | Runtime secret | Secrets Manager `silicon-ring/production` | One JSON object of environment variables, written by `deploy/secrets.py` |
 | `caddy.service` | `/etc/caddy/Caddyfile` (`deploy/Caddyfile`) | TLS on 80/443 (and HTTP/3 on udp/443), the static web export, `/v1/*` → ring-server, `/rtc*` → LiveKit, `/internal/*` blocked; admin API only on `/var/lib/caddy/admin.sock` (caddy user) |
 | `ring-server.service` | 127.0.0.1:8765, `/etc/ring/server.env` | Control plane; SQLite at `/var/lib/ring/ring.sqlite3` |
@@ -128,8 +128,18 @@ sudo journalctl -u ring-server -f
 
 ## Video
 
-Cameras go through LiveKit like microphones, between the carbons on a call; ring-media never
-receives them, and nothing stores them.
+Cameras go through LiveKit like microphones, between the carbons on a call. Nothing stores them.
+ring-media receives a camera only while a silicon is on the call, and only from a device whose app
+said it tells its user (`X-Ring-Supports: silicon_video`). It puts those cameras into one picture,
+twice a second, and sends that to GPT-Live over WebRTC.
+
+- GPT-Live takes video from `gpt-live-1.2` on. `/v1/meta` lists `silicon_video` when ring-media can
+  show it video: the model takes it, and libwebrtc can encode H.264 on the host.
+- If WebRTC to OpenAI fails, the silicon still talks, over a WebSocket, and says it can't see. The
+  log then has `no video connection to GPT-Live, using sound only`.
+- To stop silicons seeing without a new build, set `RING_GPT_LIVE_MODEL=gpt-live-1.1` in the runtime
+  secret and deploy. Apps then say that silicons don't see video.
+- OpenAI charges $0.07 a minute for a silicon while it is shown video, and $0.05 otherwise.
 
 - LiveKit accepts VP8 and H.264 (`enabled_codecs` in `deploy/livekit.yaml.tmpl`). Changing that
   file restarts LiveKit on deploy, which drops calls in progress: check for active calls first.
@@ -317,7 +327,8 @@ development 1.0.3) only swapped in the build 10 Mac app, and production 1.0.3 (f
 desktop apps (recording notice); each of those carries the ring 1.0.1 CLI. Production 1.0.4 (from
 development 1.0.5, 2026-12-07) carries the ring 1.0.2 CLI, whose help and `ring docs` name the Ting
 0.4.0 types, with the same desktop apps. Development and production 1.1.0 (2026-12-25) carry the ring
-1.1.0 CLI and the 1.1.0 desktop apps (video calls, moving calls). To change one target, release the other targets'
+1.1.0 CLI and the 1.1.0 desktop apps (video calls, moving calls), and 1.2.0 the ring 1.2.0 CLI and
+desktop apps (silicons see video). To change one target, release the other targets'
 production package ids again with the new package.
 
 Release the development channel first, run the apps-install check against `ring>dev`, then promote.
@@ -334,7 +345,7 @@ The website and README link asset names that carry the version (`Ring-macOS-1.2.
 this order: add the Mac dmg and zip and the Android apk to the draft, rebuild `SHA256SUMS`, publish the
 draft, then deploy the web build whose links name the new files (`web/components/ring/get-apps.tsx`).
 Before 1.1.0, newer builds (the 1.0.1 apps) replaced the v1.0.0 release's assets under
-their 1.0.0 names instead; 1.1.0 is the first release after v1.0.0 with a tag of its own.
+their 1.0.0 names instead; since 1.1.0 every release has a tag of its own.
 
 ## Changing the stack
 

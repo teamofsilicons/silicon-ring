@@ -149,7 +149,7 @@ Shared Rust crates:
 - Ring collects and sends no telemetry. Logs are local (`RUST_LOG`) and never contain tokens or conversation text.
 
 ## Deployment
-- CloudFormation stack `silicon-ring` (us-west-1): EC2 t4g.medium (arm64, AL2023), Elastic IP `13.57.4.48`, S3 bucket `silicon-ring-assets-smdjuu0paizr`, Secrets Manager `silicon-ring/production`, SSM-only administration with no SSH.
+- CloudFormation stack `silicon-ring` (us-west-1): EC2 t4g.small (arm64, AL2023), Elastic IP `13.57.4.48`, S3 bucket `silicon-ring-assets-smdjuu0paizr`, Secrets Manager `silicon-ring/production`, SSM-only administration with no SSH.
 - systemd units: `caddy`, `livekit`, `ring-server`, `ring-media`.
 - Releases are tarballs in S3 (`releases/<version>-<sha>.tar.gz`). `deploy/deploy.py` installs them over SSM, with a health check and rollback.
 - DNS (Namecheap) is unchanged: `ring.` and `backend.ring.` both point to the Elastic IP.
