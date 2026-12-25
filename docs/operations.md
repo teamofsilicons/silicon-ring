@@ -316,7 +316,8 @@ development 1.0.3) only swapped in the build 10 Mac app, and production 1.0.3 (f
 2026-11-24) repacked linux-x86_64, linux-aarch64, windows-x86_64 and macos-aarch64 with the 1.0.1
 desktop apps (recording notice); each of those carries the ring 1.0.1 CLI. Production 1.0.4 (from
 development 1.0.5, 2026-12-07) carries the ring 1.0.2 CLI, whose help and `ring docs` name the Ting
-0.4.0 types, with the same desktop apps. To change one target, release the other targets'
+0.4.0 types, with the same desktop apps. Development and production 1.1.0 (2026-12-25) carry the ring
+1.1.0 CLI and the 1.1.0 desktop apps (video calls, moving calls). To change one target, release the other targets'
 production package ids again with the new package.
 
 Release the development channel first, run the apps-install check against `ring>dev`, then promote.
