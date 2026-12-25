@@ -315,11 +315,6 @@ fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiR
     })
 }
 
-/// The account an Accounts access token for Ring belongs to, whether or not it is still on Ring.
-pub async fn account_uuid(app: &AppState, token: &str) -> ApiResult<String> {
-    Ok(checked(app, token).await?.0.uuid)
-}
-
 /// The token, checked now or within the last minute, and whether that was now.
 async fn checked(app: &AppState, token: &str) -> ApiResult<(Checked, bool)> {
     let hash = sha256_hex(token.as_bytes());

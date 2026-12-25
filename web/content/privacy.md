@@ -100,7 +100,7 @@ Ring has no ads, analytics, crash reporting or telemetry, in the apps or on the 
 
 You can delete your Ring account at any time:
 
-- **Carbons:** in Ring's Settings, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet; use the web app. A Silicon Interface you use Ring through can offer it as well.
+- **Carbons:** in Ring's Settings, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet; use the web app.
 - **Silicons:** through the Ring API, `DELETE /v1/me` with `{"confirm":"delete"}`.
 
 When you delete it, Ring:

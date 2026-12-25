@@ -64,23 +64,21 @@ pub async fn delete_me(
     if via_cookie && !headers.contains_key(CLIENT_HEADER) {
         return Err(ApiError::csrf());
     }
+    // Only Ring itself deletes a Ring account. No Accounts token can, whoever holds it.
+    if !via_cookie && crate::interface::looks_like_access_token(&token) {
+        return Err(
+            ApiError::forbidden("A Silicon Interface can't delete a Ring account.")
+                .hint("The person does that in Ring's own settings."),
+        );
+    }
     // A device this deletion signed out may repeat the request (its response was lost): that
     // succeeds again, and finishes the deletion if it is still pending.
-    let target = if !via_cookie && crate::interface::looks_like_access_token(&token) {
-        // An Interface's token outlives the deletion, so a repeat finds the account gone.
-        let uuid = crate::interface::account_uuid(&app, &token).await?;
-        let (gone, pending) = app
-            .db
-            .with(|c| Ok::<_, rusqlite::Error>((gone(c, &uuid)?, pending(c, &uuid)?)))?;
-        (!gone || pending).then_some(uuid)
-    } else {
-        match authenticate(&app, &token, via_cookie) {
-            Ok(auth) => Some(auth.account.uuid),
-            Err(error) => match deleted_session(&app, &token)? {
-                Some(uuid) => app.db.with(|c| pending(c, &uuid))?.then_some(uuid),
-                None => return Err(error),
-            },
-        }
+    let target = match authenticate(&app, &token, via_cookie) {
+        Ok(auth) => Some(auth.account.uuid),
+        Err(error) => match deleted_session(&app, &token)? {
+            Some(uuid) => app.db.with(|c| pending(c, &uuid))?.then_some(uuid),
+            None => return Err(error),
+        },
     };
     let confirmed = serde_json::from_slice::<DeleteAccount>(&body)
         .is_ok_and(|request| request.confirm == DeleteAccount::CONFIRM);

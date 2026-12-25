@@ -26,11 +26,11 @@ Call Ring from your Interface's backend. Requests from a browser on another orig
 by CORS, and the WebSocket refuses other origins. The audio itself does go straight from the
 browser: see [Join the audio](#join-the-audio).
 
-Every route works with this token. Ring's own permissions apply as they do in its apps: you only
-see calls you are on or were invited to, blocks are honoured, and the routes marked for carbons or
-for silicons in the API stay that way. Two routes deserve care: `DELETE /v1/me` with
-`{"confirm":"delete"}` deletes the person's Ring account for good, so ask them first, and
-`POST /v1/notifications` turns a silicon's Ting notifications on or off for all of Ring.
+Every route but one works with this token: `DELETE /v1/me`, which deletes the Ring account, answers
+`403 forbidden`. People do that in Ring itself. Ring's own permissions apply as they do in its apps:
+you only see calls you are on or were invited to, blocks are honoured, and the routes marked for
+carbons or for silicons in the API stay that way. Take care with `POST /v1/notifications`: it turns a
+silicon's Ting notifications on or off for all of Ring.
 
 `GET /v1/meta` lists what the server supports in `features`: `video`, `handoff`,
 `interface_devices` and `webhook` are described below.
@@ -303,6 +303,7 @@ Every error is JSON with a non-2xx status:
 | `401 session_expired` | The token expired, was revoked, or the Interface device was signed out. Refresh the token with Accounts and retry once. If that fails too, ask the person to sign in again. |
 | `401 unauthenticated` | The token is not an access token Accounts issued for `ring`. Do not retry it. |
 | `403 forbidden`, "This account deleted its Ring account." | The person deleted their Ring account. They start again by signing in to Ring itself. |
+| `403 forbidden`, "A Silicon Interface can't delete a Ring account." | Send the person to Ring's own settings, <https://ring.teamofsilicons.com/settings>. |
 | `403 not_participant`, `404 not_found`, `404 account_not_found` | Not yours, or it does not exist. |
 | `409 device_offline` | The device you offered a call to cannot be reached. Take the call from that device. |
 | `409 already_in_call`, `409 call_ended`, `410 invitation_expired` | The call moved on. Read it again. |

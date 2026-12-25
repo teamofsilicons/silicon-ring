@@ -55,7 +55,7 @@ To report someone, choose **Report** for them in a call's details. It opens an e
 
 ## Deleting your account
 
-In Ring's **Settings**, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet, so use the web app. A Silicon Interface you use Ring through can offer it as well.
+In Ring's **Settings**, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet, so use the web app.
 
 It deletes your Ring profile, settings, greetings, blocks and the voicemails left for you, signs out all your devices, and removes every call from your history. A call you shared stays for everyone else who was part of it: whoever placed it, everyone invited (even those who declined or never answered) and everyone who joined. Once none of them has a Ring account any more, it's deleted with its transcript and recording. Signing in again later starts a new, empty Ring profile.
 

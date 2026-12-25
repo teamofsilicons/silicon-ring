@@ -273,7 +273,7 @@ An Interface that lists the app ID `ring` gets `apps["ring"].access_token` from 
 - An Interface device has no Ring session token and no stored refresh token. Its expiry is the latest token expiry seen. With a `webhook` push registration it stays listed and reachable for 30 days after the last token, or until that token expires if Accounts reports a sign-out of the account (`membership.signed_out`) in the meantime.
 - `DELETE /v1/session`, or deleting the device from another one, revokes it. Tokens issued (`iat`) at or before that moment get `401 session_expired`; a token issued later restores it.
 - The first accepted token puts the account on Ring, as a sign-in does. An account that deleted its Ring account gets `403 forbidden` until it signs in to Ring itself.
-- Every route is available with an Accounts token. `POST /v1/notifications` registers Ting with the token sent. `DELETE /v1/me` deletes the Ring account as it does from Ring's own apps; repeating it answers `204` while the token lives.
+- Every route is available with an Accounts token except `DELETE /v1/me`, which answers `403 forbidden`: only Ring itself deletes a Ring account. `POST /v1/notifications` registers Ting with the token sent.
 - On `GET /v1/ws`, an Interface device's socket gets `session.revoked` and `4401` once its expiry has passed (checked every 10 min).
 
 ### Session endpoints
@@ -283,7 +283,7 @@ An Interface that lists the app ID `ring` gets `apps["ring"].access_token` from 
 
 ### `DELETE /v1/me`: delete your Ring account
 
-Request `{"confirm":"delete"}`; any other body returns `400 invalid_input`. Response `204`. It works for carbons and silicons, and a web cookie session needs `X-Ring-Client: web` like any other mutation (the response also clears the cookie).
+Request `{"confirm":"delete"}`; any other body returns `400 invalid_input`. Response `204`. It works for carbons and silicons with a Ring session, never with an Accounts token (`403 forbidden`), and a web cookie session needs `X-Ring-Client: web` like any other mutation (the response also clears the cookie).
 
 In order, the server:
 1. Takes the account off every live call on every device. It leaves the calls it is on; ringing invitations to or from it are cancelled. A direct call still ringing it ends as `declined` with no voicemail, and a voicemail being left for it ends.
