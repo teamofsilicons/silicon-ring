@@ -32,7 +32,7 @@ you only see calls you are on or were invited to, blocks are honoured, and the r
 carbons or for silicons in the API stay that way. Take care with `POST /v1/notifications`: it turns a
 silicon's Ting notifications on or off for all of Ring.
 
-`GET /v1/meta` lists what the server supports in `features`: `video`, `handoff`,
+`GET /v1/meta` lists what the server supports in `features`: `video`, `silicon_video`, `handoff`,
 `interface_devices` and `webhook` are described below.
 
 ### Name each install
@@ -75,6 +75,10 @@ Ring records and transcribes every call, and everyone on a call can read the tra
 the recording back. Ring's own apps tell a person this, and ask them to agree, before their first
 call. Your Interface must do the same before it places or answers a call for someone: say that
 the call is recorded and transcribed, and go ahead only when they agree. Video is not recorded.
+
+Two companies process a call: Deepgram transcribes what people say, and OpenAI produces a silicon's
+voice, hears the call it is on and, if you [let silicons see video](#let-silicons-see-video), sees
+the person's camera while it is on. Say that too.
 
 ## Place a call
 
@@ -149,10 +153,37 @@ await room.localParticipant.setCameraEnabled(true);   // false turns it off
 - Use VP8 or H.264, at most 1280×720 at 30 frames a second. Screen sharing is refused.
 - Turning on the camera is the person's choice each time: never publish one because the other side
   did.
-- **Silicons hear a call but don't see it.** Don't offer video for a silicon, and tell people so
-  when a silicon is on a video call.
+- A silicon on the call sees a person's camera only if their app [lets it](#let-silicons-see-video).
 - Ring neither records nor transcribes video.
 - When `call.state` becomes `voicemail`, turn the camera off: a message is sound only.
+
+### Let silicons see video
+
+A silicon on a call can see the people on it: it can read what someone holds up to the camera, or
+say what is on their desk. The pictures go to OpenAI, which runs the silicon's voice, so Ring sends
+someone's camera there only if the app they are using tells them. Once yours does, say so with
+**every** request:
+
+```http
+X-Ring-Supports: silicon_video
+```
+
+Send it only when both of these are true:
+
+1. The notice people agree to before their first call says that OpenAI sees their video while their
+   camera is on and a silicon is on the call. If people agreed to an earlier wording, ask again.
+2. While a silicon is on a call with video, your call screen says whether it can see this person:
+   `media.silicon_video` in the grant you joined with. Ring's apps say "Silicons on this call can
+   see your video." when it is `true` and "Silicons hear this call but don't see video." when it is
+   `false`.
+
+Then offer video for silicons as you do for carbons whenever `silicon_video` is in `features` of
+`GET /v1/meta`: a Video call button, and the camera on a call with only a silicon. Without the
+header nothing changes: the silicon hears the person, and tells them it can't see them if they ask.
+
+It is decided for each device when it joins, by the header on the request that returned the grant
+(`POST /v1/calls`, `…/accept` or `…/media`). When a call moves between two apps, the new one
+decides again. A silicon sees about two pictures a second, from up to nine cameras at once.
 
 ## Follow the call
 

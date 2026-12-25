@@ -171,7 +171,7 @@ pub fn call_details(call: &Call) -> String {
         ));
     }
     if call.video {
-        out.push("video      yes (silicons hear the call and don't see it)".into());
+        out.push("video      yes".into());
     }
     if !call.participants.is_empty() {
         out.push("participants".into());

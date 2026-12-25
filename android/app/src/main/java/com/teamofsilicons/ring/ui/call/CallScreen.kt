@@ -329,7 +329,7 @@ fun ActiveCallScreen(
                     RingingOthers(ui)
                     if (ui.siliconListens) {
                         Text(
-                            "Silicons hear this call but don't see video.",
+                            if (ui.siliconsSee) "Silicons on this call can see your video." else "Silicons hear this call but don't see video.",
                             style = RingType.bodySmall,
                             color = c.textMuted,
                             textAlign = TextAlign.Center,

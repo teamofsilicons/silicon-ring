@@ -131,6 +131,8 @@ export interface MediaGrant {
   expires_at: string;
   /** Where the microphone's pre-roll goes (see `Preroll`); absent when nobody would use it. */
   preroll_to?: string | null;
+  /** Silicons on the call see this browser's camera (absent from older servers). */
+  silicon_video?: boolean;
 }
 
 export interface CreatedCall {

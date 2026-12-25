@@ -6,12 +6,14 @@ mod audio;
 mod config;
 mod link;
 mod live;
+mod peer;
 mod preroll;
 mod recorder;
 mod representative;
 mod room;
 mod roster;
 mod services;
+mod sight;
 mod stt;
 mod supervisor;
 mod voicemail;
@@ -41,7 +43,8 @@ Environment:
   RING_MEDIA_SECRET       shared secret for that socket
   RING_LIVEKIT_URL        LiveKit URL (http(s):// or ws(s)://), default ws://127.0.0.1:7880
   OPENAI_API_KEY          GPT-Live, for representatives and Natural Voice synthesis
-  RING_GPT_LIVE_MODEL     GPT-Live model, default gpt-live-1.1 (gpt-live-1 also works)
+  RING_GPT_LIVE_MODEL     GPT-Live model, default gpt-live-1.2; with gpt-live-1.1 or gpt-live-1
+                          silicons hear calls but don't see video
   RING_DELEGATION_MODEL   the OpenAI model representatives delegate to, default gpt-6.1-terra;
                           client sends every delegation straight to the silicon
   DEEPGRAM_API_KEY        speech-to-text

@@ -132,7 +132,8 @@ async fn record(
         room::join(
             &supervisor.config.livekit_url,
             &p.token,
-            room::Joining::Speaker
+            room::Joining::Speaker,
+            room::Cameras::Refused,
         )
     );
     let (room, events) = joined?;
@@ -222,7 +223,7 @@ impl Player<'_> {
             _ = self.stop.cancelled() => return Some(Interrupt::HungUp),
             event = self.events.recv() => event,
         };
-        match event.map(|e| room::apply(&mut self.feeds, e)) {
+        match event.map(|e| room::apply(&mut self.feeds, e, room::Cameras::Refused)) {
             Some(Change::Left(who)) if who == self.caller => Some(Interrupt::HungUp),
             Some(Change::Ended) => Some(Interrupt::HungUp),
             Some(Change::Disconnected(reason)) => Some(Interrupt::RoomGone(reason)),

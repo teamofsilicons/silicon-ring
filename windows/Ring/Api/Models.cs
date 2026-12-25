@@ -60,6 +60,13 @@ public static class Features
 {
     public const string Video = "video";
     public const string Handoff = "handoff";
+
+    /// <summary>
+    /// Silicons see the video of people whose app tells them so, as this one does (the recording
+    /// notice, and a line on the call). Sent as X-Ring-Supports; <see cref="MediaGrant.SiliconVideo"/>
+    /// says whether they do.
+    /// </summary>
+    public const string SiliconVideo = "silicon_video";
 }
 
 public static class EntryKinds
@@ -287,6 +294,9 @@ public sealed class MediaGrant
     public string Room { get; init; } = "";
     public string Identity { get; init; } = "";
     public DateTimeOffset ExpiresAt { get; init; }
+
+    /// <summary>Silicons on the call see this PC's camera.</summary>
+    public bool SiliconVideo { get; init; }
 }
 
 public sealed class CreatedCall

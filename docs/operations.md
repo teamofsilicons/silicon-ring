@@ -209,7 +209,7 @@ deploy/secrets.py --apply             # write it
 | `RING_ACCOUNTS_WEBHOOK_SECRET` | the `whsec_…` value in `secrets/platform/accounts-webhook.private.json` (saved `silicon-apps webhook ring set\|rotate --json` output); kept from the current secret when that file is absent |
 | `OPENAI_API_KEY`, `DEEPGRAM_API_KEY`, `RING_APNS_KEY_ID`, `RING_APNS_TEAM_ID`, `RING_APNS_BUNDLE_ID` | `secrets/dev.env` |
 | `RING_DELEGATION_MODEL` (optional) | `secrets/dev.env`. Unset, representatives delegate to `gpt-6.1-terra`; `client` sends every delegation straight to the silicon, the quick fallback if delegation to the model fails (ring-media logs `the delegation backend failed` or `responses_validation_failed`) |
-| `RING_GPT_LIVE_MODEL` (optional) | `secrets/dev.env`. Unset, every GPT-Live session uses `gpt-live-1.1`; `gpt-live-1` goes back to the previous model without a new build |
+| `RING_GPT_LIVE_MODEL` (optional) | `secrets/dev.env`. Unset, every GPT-Live session uses `gpt-live-1.2`, which sees video ($0.05 a minute, $0.07 while someone shows video). `gpt-live-1.1` goes back to the previous model without a new build: silicons then only hear, and the apps say so |
 | `RING_APNS_KEY_BASE64` | `secrets/AuthKey_<key id>.p8` |
 | `RING_FCM_SERVICE_ACCOUNT_BASE64` | `secrets/firebase-service-account.json` |
 | `RING_VAPID_PRIVATE_KEY`, `RING_VAPID_PUBLIC_KEY` | `secrets/vapid/{private,public}.b64url` |
@@ -328,8 +328,8 @@ archive and checks it against `SHA256SUMS`). Pushing a tag `v<workspace version>
 app, and creates a **draft** release with every asset and `SHA256SUMS`. Review the draft, then
 publish it on GitHub.
 
-The website and README link asset names that carry the version (`Ring-macOS-1.1.0.dmg`,
-`Ring-android-1.1.0.apk`) on the latest release, and `scripts/package-apps.py` looks for
+The website and README link asset names that carry the version (`Ring-macOS-1.2.0.dmg`,
+`Ring-android-1.2.0.apk`) on the latest release, and `scripts/package-apps.py` looks for
 `Ring-<workspace version>-<arch>.AppImage`. So a release that changes the workspace version goes out in
 this order: add the Mac dmg and zip and the Android apk to the draft, rebuild `SHA256SUMS`, publish the
 draft, then deploy the web build whose links name the new files (`web/components/ring/get-apps.tsx`).

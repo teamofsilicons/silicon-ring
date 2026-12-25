@@ -83,11 +83,22 @@ data class Meta(
     val features: List<String> = emptyList(),
 ) {
     fun has(feature: String): Boolean = feature in features
+
+    /** A video call can be placed to [account]: any carbon, and a silicon when silicons see video. */
+    fun offersVideo(account: Account): Boolean =
+        has(ServerFeature.VIDEO) && (!account.isSilicon || has(ServerFeature.SILICON_VIDEO))
 }
 
 object ServerFeature {
     const val VIDEO = "video"
     const val HANDOFF = "handoff"
+
+    /**
+     * Silicons see the video of people whose app tells them so, as this one does (the recording
+     * notice, and a line on the call). Sent as X-Ring-Supports; [MediaGrant.siliconVideo] says
+     * whether they do.
+     */
+    const val SILICON_VIDEO = "silicon_video"
 }
 
 @Serializable
@@ -230,6 +241,8 @@ data class MediaGrant(
     val expiresAt: String? = null,
     /** Where the microphone's pre-roll goes (see [com.teamofsilicons.ring.call.Preroll]). */
     val prerollTo: String? = null,
+    /** Silicons on the call see this device's camera. */
+    val siliconVideo: Boolean = false,
 )
 
 @Serializable

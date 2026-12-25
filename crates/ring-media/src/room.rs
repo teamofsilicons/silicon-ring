@@ -2,7 +2,10 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -15,6 +18,7 @@ use livekit::{
         audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
     },
 };
+use ring_proto::internal::SILICON_VIDEO_ATTRIBUTE;
 use tokio::{sync::Notify, sync::mpsc::UnboundedReceiver, task::JoinHandle};
 
 use crate::{audio::Feeds, preroll};
@@ -37,6 +41,7 @@ pub async fn join(
     url: &str,
     token: &str,
     joining: Joining,
+    cameras: Cameras,
 ) -> Result<(Room, UnboundedReceiver<RoomEvent>)> {
     let mut options = RoomOptions::default();
     options.auto_subscribe = true;
@@ -47,19 +52,39 @@ pub async fn join(
         .context("could not join the LiveKit room")?;
     for participant in room.remote_participants().into_values() {
         for publication in participant.track_publications().into_values() {
-            refuse_video(&publication);
+            cameras.admit(&publication, &participant);
         }
     }
     tracing::debug!(room = %room.name(), identity = %room.local_participant().identity(), "joined room");
     Ok((room, events))
 }
 
-/// Cameras are between carbons: representatives, the recorder and voicemail only listen, so none of
-/// them receives or decodes video.
-fn refuse_video(publication: &RemoteTrackPublication) {
-    if publication.kind() == TrackKind::Video {
-        publication.set_subscribed(false);
+/// Which cameras a server-side participant receives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cameras {
+    /// None: the recorder and voicemail only listen, and so does a representative that can't see.
+    Refused,
+    /// Those whose app tells its user that silicons on the call see their video.
+    Shared,
+}
+
+impl Cameras {
+    fn admit(self, publication: &RemoteTrackPublication, participant: &RemoteParticipant) {
+        if publication.kind() == TrackKind::Video
+            && !(self == Self::Shared && shares_camera(participant))
+        {
+            publication.set_subscribed(false);
+        }
     }
+}
+
+/// Whether this participant's app says that silicons see its camera. ring-server puts it in the
+/// token, for the apps that ask for it; a participant can't change it.
+pub fn shares_camera(participant: &RemoteParticipant) -> bool {
+    participant
+        .attributes()
+        .get(SILICON_VIDEO_ATTRIBUTE)
+        .is_some_and(|v| v == "1")
 }
 
 /// What a session needs to know after the shared bookkeeping of a room event.
@@ -73,8 +98,8 @@ pub enum Change {
     Disconnected(String),
 }
 
-/// Keeps `feeds` in step with the room's audio subscriptions.
-pub fn apply(feeds: &mut Feeds, event: RoomEvent) -> Change {
+/// Keeps `feeds` in step with the room's audio subscriptions, and takes only the `cameras` wanted.
+pub fn apply(feeds: &mut Feeds, event: RoomEvent, cameras: Cameras) -> Change {
     match event {
         RoomEvent::TrackSubscribed {
             track: RemoteTrack::Audio(track),
@@ -92,8 +117,11 @@ pub fn apply(feeds: &mut Feeds, event: RoomEvent) -> Change {
             );
             Change::None
         }
-        RoomEvent::TrackPublished { publication, .. } => {
-            refuse_video(&publication);
+        RoomEvent::TrackPublished {
+            publication,
+            participant,
+        } => {
+            cameras.admit(&publication, &participant);
             Change::None
         }
         RoomEvent::ByteStreamOpened {
@@ -142,6 +170,8 @@ fn frame_len(rate: u32) -> usize {
 struct Queue {
     samples: Mutex<VecDeque<i16>>,
     pushed: Notify,
+    /// Samples to have before (re)starting.
+    prime: AtomicUsize,
 }
 
 /// A published microphone track fed from PCM pushed by the session. A pump task hands it to
@@ -150,31 +180,74 @@ struct Queue {
 /// 100 ms at a time), so playback starts only once `PRIME` is queued; otherwise every slightly
 /// late burst would be heard as a gap.
 pub struct Voice {
-    queue: Arc<Queue>,
-    pump: JoinHandle<()>,
+    playout: Playout,
     max_backlog: usize,
+    rate: u32,
     _track: LocalAudioTrack,
 }
 
-/// libwebrtc-side buffering; kept short so interruptions are heard quickly.
-const SOURCE_QUEUE_MS: u32 = 50;
-/// Jitter allowance before (re)starting playback.
-const PRIME: Duration = Duration::from_millis(120);
+/// PCM played into a libwebrtc audio source in real time.
+pub struct Playout {
+    queue: Arc<Queue>,
+    pump: JoinHandle<()>,
+}
+
+/// Synthesized or already mixed audio: libwebrtc leaves it alone.
+pub fn voice_options() -> AudioSourceOptions {
+    AudioSourceOptions {
+        echo_cancellation: false,
+        noise_suppression: false,
+        auto_gain_control: false,
+    }
+}
+
+impl Playout {
+    /// libwebrtc-side buffering; kept short so interruptions are heard quickly.
+    pub const SOURCE_QUEUE_MS: u32 = 50;
+
+    /// Plays what is pushed into `source`, starting once `prime` is queued.
+    pub fn start(source: NativeAudioSource, rate: u32, prime: Duration) -> Self {
+        let queue = Arc::new(Queue {
+            samples: Mutex::new(VecDeque::new()),
+            pushed: Notify::new(),
+            prime: AtomicUsize::new(samples_in(rate, prime)),
+        });
+        let pump = tokio::spawn(pump(source, queue.clone(), rate));
+        Self { queue, pump }
+    }
+
+    pub fn push(&self, samples: &[i16]) {
+        self.queue.samples.lock().unwrap().extend(samples);
+        self.queue.pushed.notify_one();
+    }
+
+    /// Drops the oldest samples beyond `max`; returns how many.
+    fn trim(&self, max: usize) -> usize {
+        let mut queue = self.queue.samples.lock().unwrap();
+        let excess = queue.len().saturating_sub(max);
+        queue.drain(..excess);
+        excess
+    }
+
+    pub fn queued(&self) -> usize {
+        self.queue.samples.lock().unwrap().len()
+    }
+}
+
+impl Drop for Playout {
+    fn drop(&mut self) {
+        self.pump.abort();
+    }
+}
+
+/// Jitter allowance before (re)starting a voice in the room.
+pub const PRIME: Duration = Duration::from_millis(120);
 /// A queue this quiet means the stream ended; play out whatever is left.
 const TAIL_FLUSH: Duration = Duration::from_millis(150);
 
 impl Voice {
     pub async fn publish(room: &Room, rate: u32, max_backlog: Duration) -> Result<Self> {
-        let source = NativeAudioSource::new(
-            AudioSourceOptions {
-                echo_cancellation: false,
-                noise_suppression: false,
-                auto_gain_control: false,
-            },
-            rate,
-            1,
-            SOURCE_QUEUE_MS,
-        );
+        let source = NativeAudioSource::new(voice_options(), rate, 1, Playout::SOURCE_QUEUE_MS);
         let track =
             LocalAudioTrack::create_audio_track("voice", RtcAudioSource::Native(source.clone()));
         room.local_participant()
@@ -188,39 +261,35 @@ impl Voice {
             )
             .await
             .context("could not publish the audio track")?;
-        let queue = Arc::new(Queue {
-            samples: Mutex::new(VecDeque::new()),
-            pushed: Notify::new(),
-        });
-        let pump = tokio::spawn(pump(source.clone(), queue.clone(), rate));
         Ok(Self {
-            queue,
-            pump,
-            max_backlog: (rate as u128 * max_backlog.as_millis() / 1000) as usize,
+            playout: Playout::start(source, rate, PRIME),
+            max_backlog: samples_in(rate, max_backlog),
+            rate,
             _track: track,
         })
     }
 
+    /// The jitter allowance from here on, in place of [`PRIME`].
+    pub fn set_prime(&self, prime: Duration) {
+        let prime = samples_in(self.rate, prime);
+        self.playout.queue.prime.store(prime, Ordering::Relaxed);
+    }
+
     pub fn push(&self, samples: &[i16]) {
-        let mut queue = self.queue.samples.lock().unwrap();
-        queue.extend(samples);
-        let excess = queue.len().saturating_sub(self.max_backlog);
+        self.playout.push(samples);
+        let excess = self.playout.trim(self.max_backlog);
         if excess > 0 {
-            queue.drain(..excess);
             tracing::debug!(dropped_samples = excess, "voice backlog trimmed");
         }
-        drop(queue);
-        self.queue.pushed.notify_one();
     }
 
     /// Queues a prepared clip in full, past the backlog limit, so none of it is cut.
     pub fn push_clip(&self, samples: &[i16]) {
-        self.queue.samples.lock().unwrap().extend(samples);
-        self.queue.pushed.notify_one();
+        self.playout.push(samples);
     }
 
     pub fn queued(&self) -> usize {
-        self.queue.samples.lock().unwrap().len()
+        self.playout.queued()
     }
 
     /// Plays `samples` and returns once they have been handed to the network.
@@ -229,26 +298,23 @@ impl Voice {
         while self.queued() > 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(SOURCE_QUEUE_MS as u64 + 40)).await;
+        tokio::time::sleep(Duration::from_millis(Playout::SOURCE_QUEUE_MS as u64 + 40)).await;
     }
 }
 
-impl Drop for Voice {
-    fn drop(&mut self) {
-        self.pump.abort();
-    }
+fn samples_in(rate: u32, time: Duration) -> usize {
+    (rate as u128 * time.as_millis() / 1000) as usize
 }
 
 async fn pump(source: NativeAudioSource, queue: Arc<Queue>, rate: u32) {
     let n = frame_len(rate);
-    let prime = (rate as u128 * PRIME.as_millis() / 1000) as usize;
     let mut playing = false;
     // Set once the stream went quiet: whatever is still queued plays out without re-priming.
     let mut draining = false;
     loop {
         let frame = {
             let mut samples = queue.samples.lock().unwrap();
-            if samples.len() >= prime {
+            if samples.len() >= queue.prime.load(Ordering::Relaxed) {
                 playing = true;
             }
             if samples.is_empty() {

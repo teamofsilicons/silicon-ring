@@ -83,11 +83,10 @@ public sealed class RecentCallItem
 
     public string CallTarget => Peer.Id;
 
-    /// <summary>The server knows video calls.</summary>
-    public bool CanVideo { get; init; }
+    /// <summary>A video call can be placed to this person.</summary>
+    public bool CanVideo { get; set; }
 
-    /// <summary>Silicons work with sound only.</summary>
-    public Visibility VideoCallVisibility => Vis.Of(CanVideo && !Peer.IsSilicon);
+    public Visibility VideoCallVisibility => Vis.Of(CanVideo);
 
     public Visibility MissedVisibility => Vis.Of(IsMissed);
 

@@ -6,6 +6,8 @@ This round changes no answer: no new data type, no new third party, and nothing 
 
 1.1.0 adds video and changes no answer either. Video is relayed live through Ring's own LiveKit server to the people on the call and kept nowhere: it is not recorded, and the server-side participants refuse it (`refuse_video` in `crates/ring-media/src/room.rs`). Apple counts data as collected only when it is kept longer than it takes to serve the request in real time, so "Photos or Videos" stays unticked. What Ring keeps is whether a call had video (`calls.video`), part of the call history already declared.
 
+**1.2.0 changes one answer: tick "Photos or Videos".** Silicons can see now. While a silicon is on a call and the user's camera is on, `ring-media` sends pictures from it (two a second) to OpenAI, whose API keeps data for up to 30 days to monitor for abuse. That is longer than serving the request takes, so it counts as collected: purpose App Functionality, linked to the user (OpenAI gets the names and ids of the people on the call), not used for tracking. `apple/Resources/PrivacyInfo.xcprivacy` declares the same. App Store Connect has no API for these answers: change them on its App Privacy page before 1.2.0 is submitted, and not while 1.1.0 is the version on the App Store, whose video never goes to OpenAI.
+
 ## Short version
 
 | Question | Answer |

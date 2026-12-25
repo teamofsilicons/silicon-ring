@@ -110,6 +110,6 @@ class RecordingNotice(private val prefs: AppPrefs) {
 
     companion object {
         /** Raise this when the notice's wording changes enough that people should agree again. */
-        const val VERSION = 1
+        const val VERSION = 2
     }
 }

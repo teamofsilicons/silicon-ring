@@ -16,7 +16,7 @@ import { api, errorMessage, fullTranscript, newIdempotencyKey, reportLink } from
 import { callDuration, clock, duration, fullDate, label, otherPeople, outcome, outcomeLabel, spokenDuration } from '@/lib/format';
 import type { Account, Call, Recording, TranscriptEntry } from '@/lib/types';
 import { AudioPlayer } from './audio-player';
-import { useBlocks, useFeature, useMe } from './hooks';
+import { useBlocks, useMe, useVideoWith } from './hooks';
 import { NameBlock, PersonAvatar, Pixel, SiliconBadge } from './identity';
 import { useRing, useRingStore } from './ring-context';
 import { RingRings } from './ring-mark';
@@ -101,7 +101,7 @@ function CallDetails({ ringid }: { ringid: string }) {
   const [entries, setEntries] = useState<TranscriptEntry[] | null>(null);
   const [recording, setRecording] = useState<Recording | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const video = useFeature('video');
+  const videoWith = useVideoWith();
   const [calling, setCalling] = useState<'audio' | 'video' | null>(null);
   const key = useRef(newIdempotencyKey());
   const [now] = useState(() => Date.now());
@@ -182,7 +182,7 @@ function CallDetails({ ringid }: { ringid: string }) {
               <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
               Call {person.kind === 'silicon' || !person.display_name ? person.id : person.display_name.split(/\s+/)[0]}
             </Button>
-            {video && person.kind === 'carbon' ? (
+            {videoWith(person) ? (
               <Button variant="secondary" loading={calling === 'video'} disabled={Boolean(calling)} onClick={() => void callBack('video')}>
                 <Video size={16} strokeWidth={1.75} aria-hidden="true" />
                 Video call

@@ -1,11 +1,11 @@
 import Foundation
 
-/// The notice that Ring records and transcribes calls, and which providers process the audio.
+/// The notice that Ring records and transcribes calls, and which providers process it.
 /// Each device asks once, right after sign-in and again before a call until it has agreed, and
 /// remembers the answer.
 enum RecordingNotice {
     /// Raise this when the notice's wording changes enough that people should agree again.
-    static let version = 1
+    static let version = 2
     private static let acceptedKey = "ring.recordingNotice.version"
     /// The version last put to the person signed in here and answered with "Not now".
     private static let offeredKey = "ring.recordingNotice.offered"

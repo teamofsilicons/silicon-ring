@@ -11,7 +11,7 @@
     <AssemblyTitle>Ring</AssemblyTitle>
     <Company>Team of Silicons</Company>
     <Copyright>Team of Silicons</Copyright>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Ring.ico</ApplicationIcon>
     <Platforms>x64;ARM64</Platforms>

@@ -223,6 +223,7 @@ class RingApi(
     private suspend fun <R> send(builder: Request.Builder, out: KSerializer<R>, authenticated: Boolean = true): R {
         builder.header("Accept", "application/json")
         builder.header("User-Agent", "Ring-Android/$appVersion")
+        builder.header("X-Ring-Supports", ServerFeature.SILICON_VIDEO)
         if (authenticated) sessions.current?.let { builder.header("Authorization", "Bearer ${it.token}") }
         // The response body is read on the IO dispatcher: callers resume on the main thread, and
         // reading a slow body there throws NetworkOnMainThreadException.

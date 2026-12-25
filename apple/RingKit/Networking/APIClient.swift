@@ -295,6 +295,7 @@ struct APIClient: Sendable {
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(AppInfo.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(AppInfo.supports, forHTTPHeaderField: "X-Ring-Supports")
         if authenticated {
             guard let token else { throw RingError.notSignedIn }
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

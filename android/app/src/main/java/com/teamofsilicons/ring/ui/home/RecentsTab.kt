@@ -34,7 +34,7 @@ import com.teamofsilicons.ring.AppGraph
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.RecordingNotice
 import com.teamofsilicons.ring.data.Call
-import com.teamofsilicons.ring.data.ServerFeature
+import com.teamofsilicons.ring.data.Meta
 import com.teamofsilicons.ring.ui.CallPermissions
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.Navigator
@@ -98,7 +98,7 @@ fun RecentsTab(graph: AppGraph, nav: Navigator, permissions: CallPermissions) {
                 item { EmptyState("No calls yet") }
             } else {
                 cardItems(calls.items, key = { it.ringid }) { call ->
-                    CallRow(call, me, onOpen = { nav.push(Route.CallDetails(call.ringid)) }, onRedial = { video -> redial(call, video) }, video = meta?.has(ServerFeature.VIDEO) == true)
+                    CallRow(call, me, onOpen = { nav.push(Route.CallDetails(call.ringid)) }, onRedial = { video -> redial(call, video) }, meta = meta)
                 }
             }
         }
@@ -162,7 +162,7 @@ private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: (video
             }
         }
         Row {
-            if (video && !main.isSilicon) IconAction(R.drawable.ms_videocam, "Video call ${main.label}", { onRedial(true) })
+            if (meta?.offersVideo(main) == true) IconAction(R.drawable.ms_videocam, "Video call ${main.label}", { onRedial(true) })
             IconAction(R.drawable.ms_call, "Call ${main.label}", { onRedial(false) })
         }
     }

@@ -152,6 +152,7 @@ fn cors(app: &AppState) -> CorsLayer {
             HeaderName::from_static("x-ring-client"),
             HeaderName::from_static("idempotency-key"),
             HeaderName::from_static(crate::extract::DEVICE_HEADER),
+            HeaderName::from_static(ring_proto::SUPPORTS_HEADER),
         ])
         .max_age(Duration::from_secs(600))
 }
@@ -192,7 +193,15 @@ async fn meta(State(app): State<AppState>) -> Json<Meta> {
         voices: ring_proto::natural_voices(),
         default_voice: ring_proto::DEFAULT_VOICE.into(),
         webpush_public_key: app.config.vapid.as_ref().map(|v| v.public_key.clone()),
-        features: ring_proto::features::ALL.map(String::from).to_vec(),
+        features: ring_proto::features::ALL
+            .into_iter()
+            .chain(
+                app.media
+                    .silicon_video()
+                    .then_some(ring_proto::features::SILICON_VIDEO),
+            )
+            .map(String::from)
+            .collect(),
     })
 }
 

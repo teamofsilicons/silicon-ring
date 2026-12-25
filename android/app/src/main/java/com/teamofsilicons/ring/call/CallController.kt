@@ -974,6 +974,7 @@ class CallController(
         rt.observeMedia()
         // A new room starts with no camera in it.
         rt.cameraRunning = false
+        rt.siliconsSee = grant.siliconVideo
         val ownAudio = rt.telecom == null || !rt.telecom!!.awaitReady()
         val connected = media.connect(grant, rt.muted, ownAudio, held = rt.micHeld)
         // The call may have been hung up while the room was connecting.
@@ -1264,15 +1265,18 @@ class CallController(
         /** A phase a camera can be on in: voicemail takes sound only. */
         val takesVideo: Boolean get() = joinedHere && phase != CallPhase.Voicemail
 
-        /** Another carbon is on the call or ringing, and the server carries video. */
+        /** Silicons on the call see this device's camera. */
+        var siliconsSee = false
+
+        /** Someone who can see it is on the call or ringing, and the server carries video. */
         val canUseCamera: Boolean
             get() {
                 val me = me
                 val call = call
                 if (!takesVideo || !(video || call?.video == true || repo.meta.value?.has(ServerFeature.VIDEO) == true)) return false
-                call ?: return !peer.isSilicon
-                return call.joined().any { it.account.uuid != me && !it.account.isSilicon } ||
-                    call.invitations.any { it.ringing && it.to.uuid != me && !it.to.isSilicon }
+                call ?: return repo.meta.value?.offersVideo(peer) ?: !peer.isSilicon
+                val sees = { account: Account -> account.uuid != me && (!account.isSilicon || siliconsSee) }
+                return call.joined().any { sees(it.account) } || call.invitations.any { it.ringing && sees(it.to) }
             }
 
         /** Where the sound can play and plays: Telecom's answer, or AudioManager's without Telecom. */
@@ -1415,6 +1419,7 @@ class CallController(
                     }
                 },
                 siliconListens = call?.joined()?.any { it.account.isSilicon } == true,
+                siliconsSee = siliconsSee,
                 canMove = phase == CallPhase.Active && repo.meta.value?.has(ServerFeature.HANDOFF) == true,
                 move = move,
             )

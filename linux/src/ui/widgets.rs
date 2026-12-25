@@ -354,11 +354,10 @@ pub fn sentence_names(people: &[Account]) -> String {
     }
 }
 
-/// The button beside Call that calls with the camera on. Only for carbons, and only when the
-/// server knows about video.
+/// The button beside Call that calls with the camera on, when a video call can be placed to
+/// `account`.
 pub fn video_button(account: &Account) -> Option<gtk::Button> {
-    let offered =
-        account.kind == AccountKind::Carbon && App::try_get().is_some_and(|app| app.has_video());
+    let offered = App::try_get().is_some_and(|app| app.offers_video(account));
     offered.then(|| {
         let button = gtk::Button::from_icon_name("camera-video-symbolic");
         button.set_valign(gtk::Align::Center);

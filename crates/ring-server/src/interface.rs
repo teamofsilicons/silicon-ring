@@ -370,6 +370,7 @@ pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) ->
         session,
         account,
         via_cookie: false,
+        silicon_video: false,
     })
 }
 

@@ -1,12 +1,12 @@
 /**
- * The notice that Ring records and transcribes calls, and which providers process the audio (as in the native apps:
+ * The notice that Ring records and transcribes calls, and which providers process it (as in the native apps:
  * `apple/RingKit/Calls/RecordingNotice.swift`). Each browser asks once, right after sign-in, and again before a call
  * until it has agreed, and remembers the answer in localStorage. Storage that can't be used (blocked, a private window)
  * keeps the answer for this page only.
  */
 
 /** Raise this when the notice's wording changes enough that people should agree again. */
-export const RECORDING_NOTICE_VERSION = 1;
+export const RECORDING_NOTICE_VERSION = 2;
 
 const ACCEPTED_KEY = 'ring.recordingNotice.version';
 /** The version last put to the person signed in here and answered with "Not now". */

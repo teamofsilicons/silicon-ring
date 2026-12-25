@@ -2998,7 +2998,7 @@ dependencies = [
 
 [[package]]
 name = "ring-linux"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ashpd",
  "async-channel",
@@ -3346,7 +3346,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3369,7 +3369,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-proto"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "serde",

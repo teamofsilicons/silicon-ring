@@ -3,14 +3,14 @@ using Ring.ViewModels;
 namespace Ring.Services;
 
 /// <summary>
-/// The notice that Ring records and transcribes calls, and which providers process the audio.
+/// The notice that Ring records and transcribes calls, and which providers process it.
 /// Each device asks once, right after sign-in and again before a call until it has agreed, and
 /// remembers the answer in <see cref="Preferences"/>.
 /// </summary>
 public static class RecordingNotice
 {
     /// <summary>Raise this when the notice's wording changes enough that people should agree again.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     public static bool IsAccepted(Preferences preferences) => preferences.RecordingNoticeAccepted >= Version;
 

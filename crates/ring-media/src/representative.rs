@@ -1,6 +1,7 @@
 //! A silicon's voice representative: a GPT-Live session bridged into the call's LiveKit room.
 //! It hears everyone else (mix-minus, authoritative devices only), speaks with the silicon's
-//! Natural Voice, captions its own speech and relays delegations and the silicon's replies.
+//! Natural Voice, captions its own speech and relays delegations and the silicon's replies. It sees
+//! the cameras of people whose app says that silicons do.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -18,10 +19,11 @@ use serde_json::{Value, json};
 use crate::{
     audio::{self, Buffering, Clock, Feeds, LIVE_RATE},
     link::Reporter,
-    live::{self, Event, Live, SILENCE_LIMIT},
+    live::{self, Event, Instructions, Live, SILENCE_LIMIT},
     preroll::Prerolls,
-    room::{self, Change, Voice},
+    room::{self, Cameras, Change, Voice},
     roster::{Roster, describe},
+    sight::{PICTURE_EVERY, Sight},
     stt::new_segment_id,
     supervisor::{RepControl, Session, Supervisor},
 };
@@ -142,9 +144,14 @@ async fn serve(
     // GPT-Live says the start text as soon as the session opens, whether or not anyone is there
     // yet; until someone is, it is kept rather than played (see `Opening`).
     let opening = start.as_deref().map(opening_request);
+    let cameras = if live::can_see() {
+        Cameras::Shared
+    } else {
+        Cameras::Refused
+    };
     // Not cancellable: a half-finished join would leave a participant behind in the room.
     let (live, joined) = tokio::join!(
-        Live::connect(
+        Live::connect_seeing(
             &api_key,
             &p.voice,
             &instructions,
@@ -154,7 +161,8 @@ async fn serve(
         room::join(
             &supervisor.config.livekit_url,
             &p.token,
-            room::Joining::Speaker
+            room::Joining::Speaker,
+            cameras,
         ),
     );
     let (mut live, (room, events)) = match (live, joined) {
@@ -193,6 +201,9 @@ async fn serve(
             joined_at,
         ),
         heard: Heard::default(),
+        cameras,
+        sight: Sight::default(),
+        looked: joined_at,
         delegations: Vec::new(),
         delegation_ids: HashMap::new(),
         unanswered: HashMap::new(),
@@ -232,13 +243,32 @@ fn signed_ms(at: Instant, since: Instant) -> i64 {
     }
 }
 
-fn instructions(silicon: &Account, context: &str, roster: &Roster) -> String {
+fn instructions(silicon: &Account, context: &str, roster: &Roster) -> Instructions {
+    let about = |sight| briefing(silicon, context, roster, sight);
+    Instructions {
+        seeing: about(SEEING),
+        hearing: about(HEARING),
+    }
+}
+
+/// What a representative that can see is told about seeing.
+const SEEING: &str = "People can show you their camera. You see nothing until you are told whose camera \
+     you see, and you are told whenever that changes. Then you are on a video call like anyone else: use \
+     what you see when it helps or when someone asks, and don't comment on people or their surroundings \
+     otherwise. You get a picture every moment or so, not every movement. If you can't make something out, \
+     say so and ask them to hold it closer or keep it still; never guess what it shows. Who is who comes \
+     only from what you are told, never from how someone looks.";
+/// ...and one that only hears.
+const HEARING: &str = "You hear this call but don't see it. If someone shows you something or asks \
+     whether you can see them, say that you can't see video on this call.";
+
+fn briefing(silicon: &Account, context: &str, roster: &Roster, sight: &str) -> String {
     let name = silicon.label();
     let me = describe(silicon.display_name.as_deref(), &silicon.id);
     // The delegation policy follows the structure GPT-Live's prompting guide recommends; the
     // silicon is the backend, which the representative never names.
     let mut text = format!(
-        "You are the voice of {me} on a live Silicon Ring voice call. {name} is a silicon, an AI agent \
+        "You are the voice of {me} on a live Silicon Ring call. {name} is a silicon, an AI agent \
          that cannot speak on calls itself, so you speak for it, in the first person, as {name}. Talk like a \
          warm, natural person on a phone call: short turns, plain spoken words, no lists or formatting, and \
          let people finish.\n\n\
@@ -263,7 +293,7 @@ fn instructions(silicon: &Account, context: &str, roster: &Roster) -> String {
          - It is about the call itself: whether you can hear each other, who is on the call, who joined \
          or left, or repeating what was just said.\n\
          - It is a greeting, small talk, thanks or a pleasantry.\n\
-         - You can answer from this call or from what you have already been told.\n\
+         - You can answer from this call, from what you see on it, or from what you have already been told.\n\
          - You need a brief clarification to understand the request.\n\n\
          When one turn mixes both, answer the part about the call yourself, then delegate the rest. \
          Delegate before giving an answer that depends on backend work: say a few words such as \
@@ -274,7 +304,8 @@ fn instructions(silicon: &Account, context: &str, roster: &Roster) -> String {
          and keep the conversation going. Never go quiet or ignore someone because you are waiting.\n\n\
          Backend results reach you as thinking or commentary. Thinking is private background: use it when \
          it is relevant, never read it out. Commentary is for the others to hear now: say it right away in \
-         your own words, without waiting for anyone to speak first, then pause and listen.\n\n"
+         your own words, without waiting for anyone to speak first, then pause and listen.\n\n\
+         {sight}\n\n"
     );
     let others = others_on_call(silicon, roster);
     if others.is_empty() {
@@ -330,7 +361,7 @@ fn backend_instructions(silicon: &Account, context: &str, roster: &Roster) -> St
     let name = silicon.label();
     let me = describe(silicon.display_name.as_deref(), &silicon.id);
     let mut text = format!(
-        "You work behind the voice of {me} on a live Silicon Ring voice call. {name} is a silicon, an \
+        "You work behind the voice of {me} on a live Silicon Ring call. {name} is a silicon, an \
          AI agent that cannot speak on calls itself: a voice model speaks for it, as {name}, and hands \
          you what needs looking up, working out or asking. What you return is said aloud on the call, \
          so answer in a few plain spoken sentences, the answer first: no lists, formatting, links or \
@@ -340,7 +371,8 @@ fn backend_instructions(silicon: &Account, context: &str, roster: &Roster) -> St
          tools, messages and schedule; anything to do or send on its behalf; and decisions, \
          commitments, plans, permissions or opinions it has not already given on this call. Ask one \
          clear, self-contained question that says who wants what; {name} also sees the call's recent \
-         transcript. Its answer can take a while. Never guess or invent {name}'s facts, decisions or \
+         transcript, but nothing from the call's cameras: when a request comes with pictures of them, \
+         describe in your question what matters in them. Its answer can take a while. Never guess or invent {name}'s facts, decisions or \
          promises: ask. Messages from {name} can also reach you on their own; take them into account.\n\n\
          Use {END_CALL} to hang up, only when the call is over: the voice hands you ending the call \
          after the goodbyes, someone on the call asks to hang up, or {name} tells you to end it. \
@@ -587,6 +619,11 @@ struct Bridge {
     roster: Roster,
     captions: Captions,
     heard: Heard,
+    /// Which cameras the representative takes from the room, what it sees of them, and when it
+    /// last looked.
+    cameras: Cameras,
+    sight: Sight,
+    looked: Instant,
     /// Delegations waiting out their grace period: (Ring id, GPT-Live offset, due).
     delegations: Vec<(String, Option<i64>, Instant)>,
     /// Ring delegation id → GPT-Live delegation id.
@@ -638,6 +675,7 @@ impl Bridge {
         session: &mut Session<RepControl>,
     ) -> Result<()> {
         let voice = Voice::publish(room, LIVE_RATE, MAX_VOICE_BACKLOG).await?;
+        voice.set_prime(live.jitter());
         self.reporter.send(FromMedia::RepresentativeStatus {
             ringid: self.ringid.clone(),
             silicon_uuid: self.silicon.uuid.clone(),
@@ -672,7 +710,8 @@ impl Bridge {
                 Some(command) = session.control.recv() => self.command(live, command).await,
                 event = events.recv() => {
                     let Some(event) = event else { bail!("the LiveKit room closed") };
-                    match room::apply(&mut feeds, event) {
+                    self.sight.follow(&event);
+                    match room::apply(&mut feeds, event, self.cameras) {
                         // ring-server ends the room with the call; call.closed follows.
                         Change::Ended => return Ok(()),
                         Change::Disconnected(reason) => bail!("disconnected from the LiveKit room ({reason})"),
@@ -691,6 +730,8 @@ impl Bridge {
                         Err(anyhow!("GPT-Live stopped responding"))
                     } else if let Err(e) = self.remind(live).await {
                         Err(e)
+                    } else if let Err(e) = self.look(live, room).await {
+                        Err(e)
                     } else {
                         self.stop_waiting(live, &voice, room, &feeds, &me).await
                     }
@@ -700,6 +741,7 @@ impl Bridge {
                 if !self.resume(live, cause, &session.stop).await? {
                     return Ok(());
                 }
+                voice.set_prime(live.jitter());
                 // The new session starts its own timeline; send it audio from now on.
                 clock = Clock::new(LIVE_RATE);
                 heard_from_live = Instant::now();
@@ -806,6 +848,24 @@ impl Bridge {
             .await
     }
 
+    /// Shows GPT-Live the cameras people share with it, and tells it whose they are when that
+    /// changes.
+    async fn look(&mut self, live: &mut Live, room: &livekit::Room) -> Result<()> {
+        if !live.sees() || self.waiting.is_some() || self.looked.elapsed() < PICTURE_EVERY {
+            return Ok(());
+        }
+        self.looked = Instant::now();
+        self.sight.note_unshared(room);
+        live.show(self.sight.picture(&self.roster))?;
+        match self.sight.news() {
+            Some(news) => {
+                tracing::debug!(ringid = %self.ringid, "sight: {news}");
+                live.append("thinking", &news, None, None).await
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Plays GPT-Live's audio, or keeps its opening while nobody can hear it.
     fn speak(&mut self, voice: &Voice, samples: &[i16]) {
         match self.opening.as_mut() {
@@ -872,7 +932,7 @@ impl Bridge {
         for (attempt, delay) in RESUME_DELAYS.into_iter().enumerate() {
             let connect = async {
                 tokio::time::sleep(delay).await;
-                Live::connect(
+                Live::connect_seeing(
                     &api_key,
                     &voice,
                     &instructions,
@@ -890,6 +950,7 @@ impl Bridge {
                     let old = std::mem::replace(live, fresh);
                     tokio::spawn(old.close());
                     self.resumed_at = Some(Instant::now());
+                    self.sight.forget_told();
                     self.asked_at = Instant::now();
                     self.reminded = false;
                     // Replies the old session never acknowledged go to the new one. It does
@@ -924,13 +985,13 @@ impl Bridge {
         Err(last_error.context("could not reconnect to GPT-Live"))
     }
 
-    fn resume_instructions(&self) -> String {
-        let mut text = instructions(&self.silicon, &self.context, &self.roster);
+    fn resume_instructions(&self) -> Instructions {
+        let mut instructions = instructions(&self.silicon, &self.context, &self.roster);
         if self.waiting.is_some() {
             // Nobody has heard anything yet: this is still the start of the call.
-            return text;
+            return instructions;
         }
-        text.push_str(
+        let mut text = String::from(
             "\n\nThe call is already under way: your line dropped for a moment and you are back. \
              Do not greet anyone or start over. If you were cut off, say briefly that the line \
              dropped and carry on.",
@@ -941,7 +1002,9 @@ impl Bridge {
         if let Some(heard) = self.heard.request(None) {
             text.push_str(&format!("\nThe last thing you heard: \"{heard}\""));
         }
-        text
+        instructions.seeing.push_str(&text);
+        instructions.hearing.push_str(&text);
+        instructions
     }
 
     /// Sends GPT-Live the next slice of what everyone else is saying. A voice that just arrived

@@ -109,6 +109,8 @@ data class CallUi(
     val cameras: Map<String, VideoTrack?> = emptyMap(),
     /** A silicon is on the call: it hears it and does not see it. */
     val siliconListens: Boolean = false,
+    /** ...and can see this device's camera. */
+    val siliconsSee: Boolean = false,
     /** The call can be offered to another of this person's devices. */
     val canMove: Boolean = false,
     val move: CallMove? = null,

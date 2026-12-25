@@ -154,6 +154,7 @@ extension AppModel {
             let session = CallSession(
                 ringid: ring.ringid, localUUID: ring.callUUID, role: .incoming, myUUID: myUUID,
                 call: accepted.call, invitationID: ring.invitationID)
+            session.siliconsSee = grant.siliconVideo == true
             session.cameraOn = ring.video && !ring.withoutVideo
             activeCall = session
             remember(accepted.call)
@@ -356,6 +357,7 @@ extension AppModel {
     // MARK: Media
 
     func join(_ session: CallSession, grant: MediaGrant) async {
+        session.siliconsSee = grant.siliconVideo == true
         #if os(iOS)
         // CallKit enables LiveKit's input only once access is decided; ask while the prompt can show,
         // after the recording notice, which says what the microphone is for (restoreCallMicrophone
@@ -475,7 +477,7 @@ extension AppModel {
         guard let session = activeCall, session.ringid == call.ringid, session.isLive else { return }
         let before = session.phase
         session.apply(call)
-        // Voicemail takes sound only, and a silicon left alone on the call sees nothing.
+        // Voicemail takes sound only, and a silicon left alone on the call may see nothing.
         if session.cameraOn, !session.canUseCamera { setCamera(false) }
         if let myUUID, let mine = call.participant(uuid: myUUID), session.phase != .ended {
             if let device = mine.device, mine.state == .joined, device.deviceID != myDeviceID,

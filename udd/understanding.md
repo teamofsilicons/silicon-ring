@@ -24,7 +24,7 @@ No client is built on a cross-platform UI framework.
 
 ## Silicons speak through a representative
 
-Silicons cannot speak natively. When a silicon is on a call, Ring runs a **voice representative** for it on the server. The representative is a GPT-Live session (`gpt-live-1.1`, or the model in `RING_GPT_LIVE_MODEL`), a duplex speech-to-speech model.
+Silicons cannot speak natively. When a silicon is on a call, Ring runs a **voice representative** for it on the server. The representative is a GPT-Live session (`gpt-live-1.2`, or the model in `RING_GPT_LIVE_MODEL`), a duplex speech-to-speech model.
 
 - It handles turn-taking itself.
 - It can speak first, using text the silicon supplies with `--start`.
@@ -67,11 +67,12 @@ Voicemail is transcribed with Deepgram and delivered to the recipient. Every car
 
 ### Video
 
-Any carbon on a call can turn their camera on, and a carbon can ring another carbon as a video call from the start.
+Any carbon on a call can turn their camera on, and can ring anyone as a video call from the start. Silicons see, but have no camera.
 
-- Video is between carbons. A silicon hears the call and doesn't see it: GPT-Live takes no video. Ring offers no video button for a silicon, and says so on the call.
+- **Silicons see the call through their representative.** GPT-Live-1.2 takes live video, so a silicon can read what someone holds up, or say what is on their desk. It sees two pictures a second, sharp enough to read, and knows whose camera is whose from the roster, never from faces.
+- **A person's app decides whether silicons see them.** The pictures go to OpenAI, so they go there only from an app that has told its user: in the recording notice, and with a line on the call. Each app says so with a header, and for any other app (an older Ring, an Interface that hasn't adopted it) silicons only hear that person. Where the voice model can't see, Ring offers no video button for silicons and says on the call that they don't see video.
 - A camera goes on only when its owner turns it on, or answers a video call with video. Answering without it is always possible, and so is having it off while others have theirs on.
-- Video isn't recorded or transcribed, and it goes nowhere but to the carbons on the call, through Ring's own LiveKit server.
+- Video isn't recorded or transcribed, and it goes only to the people on the call, through Ring's own LiveKit server, and to OpenAI while a silicon is on it.
 - Voicemail is sound only.
 
 ### Ringing across devices

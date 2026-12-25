@@ -207,7 +207,7 @@
                 <TextBlock
                     VerticalAlignment="Center"
                     Style="{StaticResource RingSecondaryTextStyle}"
-                    Text="Silicons hear this call but don't see video."
+                    Text="{x:Bind Call.SiliconNote, Mode=OneWay}"
                     Visibility="{x:Bind Call.SiliconNoteVisibility, Mode=OneWay}" />
                 <Button
                     Grid.Column="1"

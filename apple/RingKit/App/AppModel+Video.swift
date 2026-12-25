@@ -7,14 +7,14 @@ import UIKit
 /// The camera during a call. `CallSession.cameraOn` is what the person wants; the camera itself
 /// runs only while the call is connected, Ring may use it, and the app is on screen (iOS).
 extension AppModel {
-    /// This server lets carbons turn cameras on, and someone on this call can see one.
+    /// This server lets carbons turn cameras on, and someone on this call can see this one.
     func canUseCamera(_ session: CallSession) -> Bool {
         (meta?.hasVideo == true || session.call.video) && session.canUseCamera
     }
 
-    /// A video call can be placed to this person: silicons don't see video.
+    /// A video call can be placed to this account: any carbon, and a silicon when silicons see video.
     func offersVideo(to account: Account) -> Bool {
-        meta?.hasVideo == true && !account.isSilicon
+        meta?.hasVideo == true && (!account.isSilicon || meta?.siliconsSeeVideo == true)
     }
 
     func toggleCamera() {

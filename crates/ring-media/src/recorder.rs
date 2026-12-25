@@ -98,6 +98,7 @@ async fn record(
         &supervisor.config.livekit_url,
         &p.token,
         room::Joining::Listener,
+        room::Cameras::Refused,
     )
     .await?;
     if session.stop.is_cancelled() {
@@ -195,7 +196,7 @@ impl Recorder<'_> {
                 Some(command) = session.control.recv() => self.command(command),
                 event = events.recv() => {
                     let Some(event) = event else { break };
-                    if let Change::Ended | Change::Disconnected(_) = room::apply(&mut feeds, event) {
+                    if let Change::Ended | Change::Disconnected(_) = room::apply(&mut feeds, event, room::Cameras::Refused) {
                         tracing::info!(ringid = %self.ringid, "the room ended");
                         break;
                     }

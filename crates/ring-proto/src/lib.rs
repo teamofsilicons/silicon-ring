@@ -426,6 +426,10 @@ pub struct Meta {
     pub features: Vec<String>,
 }
 
+/// Request header: what the calling app supports beyond the first v1, separated by commas. Only
+/// [`features::SILICON_VIDEO`] means something so far.
+pub const SUPPORTS_HEADER: &str = "x-ring-supports";
+
 /// `Meta.features`.
 pub mod features {
     /// Cameras: `video` on a call, and media grants that may publish one.
@@ -437,6 +441,11 @@ pub mod features {
     /// The `webhook` push kind.
     pub const WEBHOOK: &str = "webhook";
 
+    /// Silicons see the cameras of apps that say so (`X-Ring-Supports: silicon_video`). Listed
+    /// while the voice behind silicons takes video.
+    pub const SILICON_VIDEO: &str = "silicon_video";
+
+    /// What every server of this version does.
     pub const ALL: [&str; 4] = [VIDEO, HANDOFF, INTERFACE_DEVICES, WEBHOOK];
 }
 
@@ -684,6 +693,10 @@ pub struct MediaGrant {
     /// for a caller whose call is still ringing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preroll_to: Option<String>,
+    /// Silicons on the call see this device's camera: its app supports that
+    /// ([`SUPPORTS_HEADER`]) and so does the server.
+    #[serde(default)]
+    pub silicon_video: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -68,7 +68,7 @@ private object RecordingCopy {
     const val PRIVACY_POLICY = "Privacy Policy"
     const val BODY = "Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript. Video isn't recorded."
     const val DEEPGRAM = "Deepgram transcribes what people say."
-    const val OPENAI = "When a silicon is on the call, OpenAI produces its voice and hears the call."
+    const val OPENAI = "When a silicon is on the call, OpenAI produces its voice, hears the call and sees your video while your camera is on."
     const val CONSENT = "Some places require everyone's consent to record a call. Let the people you call know."
     const val OVER_CALL = "This call is recorded and transcribed, like every Ring call. Your microphone stays off until you agree; Not now ends the call."
     const val AFTER_CALL = "Your last call was recorded and transcribed, like every Ring call."

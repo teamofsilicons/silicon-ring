@@ -43,6 +43,8 @@ export interface MediaState {
   cameraError: string | null;
   /** Everyone whose camera is on, this browser's own included. */
   cameras: CameraFeed[];
+  /** Silicons on the call see this browser's camera. */
+  siliconsSee: boolean;
 }
 
 /** An offer to move a call to another of the account's devices, until that device takes it. */
@@ -792,7 +794,7 @@ export class RingStore {
       return {
         movedTo,
         resume: null,
-        media: { ringid, status: 'connecting', muted, speaking: [], audioBlocked: false, micError: null, camera, cameraError: null, cameras: [] },
+        media: { ringid, status: 'connecting', muted, speaking: [], audioBlocked: false, micError: null, camera, cameraError: null, cameras: [], siliconsSee: grant.silicon_video ?? false },
       };
     });
     try {

@@ -13,6 +13,10 @@ enum AppInfo {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
     }
 
+    /// This app tells people when silicons can see their video (the recording notice, and a line on
+    /// the call), so they may: `MediaGrant.siliconVideo` says whether they do.
+    static let supports = "silicon_video"
+
     static var userAgent: String {
         #if os(iOS)
         "Ring/\(version) (iOS)"

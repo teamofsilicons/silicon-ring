@@ -13,7 +13,7 @@ use crate::APP_ID;
 
 /// The recording notice's version (`ui::recording`). Raise it when the notice's wording changes
 /// enough that people should agree again.
-pub const RECORDING_NOTICE_VERSION: u32 = 1;
+pub const RECORDING_NOTICE_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

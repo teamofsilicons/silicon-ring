@@ -82,7 +82,7 @@ export function RecordingNotice({ offer = false }: { offer?: boolean }) {
             </li>
             <li className={styles.item}>
               <AudioWaveform size={16} strokeWidth={1.5} aria-hidden="true" className={styles.icon} />
-              <span>When a silicon is on the call, OpenAI produces its voice and hears the call.</span>
+              <span>When a silicon is on the call, OpenAI produces its voice, hears the call and sees your video while your camera is on.</span>
             </li>
           </ul>
           <p className={styles.tip}>Some places require everyone’s consent to record a call. Let the people you call know.</p>

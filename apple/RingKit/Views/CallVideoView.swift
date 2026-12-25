@@ -24,7 +24,7 @@ struct CallVideoView: View {
                 }
             }
             if session.hasSilicon {
-                Text("Silicons hear this call but don't see video.")
+                Text(session.siliconsSee ? "Silicons on this call can see your video." : "Silicons hear this call but don't see video.")
                     .font(RingFont.ui(13))
                     .foregroundStyle(Palette.textMuted)
                     .multilineTextAlignment(.center)

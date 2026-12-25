@@ -834,6 +834,7 @@ public sealed partial class CallCoordinator
         // The new room says again whose camera is on; ours comes back once it is connected.
         _cameras.Clear();
         active.IsCameraOn = false;
+        active.SiliconsSee = grant.SiliconVideo;
         RefreshVideo(active);
         try
         {

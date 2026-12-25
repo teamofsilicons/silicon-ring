@@ -13,7 +13,7 @@ import { api, errorMessage, newIdempotencyKey } from '@/lib/api';
 import { callDuration, duration, label, otherPeople, outcome, outcomeLabel, when } from '@/lib/format';
 import type { Call } from '@/lib/types';
 import { useDialer } from './dialer';
-import { useFeature, useMe } from './hooks';
+import { useMe, useVideoWith } from './hooks';
 import { PersonAvatar, SiliconBadge } from './identity';
 import { NotificationsPrompt } from './notifications-prompt';
 import { PageHeader } from './page';
@@ -102,7 +102,7 @@ function CallRow({ call }: { call: Call }) {
   const store = useRingStore();
   const router = useRouter();
   const { toast } = useToastStack();
-  const video = useFeature('video');
+  const videoWith = useVideoWith();
   const [calling, setCalling] = useState<'audio' | 'video' | null>(null);
   const key = useRef(newIdempotencyKey());
   const people = otherPeople(call, me?.account.uuid);
@@ -143,7 +143,7 @@ function CallRow({ call }: { call: Call }) {
         <span className={styles.time}>{when(call.created_at)}</span>
       </Link>
       <span className={styles.rowActions}>
-        {video && person.kind === 'carbon' ? (
+        {videoWith(person) ? (
           <Button variant="ghost" size="sm" aria-label={`Video call ${label(person)}`} loading={calling === 'video'} disabled={Boolean(calling)} onClick={() => void redial('video')}>
             <Video size={16} strokeWidth={1.75} aria-hidden="true" />
           </Button>

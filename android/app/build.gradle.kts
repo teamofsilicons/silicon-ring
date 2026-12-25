@@ -60,8 +60,8 @@ android {
         applicationId = "com.teamofsilicons.ring"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1_000_006
-        versionName = "1.1.0"
+        versionCode = 1_000_007
+        versionName = "1.2.0"
         buildConfigField("String", "ACCOUNTS_URL", "\"https://accounts.teamofsilicons.com\"")
         buildConfigField("String", "SOURCE_URL", "\"https://github.com/teamofsilicons/silicon-ring\"")
         buildConfigField("String", "PRIVACY_URL", "\"https://ring.teamofsilicons.com/privacy\"")

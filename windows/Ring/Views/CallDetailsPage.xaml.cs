@@ -12,7 +12,7 @@ namespace Ring.Views;
 public sealed partial class CallDetailsPage : Page
 {
     private string? _callTarget;
-    private bool _targetSees;
+    private Account? _target;
 
     public CallDetailsPage()
     {
@@ -90,8 +90,7 @@ public sealed partial class CallDetailsPage : Page
         PeopleList.ItemsSource = people;
         var target = people.FirstOrDefault()?.Account;
         _callTarget = target?.Id;
-        // Silicons work with sound only.
-        _targetSees = target is { IsSilicon: false };
+        _target = target;
         CallAgainButton.Visibility = _callTarget is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateVideoCall();
 
@@ -194,7 +193,7 @@ public sealed partial class CallDetailsPage : Page
     }
 
     private void UpdateVideoCall() =>
-        VideoCallButton.Visibility = _targetSees && Services.Calls.CanVideo ? Visibility.Visible : Visibility.Collapsed;
+        VideoCallButton.Visibility = _target is { } target && Services.Calls.OffersVideo(target) ? Visibility.Visible : Visibility.Collapsed;
 
     private async void OnCallAgainClick(object sender, RoutedEventArgs e)
     {

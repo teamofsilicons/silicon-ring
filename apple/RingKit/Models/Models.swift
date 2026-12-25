@@ -290,6 +290,8 @@ struct Meta: Codable, Sendable {
 
     /// Cameras on calls, and calls placed as video calls.
     var hasVideo: Bool { features?.contains("video") == true }
+    /// Silicons see the video of people whose app tells them so, as this one does.
+    var siliconsSeeVideo: Bool { features?.contains(AppInfo.supports) == true }
     /// Offering a call to another device.
     var hasHandoff: Bool { features?.contains("handoff") == true }
 
@@ -519,11 +521,14 @@ struct MediaGrant: Codable, Sendable, Hashable {
     var expiresAt: Date
     /// Where the microphone's pre-roll goes (see `CallMedia`); absent when nobody would use it.
     var prerollTo: String?
+    /// Silicons on the call see this device's camera; older servers don't say.
+    var siliconVideo: Bool?
 
     enum CodingKeys: String, CodingKey {
         case url, token, room, identity
         case expiresAt = "expires_at"
         case prerollTo = "preroll_to"
+        case siliconVideo = "silicon_video"
     }
 }
 

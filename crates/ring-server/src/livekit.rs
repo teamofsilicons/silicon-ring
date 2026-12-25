@@ -5,7 +5,7 @@ use std::time::Duration;
 use livekit_api::access_token::{AccessToken, TokenVerifier, VideoGrants};
 use livekit_api::services::room::{CreateRoomOptions, RoomClient};
 use livekit_api::webhooks::WebhookReceiver;
-use ring_proto::{Account, MediaGrant, Time};
+use ring_proto::{Account, MediaGrant, Time, internal::SILICON_VIDEO_ATTRIBUTE};
 
 use crate::config::Config;
 
@@ -73,13 +73,15 @@ impl LiveKit {
 
     /// A grant for one carbon device: join `room`, publish a microphone and a camera, and subscribe.
     /// With `preroll`, the device joins a call in progress, where the recorder is listening: it
-    /// may also send data, to stream its microphone's pre-roll to the recorder.
+    /// may also send data, to stream its microphone's pre-roll to the recorder. `silicon_video`:
+    /// silicons on the call see its camera.
     pub fn device_grant(
         &self,
         room: &str,
         account: &Account,
         device_id: &str,
         preroll: bool,
+        silicon_video: bool,
     ) -> Result<MediaGrant, String> {
         let identity = carbon_identity(&account.uuid, device_id);
         let grants = VideoGrants {
@@ -92,6 +94,10 @@ impl LiveKit {
             can_update_own_metadata: Some(false),
             ..Default::default()
         };
+        let mut attributes = attributes(account, "device", Some(device_id));
+        if silicon_video {
+            attributes.push((SILICON_VIDEO_ATTRIBUTE.to_string(), "1".to_string()));
+        }
         let jwt = self
             .token()
             .with_identity(&identity)
@@ -99,7 +105,7 @@ impl LiveKit {
             .with_kind("standard")
             .with_ttl(DEVICE_TOKEN_TTL)
             .with_grants(grants)
-            .with_attributes(attributes(account, "device", Some(device_id)))
+            .with_attributes(attributes)
             .to_jwt()
             .map_err(|e| e.to_string())?;
         Ok(MediaGrant {
@@ -112,6 +118,7 @@ impl LiveKit {
                     + chrono::Duration::from_std(DEVICE_TOKEN_TTL).unwrap_or_default(),
             ),
             preroll_to: preroll.then(|| RECORDER_IDENTITY.to_owned()),
+            silicon_video,
         })
     }
 

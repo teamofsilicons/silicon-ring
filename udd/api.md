@@ -119,11 +119,13 @@ Participants are the people who have joined. Callers join at creation; callees j
 
 ### MediaGrant
 ```json
-{"url":"wss://backend.ring.teamofsilicons.com","token":"<LiveKit JWT>","room":"ring_…","identity":"carbon:<uuid>:dev_…","expires_at":"…","preroll_to":"ring:recorder"}
+{"url":"wss://backend.ring.teamofsilicons.com","token":"<LiveKit JWT>","room":"ring_…","identity":"carbon:<uuid>:dev_…","expires_at":"…","preroll_to":"ring:recorder","silicon_video":true}
 ```
 Connect with any LiveKit SDK using `url` and `token`. Publish exactly one microphone track, and at most one camera track (source `camera`). Subscribe to every audio track, and to the camera tracks you show. The token is valid for joining for 10 minutes.
 
-**Video.** Any carbon on any call may turn a camera on or off at any time; it needs nothing from the server. Use VP8 (every client decodes it; H.264 is also accepted) with simulcast, at most 1280×720 at 30 frames a second. Turn the camera off with the SDK's camera switch (a muted or unpublished track both mean off). Screen sharing is not allowed. Silicons hear a call but do not see it, and Ring neither records nor transcribes video. A call in voicemail takes sound only: turn the camera off.
+**Video.** Any carbon on any call may turn a camera on or off at any time; it needs nothing from the server. Use VP8 (every client decodes it; H.264 is also accepted) with simulcast, at most 1280×720 at 30 frames a second. Turn the camera off with the SDK's camera switch (a muted or unpublished track both mean off). Screen sharing is not allowed. Ring neither records nor transcribes video. A call in voicemail takes sound only: turn the camera off.
+
+**Silicons and video.** `silicon_video` is `true` when silicons on the call see this device's camera. That takes both the server's `silicon_video` feature and an app that tells its user so: the request that returned the grant carried `X-Ring-Supports: silicon_video` (a comma-separated list; other values are ignored). The app has then said, in the notice people agree to before their first call, that OpenAI sees their video when a silicon is on the call, and its call screen shows `silicon_video` while a silicon is there. Without the header it is `false`, and the silicon only hears that person. It holds for the device's stay in the room: a rejoin or a handoff decides again.
 
 `preroll_to` is present when the call is already in progress (an answer, or a rejoin). The device should then start its microphone as it connects. Before publishing the track, it opens a LiveKit byte stream to that identity on topic `lk.agent.pre-connect-audio-buffer`, with attributes `sampleRate` and `channels`. It streams the microphone's 16-bit little-endian PCM there, from the moment it answered until its track is first subscribed plus 0.6 s, or at most 4 s after publishing. Ring puts that audio in front of the track in the recording, the transcript and what a silicon's representative hears, so first words are not lost while the call connects. A muted device sends none.
 
@@ -202,9 +204,9 @@ Returns `{"status":"ok","app":"ring","version":"1.0.0"}`.
  "ringing_seconds":60,"voicemail_max_seconds":120,
  "voices":[{"id":"gleam","name":"Gleam","description":"Bright and friendly"}],"default_voice":"gleam",
  "webpush_public_key":"B…",
- "features":["video","handoff","interface_devices","webhook"]}
+ "features":["video","handoff","interface_devices","webhook","silicon_video"]}
 ```
-`features` names what this server has beyond the first v1. Older servers send none.
+`features` names what this server has beyond the first v1. Older servers send none. `silicon_video` is there while the voice model silicons use can see (`RING_GPT_LIVE_MODEL`).
 
 ## Authentication
 
@@ -359,7 +361,7 @@ Request:
 ```json
 {"to":"c:alice","video":false,"start":"Hi Alice!","context":"Discuss the launch.","context_mode":"append","approval_id":"apr_…"}
 ```
-- `video: true` rings as a video call. It is for carbon callers (`400 invalid_input` from a silicon) and only changes the invitation: `call.video` is `true` from the start, so devices ring as for a video call. The caller turns its camera on itself. Calling a silicon with it is allowed; silicons don't see video.
+- `video: true` rings as a video call. It is for carbon callers (`400 invalid_input` from a silicon) and only changes the invitation: `call.video` is `true` from the start, so devices ring as for a video call. The caller turns its camera on itself. It works for silicons too: with the `silicon_video` feature they see the caller's camera, and otherwise they only hear the call.
 - `start`, `context`, `context_mode` and `approval_id` are for silicons only. Carbons must omit them.
 - A carbon's calling device becomes its device on the call.
 

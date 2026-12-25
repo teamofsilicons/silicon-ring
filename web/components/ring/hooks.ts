@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, errorMessage } from '@/lib/api';
+import { SILICON_VIDEO, api, errorMessage } from '@/lib/api';
 import { incomingRings, offeredAway, offeredHere } from '@/lib/store';
 import type { Account } from '@/lib/types';
 import { useRing } from './ring-context';
@@ -40,8 +40,15 @@ export function useOfferedAway(ringid: string) {
 }
 
 /** Whether the server has a feature that came after the first v1 (`features` in /v1/meta). Older servers have none. */
-export function useFeature(name: 'video' | 'handoff') {
+export function useFeature(name: 'video' | 'handoff' | typeof SILICON_VIDEO) {
   return useRing(state => state.meta?.features?.includes(name) ?? false);
+}
+
+/** Whether video can be offered with an account: with any carbon, and with a silicon when this server's silicons see. */
+export function useVideoWith() {
+  const video = useFeature('video');
+  const siliconsSee = useFeature(SILICON_VIDEO);
+  return (account: Account) => video && (account.kind === 'carbon' || siliconsSee);
 }
 
 export function useMe() {

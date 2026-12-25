@@ -45,7 +45,6 @@ import com.teamofsilicons.ring.data.EntryKind
 import com.teamofsilicons.ring.data.InvitationState
 import com.teamofsilicons.ring.data.Recording
 import com.teamofsilicons.ring.data.RingJson
-import com.teamofsilicons.ring.data.ServerFeature
 import com.teamofsilicons.ring.data.TranscriptEntry
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.Navigator
@@ -146,7 +145,7 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val person = people.first()
                 PrimaryButton("Call ${person.label}", icon = R.drawable.ms_call_fill, onClick = { place(person, false) })
-                if (!person.isSilicon && meta?.has(ServerFeature.VIDEO) == true) {
+                if (meta?.offersVideo(person) == true) {
                     SecondaryButton("Video call", icon = R.drawable.ms_videocam, onClick = { place(person, true) })
                 }
             }

@@ -155,6 +155,8 @@ struct ViewState {
     /// The server knows about cameras and moving calls (`Meta.features`).
     video: bool,
     handoff: bool,
+    /// Silicons on the call see this computer's camera.
+    silicons_see: bool,
     ended: bool,
 }
 
@@ -349,10 +351,7 @@ impl CallView {
         self_view.lie_over(&middle);
         stage.keep_captions_clear_of(&self_view);
 
-        let silicon_note = widgets::label(
-            "Silicons hear this call but don\u{2019}t see video.",
-            &["muted"],
-        );
+        let silicon_note = widgets::label("", &["muted"]);
         silicon_note.set_hexpand(true);
         let read = gtk::ToggleButton::with_label("Transcript");
         read.add_css_class("flat");
@@ -565,6 +564,17 @@ impl CallView {
         self.sync_call_buttons();
     }
 
+    /// Whether silicons on this call see this computer's camera, as its media grant says.
+    pub fn set_silicons_see(&self, see: bool) {
+        self.0.state.borrow_mut().silicons_see = see;
+        self.0.silicon_note.set_label(if see {
+            "Silicons on this call can see your video."
+        } else {
+            "Silicons hear this call but don\u{2019}t see video."
+        });
+        self.sync_call_buttons();
+    }
+
     /// The moment "Call" is pressed, before the server answers.
     pub fn show_dialing(&self, to: &str) {
         self.clear();
@@ -613,8 +623,8 @@ impl CallView {
         self.sync_call_buttons();
     }
 
-    /// The camera and Move call: only while ringing or on the call. The camera is for other
-    /// carbons, on the call or being rung, but stays while it is on so it can be turned off.
+    /// The camera and Move call: only while ringing or on the call. The camera is for someone who
+    /// can see it, on the call or being rung, but stays while it is on so it can be turned off.
     fn sync_call_buttons(&self) {
         let state = self.0.state.borrow();
         let live = state.call.as_ref().filter(|call| {
@@ -623,7 +633,7 @@ impl CallView {
         let seen = live.is_some_and(|call| {
             widgets::people_on(call, &state.me)
                 .iter()
-                .any(|account| account.kind == AccountKind::Carbon)
+                .any(|account| account.kind == AccountKind::Carbon || state.silicons_see)
         });
         self.0
             .camera_box

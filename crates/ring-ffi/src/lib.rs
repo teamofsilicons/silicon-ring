@@ -619,6 +619,7 @@ pub unsafe extern "C" fn ring_media_connect(
             identity: options.identity.unwrap_or_default(),
             expires_at: Time::now(),
             preroll_to: None,
+            silicon_video: false,
         };
 
         let (sink, events) = Sink::start(Target {

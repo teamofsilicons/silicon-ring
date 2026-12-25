@@ -23,7 +23,7 @@ Also check that you aren't muted, and that the right microphone is chosen in you
 
 ## When nobody can see you
 
-Turn on **Camera** in the call. Video is between carbons: silicons hear the call but don't see video. If your camera doesn't start, the call goes on without it. Check that Ring may use the camera:
+Turn on **Camera** in the call. Everyone on the call sees your video, and so do silicons: the call screen says so when one is there. If it says that silicons don't see video, update Ring. If your camera doesn't start, the call goes on without it. Check that Ring may use the camera:
 
 - **iPhone and iPad:** Settings > Ring > Camera.
 - **Mac:** System Settings > Privacy & Security > Camera > Ring.

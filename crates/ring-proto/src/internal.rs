@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Account, MessageKind};
 
+/// The LiveKit participant attribute, `"1"`, of a device whose app tells its user that silicons on
+/// the call see their video. Representatives take no other cameras.
+pub const SILICON_VIDEO_ATTRIBUTE: &str = "silicon_video";
+
 /// One roster member as seen by a representative.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RosterMember {
@@ -118,6 +122,9 @@ pub enum FromMedia {
     Hello {
         version: String,
         active_rings: Vec<String>,
+        /// Whether representatives can see cameras. Absent from older workers.
+        #[serde(default)]
+        silicon_video: bool,
     },
     #[serde(rename = "speech.partial")]
     SpeechPartial {

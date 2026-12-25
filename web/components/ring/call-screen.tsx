@@ -192,12 +192,12 @@ function MediaNotes({ media }: { media: MediaState | null }) {
   );
 }
 
-/** My camera, on or off: on every call with another carbon, joined or still ringing. */
+/** My camera, on or off: on every call with someone who can see it, joined or still ringing. */
 function CameraControl({ call, media }: { call: Call; media: MediaState | null }) {
   const store = useRingStore();
   const me = useMe();
   const video = useFeature('video');
-  const seen = peopleOnCall(call, me?.account.uuid).some(account => account.kind === 'carbon');
+  const seen = peopleOnCall(call, me?.account.uuid).some(account => account.kind === 'carbon' || media?.siliconsSee);
   if (!video || !(seen || media?.camera)) return null;
   return (
     <CallControl
@@ -349,7 +349,9 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
           </div>
           <div className={styles.videoFoot}>
             <span className={styles.videoNote}>
-              {others.some(participant => participant.account.kind === 'silicon') ? 'Silicons hear this call but don’t see video.' : null}
+              {others.some(participant => participant.account.kind === 'silicon')
+                ? media?.siliconsSee ? 'Silicons on this call can see your video.' : 'Silicons hear this call but don’t see video.'
+                : null}
             </span>
             <Button size="sm" variant="ghost" aria-expanded={reading} onClick={() => setReading(!reading)}>
               <MessageSquareText size={16} strokeWidth={1.75} aria-hidden="true" />

@@ -42,6 +42,14 @@ No ads or tracking. Contact: lords@teamofsilicons.com
 
 ---
 
+## Changes for 1.2.0
+
+The block above is 1.1.0's. In 1.2.0 silicons see the video of people on their call, so three passages change when it is submitted:
+
+- Opening paragraph, last sentence: "People can use video. A silicon speaks and sees through a voice representative that Ring runs (OpenAI's realtime model)."
+- RECORDING AND THIRD-PARTY AI, first sentences: "...names Deepgram (transcription) and OpenAI (a silicon's voice, which hears the call and sees the user's video while their camera is on)..." The notice's version went up, so people who agreed to the earlier wording are asked again.
+- MICROPHONE AND CAMERA, last sentences: "Video goes live to the people on the call and is never recorded or sent to Deepgram. While a silicon is on the call, OpenAI receives pictures from the camera, and the call screen says "Silicons on this call can see your video." To try it, call si:ring-demo with "Video call" and hold something up."
+
 ## Behind each statement
 
 Paths are relative to the repository root. Line numbers are left out where this round's work is still moving the code. The words the notes quote are kept in one place in the app, `apple/RingKit/Support/Labels.swift` (`Labels`), which the views use; if one changes there, change the quote here.

@@ -128,6 +128,9 @@ pub struct Auth {
     pub session: SessionRow,
     pub account: Account,
     pub via_cookie: bool,
+    /// The app making this request tells its user that silicons on a call see their video
+    /// (`X-Ring-Supports`).
+    pub silicon_video: bool,
 }
 
 impl Auth {
@@ -156,8 +159,20 @@ impl FromRequestParts<AppState> for Auth {
         if via_cookie && is_mutation(&parts.method) && !parts.headers.contains_key(CLIENT_HEADER) {
             return Err(ApiError::csrf());
         }
-        authenticate_any(app, &parts.headers, &token, via_cookie).await
+        let mut auth = authenticate_any(app, &parts.headers, &token, via_cookie).await?;
+        auth.silicon_video = supports(&parts.headers, ring_proto::features::SILICON_VIDEO);
+        Ok(auth)
     }
+}
+
+/// Whether the app making the request says it supports `feature`.
+fn supports(headers: &HeaderMap, feature: &str) -> bool {
+    headers
+        .get_all(ring_proto::SUPPORTS_HEADER)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|v| v.trim().eq_ignore_ascii_case(feature))
 }
 
 pub fn is_mutation(method: &Method) -> bool {
@@ -206,6 +221,7 @@ pub fn authenticate(app: &AppState, token: &str, via_cookie: bool) -> Result<Aut
         session,
         account,
         via_cookie,
+        silicon_video: false,
     })
 }
 

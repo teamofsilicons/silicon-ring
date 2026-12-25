@@ -7,6 +7,12 @@ import type {
 // The session is the HttpOnly ring_session cookie, so every request sends credentials, and every mutation carries
 // X-Ring-Client: web, which the server requires as its CSRF check.
 
+/**
+ * This app tells people when silicons can see their video (the recording notice, and a line on the call), so they may:
+ * sent in X-Ring-Supports. `MediaGrant.silicon_video` says whether they do. Also the name of the server's feature.
+ */
+export const SILICON_VIDEO = 'silicon_video';
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -45,7 +51,7 @@ export function newIdempotencyKey() {
 }
 
 async function request<T>(method: Method, path: string, { body, idempotencyKey, signal }: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: 'application/json', 'X-Ring-Supports': SILICON_VIDEO };
   if (method !== 'GET') headers['X-Ring-Client'] = 'web';
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;

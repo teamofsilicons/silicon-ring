@@ -3801,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -3818,7 +3818,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-ffi"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3851,7 +3851,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-media"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "aws-config",
@@ -3874,7 +3874,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-proto"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3883,7 +3883,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-ring-server"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aes-gcm",
  "aws-config",

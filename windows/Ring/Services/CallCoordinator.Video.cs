@@ -15,6 +15,10 @@ public sealed partial class CallCoordinator
     /// <summary>The server knows video calls.</summary>
     public bool CanVideo => _app.Meta?.Has(Features.Video) == true;
 
+    /// <summary>A video call can be placed to this account: any carbon, and a silicon when silicons see video.</summary>
+    public bool OffersVideo(Account account) =>
+        CanVideo && (!account.IsSilicon || _app.Meta?.Has(Features.SiliconVideo) == true);
+
     /// <summary>The server can ask another device to take a call.</summary>
     public bool CanMove => _app.Meta?.Has(Features.Handoff) == true;
 
@@ -39,7 +43,7 @@ public sealed partial class CallCoordinator
         }
         active.OffersCamera = (CanVideo || active.Call.Video) &&
                               active.Phase is CallPhase.Calling or CallPhase.Ringing or CallPhase.Active &&
-                              active.Peers.Any(p => !p.Account.IsSilicon);
+                              active.Peers.Any(p => !p.Account.IsSilicon || active.SiliconsSee);
         active.RaiseVideoChanged();
     }
 

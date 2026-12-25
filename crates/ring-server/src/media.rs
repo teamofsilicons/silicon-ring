@@ -4,7 +4,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -32,6 +32,8 @@ pub struct MediaLink {
     next_id: AtomicU64,
     /// Greetings (voice, text) already sent to ring-media for preparation.
     prepared: Mutex<HashSet<(String, String)>>,
+    /// Whether the ring-media that connected last can show cameras to silicons.
+    silicon_video: AtomicBool,
 }
 
 #[derive(Default)]
@@ -54,6 +56,10 @@ fn is_state_command(command: &ToMedia) -> bool {
 }
 
 impl MediaLink {
+    pub fn silicon_video(&self) -> bool {
+        self.silicon_video.load(Ordering::Relaxed)
+    }
+
     pub fn send(&self, command: ToMedia) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((_, tx)) = &state.tx
@@ -167,6 +173,7 @@ async fn serve(app: AppState, socket: WebSocket) {
     let Some(FromMedia::Hello {
         version,
         active_rings,
+        silicon_video,
     }) = hello
     else {
         tracing::warn!("ring-media connected without a hello");
@@ -180,6 +187,9 @@ async fn serve(app: AppState, socket: WebSocket) {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let id = app.media.next_id.fetch_add(1, Ordering::Relaxed);
+    app.media
+        .silicon_video
+        .store(silicon_video, Ordering::Relaxed);
     let queued = app.media.attach(id, tx.clone());
     for command in reissue(&app, &active_rings).into_iter().chain(queued) {
         if let Ok(text) = serde_json::to_string(&command) {

@@ -94,7 +94,7 @@
                                 FontSize="15"
                                 LineHeight="22"
                                 Style="{StaticResource RingSecondaryTextStyle}"
-                                Text="When a silicon is on the call, OpenAI produces its voice and hears the call." />
+                                Text="When a silicon is on the call, OpenAI produces its voice, hears the call and sees your video while your camera is on." />
                         </Grid>
                     </StackPanel>
 

@@ -82,6 +82,8 @@ final class CallSession: Identifiable {
     var speakingIdentities: Set<String> = []
     /// The person wants their camera on. It runs once the call is connected and Ring may use it.
     var cameraOn = false
+    /// Silicons on the call see this device's camera (`MediaGrant.siliconVideo`).
+    var siliconsSee = false
     /// This device's camera while it runs.
     var localCamera: LocalCamera?
     /// The cameras that are on, by LiveKit identity, without this device's own.
@@ -170,12 +172,12 @@ final class CallSession: Identifiable {
         phase != .voicemail && phase != .ended && (localCamera != nil || !remoteCameras.isEmpty)
     }
 
-    /// A camera has someone to be seen by: another carbon is on the call, or it rings for one.
-    /// Silicons don't see video, and voicemail takes sound only.
+    /// This camera has someone to be seen by, on the call or still ringing: another carbon, or a
+    /// silicon when silicons see it. Voicemail takes sound only.
     var canUseCamera: Bool {
         guard phase != .voicemail, phase != .ended else { return false }
         let ringing = call.invitations.filter { $0.state == .ringing }.map(\.to)
-        return (call.joined.map(\.account) + ringing).contains { !$0.isSilicon && $0.uuid != myUUID }
+        return (call.joined.map(\.account) + ringing).contains { $0.uuid != myUUID && (!$0.isSilicon || siliconsSee) }
     }
 
     var hasSilicon: Bool { call.joined.contains { $0.account.isSilicon } }

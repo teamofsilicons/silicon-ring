@@ -45,7 +45,6 @@ import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.data.AccountLookup
 import com.teamofsilicons.ring.data.ApiException
 import com.teamofsilicons.ring.data.RecentPerson
-import com.teamofsilicons.ring.data.ServerFeature
 import com.teamofsilicons.ring.data.normalizeActorRef
 import com.teamofsilicons.ring.ui.Navigator
 import com.teamofsilicons.ring.ui.call.rememberRecordingNotice
@@ -131,7 +130,7 @@ fun DialerContent(
     val c = Ring.colors
     val meta by graph.repo.meta.collectAsStateWithLifecycle()
     val videoFor: (Account) -> (() -> Unit)? = { account ->
-        onVideo?.takeIf { !account.isSilicon && meta?.has(ServerFeature.VIDEO) == true }?.let { { it(account) } }
+        onVideo?.takeIf { meta?.offersVideo(account) == true }?.let { { it(account) } }
     }
     var query by remember { mutableStateOf(prefill.orEmpty()) }
     var found by remember { mutableStateOf<List<AccountLookup>>(emptyList()) }

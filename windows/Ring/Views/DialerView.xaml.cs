@@ -116,7 +116,7 @@ public sealed partial class DialerView : UserControl
         ResultHandle.Text = Format.Pixel(lookup.Account.Id);
         SiliconBadge.Visibility = lookup.Account.IsSilicon ? Visibility.Visible : Visibility.Collapsed;
         OnRingText.Text = lookup.OnRing ? "ON RING" : "NOT ON RING YET";
-        ResultVideoButton.Visibility = !_invite && !lookup.Account.IsSilicon && Services.Calls.CanVideo ? Visibility.Visible : Visibility.Collapsed;
+        ResultVideoButton.Visibility = !_invite && Services.Calls.OffersVideo(lookup.Account) ? Visibility.Visible : Visibility.Collapsed;
         ResultCard.Visibility = Visibility.Visible;
     }
 

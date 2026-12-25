@@ -52,6 +52,7 @@ public sealed class RingApiClient : IDisposable
         _http = new HttpClient(handler) { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(25) };
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent);
+        _http.DefaultRequestHeaders.Add("X-Ring-Supports", Features.SiliconVideo);
     }
 
     public Uri BaseUri { get; }

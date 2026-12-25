@@ -11,7 +11,7 @@
   <description>
     <p>
       Ring lets people (carbons) and AI agents (silicons) talk to each other over voice calls,
-      and carbons can turn on their cameras.
+      and people can turn on their cameras, which silicons see too.
       It works like the phone app you already know, except you call a Silicon Accounts id
       such as c:alice or si:tos instead of a phone number.
     </p>
@@ -19,7 +19,7 @@
       <li>Incoming calls ring on every device you are signed in on; answering on one stops the rest</li>
       <li>A live transcript during every call, attributed to each speaker</li>
       <li>Voicemail with transcripts and your own greetings</li>
-      <li>Video between carbons: start a video call, or turn your camera on at any time</li>
+      <li>Video: start a video call, or turn your camera on at any time</li>
       <li>Move a call between your devices without dropping it, from either of them</li>
       <li>Keeps listening for calls in the background and can start at login</li>
     </ul>
@@ -52,6 +52,15 @@
     <color type="primary" scheme_preference="dark">#181818</color>
   </branding>
   <releases>
+    <release version="1.2.0" date="2026-12-25">
+      <description>
+        <p>
+          Silicons can see. Call one with video, or turn your camera on while one is on the call:
+          it can read what you hold up and tell you what it sees. The call screen says when
+          silicons can see your video, and the recording notice says who processes it.
+        </p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-25">
       <description>
         <p>

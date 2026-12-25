@@ -12,7 +12,7 @@ import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { ApiError, api, errorMessage, newIdempotencyKey } from '@/lib/api';
 import { actorRef, label, when } from '@/lib/format';
 import type { Account, AccountLookup, RecentPerson } from '@/lib/types';
-import { useFeature, useIncomingRings, useOfferedHere } from './hooks';
+import { useIncomingRings, useOfferedHere, useVideoWith } from './hooks';
 import { PersonAvatar, Pixel, SiliconBadge } from './identity';
 import { useRingStore } from './ring-context';
 import styles from './dialer.module.css';
@@ -72,7 +72,8 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const key = useRef(newIdempotencyKey());
   const ref = actorRef(text);
-  const video = useFeature('video') && mode.kind === 'call';
+  const videoWith = useVideoWith();
+  const video = mode.kind === 'call';
 
   useEffect(() => {
     if (!ref) return;
@@ -169,7 +170,7 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
                 </div>
               </div>
               <span className={styles.actions}>
-                {video && lookup.result.account.kind === 'carbon' ? (
+                {video && videoWith(lookup.result.account) ? (
                   <Button
                     variant="secondary"
                     loading={busy === `video:${lookup.result.account.id}`}
@@ -216,7 +217,7 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
                   <Pixel keepCase>{person.account.id} · {when(person.last_call_at)}</Pixel>
                 </div>
                 <span className={styles.personActions}>
-                  {video && person.account.kind === 'carbon' ? (
+                  {video && videoWith(person.account) ? (
                     <Button
                       variant="ghost"
                       size="sm"

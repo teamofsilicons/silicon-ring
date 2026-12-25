@@ -233,7 +233,8 @@ fn default_device(
 impl App {
     pub fn new(gtk: &adw::Application, options: Options) -> Result<App, ring_core::Error> {
         let user_agent = format!("ring-desktop/{VERSION} (linux)");
-        let client = Client::new(&options.api_url, None, &user_agent)?;
+        let client =
+            Client::new(&options.api_url, None, &user_agent)?.supporting(features::SILICON_VIDEO);
         let (frames, pictures) = Frames::new();
         let app = App(Rc::new(Inner {
             gtk: gtk.clone(),
@@ -1896,7 +1897,9 @@ impl App {
                 Arc::new(move |identity: &str, frame| frames.put(identity, frame))
             }),
         };
-        self.window().call.set_media_state(&MediaState::Connecting);
+        let call = &self.window().call;
+        call.set_silicons_see(grant.silicon_video);
+        call.set_media_state(&MediaState::Connecting);
         let app = self.clone();
         glib::spawn_future_local(async move {
             let result =

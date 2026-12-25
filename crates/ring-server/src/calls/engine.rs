@@ -614,7 +614,13 @@ pub async fn create(app: &AppState, auth: &Auth, req: CreateCall) -> ApiResult<C
         Some(
             app.livekit
                 // The call only rings: nobody records the caller's first words yet.
-                .device_grant(&ringid, &caller, auth.device_id(), false)
+                .device_grant(
+                    &ringid,
+                    &caller,
+                    auth.device_id(),
+                    false,
+                    silicons_see(app, auth),
+                )
                 .map_err(|error| {
                     tracing::error!(%error, "could not mint a media grant");
                     ApiError::internal()
@@ -848,7 +854,13 @@ pub async fn accept(
     } else {
         Some(
             app.livekit
-                .device_grant(ringid, &account, auth.device_id(), true)
+                .device_grant(
+                    ringid,
+                    &account,
+                    auth.device_id(),
+                    true,
+                    silicons_see(app, auth),
+                )
                 .map_err(|error| {
                     tracing::error!(%error, "could not mint a media grant");
                     ApiError::internal()
@@ -1277,6 +1289,12 @@ pub async fn invite(
 
 // ---- media: rejoin and handoff -------------------------------------------------------------------
 
+/// Whether silicons see the camera of the device making this request: its app tells its user so, and
+/// ring-media can show it to them.
+fn silicons_see(app: &AppState, auth: &Auth) -> bool {
+    auth.silicon_video && app.media.silicon_video()
+}
+
 pub async fn media(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<CallWithMedia> {
     if auth.is_silicon() {
         return Err(ApiError::forbidden(
@@ -1302,6 +1320,7 @@ pub async fn media(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<CallW
             &account,
             &device_id,
             data.call.state == CallState::Active,
+            silicons_see(app, auth),
         )
         .map_err(|error| {
             tracing::error!(%error, "could not mint a media grant");

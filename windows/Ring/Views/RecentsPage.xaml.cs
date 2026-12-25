@@ -43,7 +43,7 @@ public sealed partial class RecentsPage : Page
     private void OnMetaChanged()
     {
         // Video calls may be offered now, or no longer.
-        if (_items.Any(i => i.CanVideo != Services.Calls.CanVideo))
+        if (_items.Any(i => i.CanVideo != Services.Calls.OffersVideo(i.Peer)))
         {
             _ = LoadAsync(reset: true);
         }
@@ -68,7 +68,9 @@ public sealed partial class RecentsPage : Page
             }
             foreach (var call in page.Items)
             {
-                _items.Add(new RecentCallItem(call, me) { CanVideo = Services.Calls.CanVideo });
+                var item = new RecentCallItem(call, me);
+                item.CanVideo = Services.Calls.OffersVideo(item.Peer);
+                _items.Add(item);
             }
             _cursor = page.NextCursor;
         }

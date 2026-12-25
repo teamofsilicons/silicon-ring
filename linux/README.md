@@ -36,10 +36,10 @@ This directory is its own Cargo workspace (not a member of the root workspace).
   this computer" (`POST /calls/{ringid}/media`); a call moved away shows "Moved to …" (the
   device's name, else a word for its platform). If Ring restarts mid-call while the server says
   this computer still carries the call, it rejoins it the same way within the 30 s grace period.
-- **Video** between carbons, when the server's `GET /v1/meta` lists `video`: "Video call" next to
-  every Call button for a carbon, "is video calling" with "Answer without video" in the ringing
-  window and its notification, and a camera button next to mute while another carbon is on the call
-  or ringing. With a camera on, everyone is a tile (`src/ui/stage.rs`; people without a camera show
+- **Video**, when the server's `GET /v1/meta` lists `video`: "Video call" next to
+  every Call button (for a silicon only when `silicon_video` is listed too), "is video calling" with "Answer without video" in the ringing
+  window and its notification, and a camera button next to mute while someone who can see it is on
+  the call or ringing. With a silicon on the call, a line says whether it sees the video. With a camera on, everyone is a tile (`src/ui/stage.rs`; people without a camera show
   their avatar), the transcript shrinks to its last two lines over the video, and **Transcript**
   opens the whole one beside it (under it in a narrow window). The mirrored self view can be dragged
   to another corner. The screen stays on while video shows. Video is never recorded. Without video

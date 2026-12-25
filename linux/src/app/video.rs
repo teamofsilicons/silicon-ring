@@ -15,6 +15,12 @@ impl App {
         self.server_has(features::VIDEO)
     }
 
+    /// A video call can be placed to `account`: any carbon, and a silicon when silicons see video.
+    pub fn offers_video(&self, account: &Account) -> bool {
+        self.has_video()
+            && (account.kind == AccountKind::Carbon || self.server_has(features::SILICON_VIDEO))
+    }
+
     /// The camera control.
     pub fn set_camera(&self, on: bool) {
         if let Some(active) = self.0.active.borrow_mut().as_mut() {

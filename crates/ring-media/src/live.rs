@@ -1,6 +1,7 @@
-//! OpenAI GPT-Live over its WebSocket API, its delegation (to Ring itself, or to an OpenAI model
-//! through Responses), and Natural Voice synthesis by Live readback. The model is `gpt-live-1.1`
-//! unless `RING_GPT_LIVE_MODEL` names another (`gpt-live-1` speaks the same protocol).
+//! OpenAI GPT-Live over WebRTC (which carries video) or its WebSocket API, its delegation (to Ring
+//! itself, or to an OpenAI model through Responses), and Natural Voice synthesis by Live readback.
+//! The model is `gpt-live-1.2` unless `RING_GPT_LIVE_MODEL` names another: `gpt-live-1.1` and
+//! `gpt-live-1` speak the same protocol but take no video.
 
 use std::{
     sync::LazyLock,
@@ -17,10 +18,17 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-use crate::audio::{self, LIVE_RATE};
+use livekit::webrtc::video_frame::I420Buffer;
+
+use crate::{
+    audio::{self, LIVE_RATE},
+    peer::{Incoming, Peer},
+};
 
 const LIVE_URL: &str = "wss://api.openai.com/v1/live/sessions";
-const DEFAULT_MODEL: &str = "gpt-live-1.1";
+const DEFAULT_MODEL: &str = "gpt-live-1.2";
+/// The models that take no video.
+const BLIND: [&str; 2] = ["gpt-live-1", "gpt-live-1.1"];
 static MODEL: LazyLock<String> = LazyLock::new(|| {
     std::env::var("RING_GPT_LIVE_MODEL")
         .ok()
@@ -42,6 +50,13 @@ const DELEGATION_EFFORT: &str = "medium";
 /// The GPT-Live model every session uses: `RING_GPT_LIVE_MODEL`, read once, or the default.
 pub fn model() -> &'static str {
     &MODEL
+}
+
+/// Whether representatives can see the cameras people share with them.
+pub fn can_see() -> bool {
+    static CAN_SEE: LazyLock<bool> =
+        LazyLock::new(|| !BLIND.contains(&model()) && crate::peer::can_show());
+    *CAN_SEE
 }
 
 pub fn is_natural_voice(voice: &str) -> bool {
@@ -90,8 +105,18 @@ pub enum Event {
     Other,
 }
 
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// How a session is connected. Its events are the same either way.
+enum Line {
+    /// Sound only.
+    Socket(Box<Socket>),
+    /// Sound and video.
+    Peer(Peer),
+}
+
 pub struct Live {
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    line: Line,
 }
 
 /// Delegation to Ring itself: each one is a `session.delegation.created` for the client.
@@ -120,7 +145,35 @@ pub fn responses_delegation(model: &str, instructions: &str, tools: Vec<Value>) 
 }
 
 impl Live {
-    /// Opens a session and returns once `session.started` arrives. `delegation` is
+    /// Opens a session that can see, for a representative. Without video from the model, or if the
+    /// media connection can't be made, it is one that only hears (`sees` tells).
+    pub async fn connect_seeing(
+        api_key: &str,
+        voice: &str,
+        instructions: &Instructions,
+        opening: Option<&str>,
+        delegation: &Value,
+    ) -> Result<Self> {
+        if can_see() {
+            let session = session(voice, &instructions.seeing, opening, delegation)?;
+            let peer = tokio::time::timeout(START_TIMEOUT, Peer::connect(api_key, &session))
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("timed out")));
+            match peer {
+                Ok(peer) => {
+                    return Ok(Self {
+                        line: Line::Peer(peer),
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("no video connection to GPT-Live, using sound only: {e:#}")
+                }
+            }
+        }
+        Self::connect(api_key, voice, &instructions.hearing, opening, delegation).await
+    }
+
+    /// Opens a session that only hears, and returns once `session.started` arrives. `delegation` is
     /// `client_delegation()` or `responses_delegation(…)`. `opening` asks GPT-Live to speak first;
     /// it is given at startup as a developer message, which is what GPT-Live follows most reliably
     /// and soonest (a greeting appended after the start can take many seconds, or never come).
@@ -131,9 +184,8 @@ impl Live {
         opening: Option<&str>,
         delegation: &Value,
     ) -> Result<Self> {
-        if !is_natural_voice(voice) {
-            bail!("{voice:?} is not a Natural Voice");
-        }
+        let mut session = session(voice, instructions, opening, delegation)?;
+        session["audio"]["format"] = json!({"type": "audio/pcm", "rate": LIVE_RATE});
         let mut request = LIVE_URL.into_client_request()?;
         request.headers_mut().insert(
             "Authorization",
@@ -145,22 +197,7 @@ impl Live {
             .await
             .context("timed out connecting to GPT-Live")?
             .context("could not connect to GPT-Live")?;
-        let mut start = json!({
-            "type": "session.start",
-            "session": {
-                "model": model(),
-                "instructions": instructions,
-                "audio": {"format": {"type": "audio/pcm", "rate": LIVE_RATE}, "output": {"voice": voice}},
-                "delegation": delegation,
-            }
-        });
-        if let Some(opening) = opening {
-            start["session"]["input"] = json!([{
-                "type": "message",
-                "role": "developer",
-                "content": [{"type": "input_text", "text": opening}],
-            }]);
-        }
+        let start = json!({"type": "session.start", "session": session});
         socket
             .send(Message::Text(start.to_string().into()))
             .await
@@ -183,18 +220,51 @@ impl Live {
         .await
         .context("timed out waiting for GPT-Live to start")?;
         started?;
-        Ok(Self { socket })
+        Ok(Self {
+            line: Line::Socket(Box::new(socket)),
+        })
+    }
+
+    /// Whether this session takes video.
+    /// The jitter allowance its voice needs in the room. libwebrtc has smoothed the peer
+    /// connection's audio already; the socket's comes in bursts.
+    pub fn jitter(&self) -> Duration {
+        match &self.line {
+            Line::Peer(_) => Duration::from_millis(40),
+            Line::Socket(_) => crate::room::PRIME,
+        }
+    }
+
+    pub fn sees(&self) -> bool {
+        matches!(self.line, Line::Peer(_))
+    }
+
+    /// Shows GPT-Live the next picture, or that there is nothing to see any more.
+    pub fn show(&mut self, picture: Option<I420Buffer>) -> Result<()> {
+        match (&mut self.line, picture) {
+            (Line::Peer(peer), Some(picture)) => peer.show(picture),
+            (Line::Peer(peer), None) => peer.stop_showing(),
+            (Line::Socket(_), _) => Ok(()),
+        }
     }
 
     async fn send(&mut self, event: Value) -> Result<()> {
+        let socket = match &mut self.line {
+            Line::Socket(socket) => socket,
+            Line::Peer(peer) => return peer.send(&event),
+        };
         let message = Message::Text(event.to_string().into());
-        tokio::time::timeout(SEND_TIMEOUT, self.socket.send(message))
+        tokio::time::timeout(SEND_TIMEOUT, socket.send(message))
             .await
             .context("GPT-Live connection stalled")?
             .context("GPT-Live connection lost")
     }
 
     pub async fn append_audio(&mut self, samples: &[i16]) -> Result<()> {
+        if let Line::Peer(peer) = &mut self.line {
+            peer.hear(samples);
+            return Ok(());
+        }
         for chunk in samples.chunks(MAX_APPEND_SAMPLES) {
             let audio = STANDARD.encode(audio::pcm_bytes(chunk));
             self.send(json!({"type": "session.input_audio.append", "audio": audio}))
@@ -260,7 +330,14 @@ impl Live {
 
     /// Next event from the session. Cancel-safe: dropping the future loses nothing.
     pub async fn next_event(&mut self) -> Result<Event> {
-        let event = read_json(&mut self.socket).await?;
+        let event = match &mut self.line {
+            Line::Socket(socket) => read_json(socket).await?,
+            Line::Peer(peer) => match peer.next().await? {
+                Incoming::Event(event) => event,
+                Incoming::Audio(samples) => return Ok(Event::OutputAudio(samples)),
+                Incoming::Lost(why) => bail!("GPT-Live connection lost: {why}"),
+            },
+        };
         let text = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
         let ms = |key: &str| event[key].as_i64().unwrap_or_default();
         Ok(match event["type"].as_str().unwrap_or_default() {
@@ -350,19 +427,54 @@ impl Live {
     pub async fn close(mut self) {
         if self.send(json!({"type": "session.close"})).await.is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(8), async {
-                while let Ok(event) = read_json(&mut self.socket).await {
-                    if event["type"] == "session.closed" {
+                while let Ok(event) = self.next_event().await {
+                    if matches!(event, Event::Closed { .. }) {
                         break;
                     }
                 }
             })
             .await;
         }
-        let _ = tokio::time::timeout(SEND_TIMEOUT, self.socket.close(None)).await;
+        // A media connection closes as it is dropped.
+        if let Line::Socket(mut socket) = self.line {
+            let _ = tokio::time::timeout(SEND_TIMEOUT, (*socket).close(None)).await;
+        }
     }
 }
 
-async fn read_json(socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) -> Result<Value> {
+/// A representative's instructions, for a session that sees and one that only hears.
+pub struct Instructions {
+    pub seeing: String,
+    pub hearing: String,
+}
+
+/// The session GPT-Live is asked for, however it is connected.
+fn session(
+    voice: &str,
+    instructions: &str,
+    opening: Option<&str>,
+    delegation: &Value,
+) -> Result<Value> {
+    if !is_natural_voice(voice) {
+        bail!("{voice:?} is not a Natural Voice");
+    }
+    let mut session = json!({
+        "model": model(),
+        "instructions": instructions,
+        "audio": {"output": {"voice": voice}},
+        "delegation": delegation,
+    });
+    if let Some(opening) = opening {
+        session["input"] = json!([{
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": opening}],
+        }]);
+    }
+    Ok(session)
+}
+
+async fn read_json(socket: &mut Socket) -> Result<Value> {
     loop {
         match socket.next().await {
             Some(Ok(Message::Text(text))) => {

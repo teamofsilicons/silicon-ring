@@ -453,7 +453,13 @@ public sealed class ActiveCall : ObservableObject
 
     public string ReadLabel => _isReading ? "Hide transcript" : "Transcript";
 
-    /// <summary>Silicons work with sound only; say so while someone shows video to them.</summary>
+    /// <summary>Silicons on the call see this PC's camera.</summary>
+    public bool SiliconsSee { get; set; }
+
+    /// <summary>What a silicon on a call with video sees of it.</summary>
+    public string SiliconNote =>
+        SiliconsSee ? "Silicons on this call can see your video." : "Silicons hear this call but don't see video.";
+
     public Visibility SiliconNoteVisibility =>
         HasVideo && Peers.Any(p => p.Account.IsSilicon && !p.IsRinging) ? Visibility.Visible : Visibility.Collapsed;
 
@@ -485,6 +491,7 @@ public sealed class ActiveCall : ObservableObject
         OnPropertyChanged(nameof(TranscriptVisibility));
         OnPropertyChanged(nameof(CaptionsVisibility));
         OnPropertyChanged(nameof(ReadLabel));
+        OnPropertyChanged(nameof(SiliconNote));
         OnPropertyChanged(nameof(SiliconNoteVisibility));
         OnPropertyChanged(nameof(WaitingVisibility));
         OnPropertyChanged(nameof(StageSelf));
