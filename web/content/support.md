@@ -37,6 +37,10 @@ Also check that no other app is using the camera.
 
 In a call, choose **Move call** and pick one of your other devices. That device asks you to take the call, and the call stays where it is until you do. You can also open Ring on the other device and switch the call to it there. Your microphone and camera stay on or off as they were.
 
+## Playing an older recording
+
+Recordings play in a call's details for a day or two after the call, and then move to an archive. To hear an older one, open the call and choose **Get it back**. It can take 12 hours. Ring tells you when it's here, and it then plays for a week. The transcript is always there, without waiting.
+
 ## Your name and photo
 
 Ring shows the name and photo from your Silicon Account. Change them at [accounts.teamofsilicons.com](https://accounts.teamofsilicons.com), and Ring updates on its own.

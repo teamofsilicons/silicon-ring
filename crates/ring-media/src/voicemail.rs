@@ -87,14 +87,16 @@ async fn deliver(
         transcript: None,
         error: Some(error),
     };
-    if let Err(e) = supervisor.services.upload_wav(path, s3_key).await {
+    if let Err(e) = supervisor.services.store(path, s3_key).await {
         tracing::warn!(%voicemail_id, path = %path.display(), "voicemail kept locally: {e:#}");
         return failed(format!("{e:#}"));
     }
     let wav = std::fs::read(path);
     let _ = std::fs::remove_file(path);
     let transcription = match (wav, supervisor.config.deepgram_key()) {
-        (Ok(wav), Ok(key)) => stt::transcribe(&supervisor.services.http, key, wav).await,
+        (Ok(wav), Ok(key)) => {
+            stt::transcribe(&supervisor.services.http, key, wav, "audio/wav").await
+        }
         (Err(e), _) => Err(e.into()),
         (_, Err(e)) => Err(e),
     };
@@ -481,11 +483,11 @@ pub async fn synthesize(
             .join("voicemails")
             .join(format!("{}.wav", file_name(&voicemail_id)));
         store(&path, &audio::wav_bytes(&samples, LIVE_RATE))?;
-        let uploaded = supervisor.services.upload_wav(&path, &s3_key).await;
+        let uploaded = supervisor.services.store(&path, &s3_key).await;
         if uploaded.is_ok() {
             let _ = std::fs::remove_file(&path);
         }
-        uploaded.map(|()| samples.len() as u64 * 1000 / LIVE_RATE as u64)
+        uploaded.map(|_| samples.len() as u64 * 1000 / LIVE_RATE as u64)
     }
     .await;
     let finished = match result {

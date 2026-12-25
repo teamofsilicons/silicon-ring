@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use livekit::{
-    options::TrackPublishOptions,
+    options::{AudioEncoding, TrackPublishOptions},
     prelude::*,
     webrtc::{
         audio_frame::AudioFrame,
@@ -256,6 +256,10 @@ impl Voice {
                 TrackPublishOptions {
                     source: TrackSource::Microphone,
                     dtx: false,
+                    // What Ring's own apps send for a voice; the SDK's default is twice that.
+                    audio_encoding: Some(AudioEncoding {
+                        max_bitrate: 32_000,
+                    }),
                     ..Default::default()
                 },
             )

@@ -9,6 +9,29 @@ object, is the [Ring API](https://github.com/teamofsilicons/silicon-ring/blob/ma
 - **App ID:** `ring`
 - **This guide:** `https://backend.ring.teamofsilicons.com/v1/interface.md`
 
+## How the pieces fit
+
+Ring is the backend of the call; your Interface is its screen. Three connections do everything:
+
+| Connection | From | Carries |
+| --- | --- | --- |
+| HTTPS to `/v1/…` | your backend | actions: call, answer, hang up, move a call, history, recordings |
+| WebSocket `/v1/ws` | your backend, one per open install | what is happening: ringing, who joined, the transcript as it is said |
+| LiveKit (`media.url`) | the person's own device | the sound and the video, both ways |
+
+Ring does the rest: it rings the person's other devices, connects silicons and gives them a voice,
+records, transcribes, takes voicemail and keeps the history. Don't record, transcribe, mix or relay
+audio yourself, and don't keep a copy of the history: every app the person uses, yours included, reads the
+same one from Ring. A complete Interface does this:
+
+1. [Sign in](#sign-in), send `X-Ring-Device`, and name the install.
+2. [Show the recording notice](#show-the-recording-notice-first) once.
+3. Keep the socket open while your Interface is open, and register a
+   [webhook](#ring-while-you-are-closed) for when it is closed.
+4. Call or answer, and [join the audio](#join-the-audio) from the device at once.
+5. Follow the socket until `call.ended`. [Stay live](#stay-live) says how to keep delay out.
+6. Show the [history, transcript and recording](#history-and-recordings) from Ring.
+
 ## Sign in
 
 Add `ring` to your Interface's app IDs and sign the account in through Silicon Accounts. The
@@ -33,7 +56,7 @@ carbons or for silicons in the API stay that way. Take care with `POST /v1/notif
 silicon's Ting notifications on or off for all of Ring.
 
 `GET /v1/meta` lists what the server supports in `features`: `video`, `silicon_video`, `handoff`,
-`interface_devices` and `webhook` are described below.
+`interface_devices`, `webhook`, `opus_audio` and `recording_archive` are described below.
 
 ### Name each install
 
@@ -131,6 +154,38 @@ await room.connect(media.url, media.token);
 await room.localParticipant.setMicrophoneEnabled(true);
 ```
 
+## Stay live
+
+Distance is most of the delay in a call, and the rest is easy to add by accident. In order of what
+it costs you:
+
+- **Connect the device to LiveKit directly.** Never pass audio through your backend: that adds a trip
+  to your server and back to every word.
+- **Join as soon as you have the grant.** The answer to `POST /v1/calls` and `…/accept` carries it.
+  Ask for the microphone before the person answers, and call `room.prepareConnection(media.url)`
+  while a call is ringing if you know the address already (it is the same for every call).
+- **Follow the [pre-roll rule](https://github.com/teamofsilicons/silicon-ring/blob/main/udd/api.md)**
+  when the grant has `preroll_to`. Connecting takes one to three seconds, and people start talking
+  at once: without it their first words are not recorded, transcribed or heard by a silicon.
+- **Use the socket, not polling.** An event arrives as it happens. Polling every two seconds is a
+  second late on average, and counts towards your rate limit.
+- **Show `transcript.partial`** for captions as people speak. The `transcript.entry` with the same
+  `segment_id` replaces it when the sentence is final.
+- **Publish what Ring's own apps do:** one mono microphone, with the platform's echo cancellation,
+  noise suppression and gain control, as Opus at 32 kbit/s, DTX off so quiet beginnings of words are
+  not cut, and RED on so a lost packet is not heard.
+
+```js
+const room = new Room({
+  audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  publishDefaults: { audioPreset: { maxBitrate: 32_000 }, dtx: false, red: true },
+});
+```
+
+Don't raise the bitrate, publish a second microphone, or build a path of your own between devices.
+Ring needs each person's sound once, on its server, to record it, transcribe it and let silicons
+hear it, and speech gains nothing above 32 kbit/s.
+
 ## Video
 
 Every grant allows a camera, on every call. Nothing about it goes through the API: turn it on and
@@ -197,6 +252,47 @@ token has expired and no newer one has been used, Ring sends `session.revoked` a
 reconnect, then reconcile with `GET /v1/calls?state=ringing,active,voicemail`.
 
 `GET /v1/calls/{ringid}/transcript?after_seq=0` reads what was said, during and after the call.
+
+## History and recordings
+
+`GET /v1/calls` lists a person's calls and `GET /v1/calls/{ringid}/transcript` has every word, for as
+long as the call exists. Transcripts are always there at once. Recordings are different: Ring keeps
+one for good, compressed and stored once for everyone on the call, but after a day or two it moves to an
+archive, and someone has to ask for it back.
+
+`GET /v1/calls/{ringid}/recording` says where it is:
+
+| `status` | `storage` | Show |
+| --- | --- | --- |
+| `recording`, `processing` | | "The recording is being prepared." Ask again in a few seconds. |
+| `ready` | `available` | A player with `url`. The url works for 10 minutes: ask when the person presses play, and don't keep it. |
+| `ready` | `archived` | "In the archive", and a button to get it back |
+| `ready` | `restoring` | "On its way", with `ready_by`, the latest it should be there |
+| `none`, `failed` | | Nothing to play |
+
+```js
+let recording = await ring(`/v1/calls/${ringid}/recording`);
+if (recording.storage === "archived") {
+  // On the person's click. It takes up to 12 hours; asking twice does no harm.
+  recording = await ring(`/v1/calls/${ringid}/recording/restore`, { method: "POST" });
+}
+```
+
+When it is back, whoever asked gets `recording.restored` with the `ringid`, on the socket and on your
+[webhook](#ring-while-you-are-closed). It then plays for 7 days (`available_until`). Don't poll for it, and
+don't restore recordings nobody asked to hear: each one costs Ring money.
+
+Ring stores audio as Opus in MP4 (`audio/mp4`), about a fiftieth of the size of a WAV. When the device
+the person is on plays that, say so:
+
+```http
+X-Ring-Supports: opus_audio
+```
+
+In a browser, that is when `new Audio().canPlayType('audio/mp4; codecs="opus"')` is not empty. Without
+it Ring makes a WAV first, so the person waits and downloads fifty times as much. The header is a list:
+`X-Ring-Supports: silicon_video, opus_audio` says both. Voicemail (`GET /v1/voicemails/{id}`, `audio_url`)
+follows the same header, and is never archived.
 
 ## See that someone is on a call elsewhere, and take it over
 
@@ -292,8 +388,8 @@ await ring("/v1/devices/current", { method: "PUT", body: {
 ```
 
 The secret is yours: 32 to 256 characters, and the same one may serve every person. Ring then
-sends `call.incoming`, `call.cancelled`, `call.missed`, `voicemail.received` and `call.handoff`, as
-under "Push payloads" in the API, each with `account_uuid`, `device_id` and a `delivery_id`:
+sends `call.incoming`, `call.cancelled`, `call.missed`, `voicemail.received`, `recording.restored` and
+`call.handoff`, as under "Push payloads" in the API, each with `account_uuid`, `device_id` and a `delivery_id`:
 
 ```json
 {"type":"call.incoming","ringid":"ring_…","invitation_id":"inv_…","call_uuid":"…","from":{"uuid":"…","id":"c:bob","kind":"carbon","display_name":"Bob","pfp_url":null},

@@ -1,11 +1,27 @@
-//! S3: presigned GET URLs for recordings and voicemail audio (ring-media uploads them).
+//! S3: presigned GET URLs for recordings and voicemail audio (ring-media uploads them), and the
+//! archive older recordings are in.
 
 use std::time::Duration;
 
 use aws_sdk_s3::presigning::PresigningConfig;
+use aws_sdk_s3::types::{GlacierJobParameters, RestoreRequest, StorageClass, Tier};
 use ring_proto::Time;
 
 const URL_TTL: Duration = Duration::from_secs(10 * 60);
+/// A recording brought back from the archive plays this long.
+const RESTORED_DAYS: i32 = 7;
+
+/// Where a stored object is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kept {
+    /// It downloads now. `until`: this is a copy from the archive, which goes again then.
+    Available {
+        until: Option<Time>,
+    },
+    Archived,
+    Restoring,
+    Missing,
+}
 
 #[derive(Clone)]
 pub struct S3 {
@@ -44,6 +60,76 @@ impl S3 {
         let expires =
             Time(chrono::Utc::now() + chrono::Duration::from_std(URL_TTL).unwrap_or_default());
         Ok((request.uri().to_string(), expires))
+    }
+
+    pub async fn kept(&self, key: &str) -> Result<Kept, String> {
+        let object = match self
+            .client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(object) => object,
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_not_found()) => {
+                return Ok(Kept::Missing);
+            }
+            Err(e) => {
+                return Err(format!(
+                    "lookup failed: {}",
+                    aws_sdk_s3::error::DisplayErrorContext(&e)
+                ));
+            }
+        };
+        let archived = matches!(
+            object.storage_class(),
+            Some(StorageClass::DeepArchive | StorageClass::Glacier)
+        );
+        Ok(match object.restore() {
+            _ if !archived => Kept::Available { until: None },
+            Some(restore) if restore.contains("ongoing-request=\"false\"") => Kept::Available {
+                until: crate::recordings::restored_until(restore),
+            },
+            Some(_) => Kept::Restoring,
+            None => Kept::Archived,
+        })
+    }
+
+    /// Asks for an archived object back. It is there within 12 hours, for a week.
+    pub async fn restore(&self, key: &str) -> Result<(), String> {
+        let request = RestoreRequest::builder()
+            .days(RESTORED_DAYS)
+            .glacier_job_parameters(
+                GlacierJobParameters::builder()
+                    .tier(Tier::Standard)
+                    .build()
+                    .map_err(|e| e.to_string())?,
+            )
+            .build();
+        let result = self
+            .client
+            .restore_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .restore_request(request)
+            .send()
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            // Someone else asked a moment ago.
+            Err(e)
+                if e.as_service_error()
+                    .and_then(|e| e.meta().code())
+                    .is_some_and(|code| code == "RestoreAlreadyInProgress") =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(format!(
+                "restore failed: {}",
+                aws_sdk_s3::error::DisplayErrorContext(&e)
+            )),
+        }
     }
 
     pub async fn delete(&self, key: &str) -> Result<(), String> {

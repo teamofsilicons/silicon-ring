@@ -9,8 +9,8 @@ use gtk::prelude::*;
 
 use crate::config;
 
-/// What GTK's media backend uses of GStreamer's plugins to play these sounds, voicemail and
-/// recordings, which are all WAV, named as in its registry.
+/// What GTK's media backend uses of GStreamer's plugins to play these sounds, named as in its
+/// registry. Voicemail and recordings are WAVs too unless [`OPUS`] is there.
 pub const FEATURES: &[&str] = &[
     "playbin",
     "filesrc",
@@ -23,6 +23,17 @@ pub const FEATURES: &[&str] = &[
     "autoaudiosink",
     "pulsesink",
 ];
+
+/// What it also takes to play voicemail and recordings as Ring stores them (Opus in MP4).
+pub const OPUS: &[&str] = &["qtdemux", "opusdec"];
+
+/// Whether this system's GStreamer has [`OPUS`]. Without it, Ring asks for WAVs.
+pub fn plays_opus() -> bool {
+    crate::camera::initialized()
+        && OPUS
+            .iter()
+            .all(|name| gst::ElementFactory::find(name).is_some())
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Cue {

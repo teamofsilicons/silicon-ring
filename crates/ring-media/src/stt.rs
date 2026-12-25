@@ -11,15 +11,19 @@ use ring_proto::internal::FromMedia;
 use serde_json::Value;
 use tokio::{net::TcpStream, sync::mpsc};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
+    MaybeTlsStream, WebSocketStream, connect_async_with_config,
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-use crate::{audio, link::Reporter};
+use crate::{
+    audio,
+    gate::{Gate, HANG, Send},
+    link::Reporter,
+};
 
-/// Deepgram takes the recorder's audio as is: 48 kHz linear PCM, no resampling on the way.
-/// `mip_opt_out` (on both requests) keeps call audio out of Deepgram's model improvement program.
-const LIVE_URL: &str = "wss://api.deepgram.com/v1/listen?model=nova-3&language=multi&encoding=linear16&sample_rate=48000&channels=1&interim_results=true&smart_format=true&punctuate=true&mip_opt_out=true";
+/// Deepgram takes the carbon's speech as 48 kHz Opus, one packet a message; `gate` leaves the
+/// silence out. `mip_opt_out` (on both requests) keeps call audio out of Deepgram's model improvement program.
+const LIVE_URL: &str = "wss://api.deepgram.com/v1/listen?model=nova-3&language=multi&encoding=opus&sample_rate=48000&channels=1&interim_results=true&smart_format=true&punctuate=true&mip_opt_out=true";
 const _: () = assert!(audio::RECORD_RATE == 48_000, "LIVE_URL's sample_rate");
 const PRERECORDED_URL: &str = "https://api.deepgram.com/v1/listen";
 /// Audio kept while reconnecting, so a short outage loses no words.
@@ -29,6 +33,8 @@ const IDLE_FINAL: Duration = Duration::from_millis(2500);
 /// Deepgram ends speech at every short pause; sentences closer together than this stay one entry.
 const MERGE_WINDOW: Duration = Duration::from_millis(900);
 const PARTIAL_INTERVAL: Duration = Duration::from_millis(250);
+/// Deepgram closes a connection that brings it nothing for about ten seconds.
+const KEEP_ALIVE: Duration = Duration::from_secs(4);
 
 /// Audio for one account, positioned on the recorder's timeline.
 pub struct Chunk {
@@ -50,6 +56,15 @@ pub async fn run_live(
     let mut speech = Utterances::new(ringid, account_uuid.clone(), reporter);
     let mut backlog: VecDeque<Chunk> = VecDeque::new();
     let mut failures = 0u32;
+    let mut gate = match Gate::new() {
+        Ok(gate) => gate,
+        Err(e) => {
+            tracing::error!(account = %account_uuid, "no live transcription: {e:#}");
+            return;
+        }
+    };
+    // Everything heard, and how much of it was sent, for the log line at the end.
+    let mut heard = Heard::default();
     loop {
         let socket = {
             let connecting = connect(&api_key);
@@ -74,21 +89,20 @@ pub async fn run_live(
                 continue;
             }
         };
-        let mut base_ms: Option<i64> = None;
+        gate.restart();
         let opened = Instant::now();
-        match stream(
+        let streamed = stream(
             &mut socket,
             &mut audio,
             &mut backlog,
-            &mut base_ms,
+            &mut gate,
+            &mut heard,
             &mut speech,
         )
-        .await
-        {
-            Ok(()) => {
-                speech.finish();
-                return;
-            }
+        .await;
+        heard.sent_ms += gate.timeline().sent_ms();
+        match streamed {
+            Ok(()) => break,
             Err(e) => {
                 if opened.elapsed() > Duration::from_secs(30) {
                     failures = 0;
@@ -104,6 +118,18 @@ pub async fn run_live(
         }
     }
     speech.finish();
+    tracing::info!(
+        account = %account_uuid,
+        heard_s = heard.ms / 1000,
+        sent_s = heard.sent_ms / 1000,
+        "transcription finished"
+    );
+}
+
+#[derive(Default)]
+struct Heard {
+    ms: i64,
+    sent_ms: i64,
 }
 
 fn backoff(failures: u32) -> Duration {
@@ -118,7 +144,9 @@ async fn connect(api_key: &str) -> Result<Socket> {
             .parse()
             .context("DEEPGRAM_API_KEY is not a valid header value")?,
     );
-    let (socket, _) = tokio::time::timeout(Duration::from_secs(15), connect_async(request))
+    // Without Nagle's algorithm, which holds small packets like these back for a round trip.
+    let connecting = connect_async_with_config(request, None, true);
+    let (socket, _) = tokio::time::timeout(Duration::from_secs(15), connecting)
         .await
         .context("timed out connecting to Deepgram")?
         .context("could not connect to Deepgram")?;
@@ -169,18 +197,22 @@ async fn stream(
     socket: &mut Socket,
     audio: &mut mpsc::Receiver<Chunk>,
     backlog: &mut VecDeque<Chunk>,
-    base_ms: &mut Option<i64>,
+    gate: &mut Gate,
+    heard: &mut Heard,
     speech: &mut Utterances,
 ) -> Result<()> {
     while let Some(chunk) = backlog.pop_front() {
-        send_audio(socket, &chunk, base_ms).await?;
+        send_audio(socket, &chunk, gate, heard).await?;
     }
+    let mut last_sent = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut closing: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
             chunk = audio.recv(), if closing.is_none() => match chunk {
-                Some(chunk) => send_audio(socket, &chunk, base_ms).await?,
+                Some(chunk) => if send_audio(socket, &chunk, gate, heard).await? {
+                    last_sent = Instant::now();
+                },
                 None => {
                     // Ask Deepgram for the final results of what it already has.
                     socket.send(Message::Text(r#"{"type":"CloseStream"}"#.into())).await?;
@@ -188,14 +220,17 @@ async fn stream(
                 }
             },
             message = socket.next() => {
-                let base_ms = base_ms.unwrap_or_default();
-                if on_message(message, closing.is_some(), speech, base_ms)? {
+                if on_message(message, closing.is_some(), speech, gate)? {
                     return Ok(());
                 }
             }
             _ = tick.tick() => {
                 if closing.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                     return Ok(());
+                }
+                if closing.is_none() && last_sent.elapsed() >= KEEP_ALIVE {
+                    send(socket, Message::Text(r#"{"type":"KeepAlive"}"#.into())).await?;
+                    last_sent = Instant::now();
                 }
                 speech.idle();
             }
@@ -208,13 +243,13 @@ fn on_message(
     message: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
     closing: bool,
     speech: &mut Utterances,
-    base_ms: i64,
+    gate: &Gate,
 ) -> Result<bool> {
     match message {
         Some(Ok(Message::Text(text))) => {
             let event: Value = serde_json::from_str(&text).context("malformed Deepgram message")?;
             match event["type"].as_str() {
-                Some("Results") => speech.result(&event, base_ms),
+                Some("Results") => speech.result(&event, gate),
                 // Deepgram's last message after CloseStream.
                 Some("Metadata") if closing => return Ok(true),
                 Some("Error") => bail!(
@@ -232,9 +267,29 @@ fn on_message(
     }
 }
 
-async fn send_audio(socket: &mut Socket, chunk: &Chunk, base_ms: &mut Option<i64>) -> Result<()> {
-    base_ms.get_or_insert(chunk.position_ms);
-    let message = Message::Binary(audio::pcm_bytes(&chunk.samples).into());
+/// Sends what `gate` lets through of `chunk`. Returns whether that was anything.
+async fn send_audio(
+    socket: &mut Socket,
+    chunk: &Chunk,
+    gate: &mut Gate,
+    heard: &mut Heard,
+) -> Result<bool> {
+    heard.ms += chunk.samples.len() as i64 * 1000 / audio::RECORD_RATE as i64;
+    let mut out = Vec::new();
+    gate.push(chunk, &mut out)?;
+    let any = !out.is_empty();
+    for item in out {
+        let message = match item {
+            Send::Audio(packet) => Message::Binary(packet.into()),
+            // The words so far, now: no more audio is coming that would bring them out.
+            Send::Pause => Message::Text(r#"{"type":"Finalize"}"#.into()),
+        };
+        send(socket, message).await?;
+    }
+    Ok(any)
+}
+
+async fn send(socket: &mut Socket, message: Message) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(5), socket.send(message))
         .await
         .context("Deepgram connection stalled")?
@@ -271,14 +326,14 @@ impl Utterances {
         }
     }
 
-    fn result(&mut self, event: &Value, base_ms: i64) {
+    fn result(&mut self, event: &Value, gate: &Gate) {
         let alternative = &event["channel"]["alternatives"][0];
         let text = alternative["transcript"]
             .as_str()
             .unwrap_or_default()
             .trim();
         let is_final = event["is_final"].as_bool().unwrap_or(false);
-        let speech_final = event["speech_final"].as_bool().unwrap_or(false);
+        let flag = |name: &str| event[name].as_bool().unwrap_or(false);
         if !text.is_empty() {
             self.last_result = Instant::now();
             self.ended = None;
@@ -289,7 +344,7 @@ impl Utterances {
                 .or(event["start"].as_f64())
                 .unwrap_or_default();
             self.start_ms
-                .get_or_insert(base_ms + (start_s * 1000.0) as i64);
+                .get_or_insert_with(|| gate.timeline().position((start_s * 1000.0) as i64));
             if is_final {
                 self.finals.push(text.to_owned());
                 self.partial(None, true);
@@ -297,7 +352,11 @@ impl Utterances {
                 self.partial(Some(text), false);
             }
         }
-        if is_final && speech_final {
+        if is_final && flag("from_finalize") {
+            // Asked for once the speaker had been quiet for this long already.
+            let quiet_since = Instant::now().checked_sub(HANG);
+            self.ended = self.ended.or(quiet_since);
+        } else if is_final && flag("speech_final") {
             self.ended = Some(Instant::now());
         }
     }
@@ -369,8 +428,13 @@ pub fn new_segment_id() -> String {
     format!("seg_{}", uuid::Uuid::new_v4().simple())
 }
 
-/// Transcribes a recorded WAV with Deepgram's prerecorded API.
-pub async fn transcribe(http: &reqwest::Client, api_key: &str, wav: Vec<u8>) -> Result<String> {
+/// Transcribes a recording (any format Deepgram knows) with its prerecorded API.
+pub async fn transcribe(
+    http: &reqwest::Client,
+    api_key: &str,
+    audio: Vec<u8>,
+    content_type: &'static str,
+) -> Result<String> {
     let response = http
         .post(PRERECORDED_URL)
         .query(&[
@@ -381,8 +445,8 @@ pub async fn transcribe(http: &reqwest::Client, api_key: &str, wav: Vec<u8>) -> 
             ("mip_opt_out", "true"),
         ])
         .header("Authorization", format!("Token {api_key}"))
-        .header("Content-Type", "audio/wav")
-        .body(wav)
+        .header("Content-Type", content_type)
+        .body(audio)
         .timeout(Duration::from_secs(120))
         .send()
         .await

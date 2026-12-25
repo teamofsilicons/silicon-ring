@@ -201,6 +201,12 @@ export interface Recording {
   url?: string | null;
   expires_at?: string | null;
   mime_type?: string | null;
+  /** Where a ready recording is. Older ones are in the archive, without a url. Absent from older servers. */
+  storage?: 'available' | 'archived' | 'restoring';
+  /** While it is restoring: when it should be back at the latest. */
+  ready_by?: string;
+  /** When a restored recording goes back to the archive. */
+  available_until?: string;
 }
 
 export type VoicemailReason = 'busy' | 'declined' | 'missed';
@@ -256,6 +262,7 @@ export type RealtimeEvent = { at?: string } & (
   | { type: 'transcript.partial'; data: { ringid: string; speaker: Account; segment_id: string; text: string } }
   | { type: 'voicemail.received'; data: { voicemail: Voicemail } }
   | { type: 'voicemail.updated'; data: { voicemail: Voicemail } }
+  | { type: 'recording.restored'; data: { ringid: string } }
   | { type: 'device.updated'; data: { device: Device } }
   | { type: 'session.revoked'; data: Record<string, never> }
   | { type: 'pong'; data?: unknown }

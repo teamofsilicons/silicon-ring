@@ -14,8 +14,8 @@ type Platform = 'ios' | 'mac' | 'android' | 'windows' | 'linux';
  * several, so it opens the release. */
 const APPS: { platform: Platform; label: string; href: string }[] = [
   { platform: 'ios', label: 'iPhone and iPad', href: 'https://apps.apple.com/app/id6826651770' },
-  { platform: 'mac', label: 'Mac', href: `${FILE}/Ring-macOS-1.2.0.dmg` },
-  { platform: 'android', label: 'Android', href: `${FILE}/Ring-android-1.2.0.apk` },
+  { platform: 'mac', label: 'Mac', href: `${FILE}/Ring-macOS-1.3.0.dmg` },
+  { platform: 'android', label: 'Android', href: `${FILE}/Ring-android-1.3.0.apk` },
   { platform: 'windows', label: 'Windows', href: `${FILE}/Ring-windows-x64.msi` },
   { platform: 'linux', label: 'Linux', href: RELEASES },
 ];

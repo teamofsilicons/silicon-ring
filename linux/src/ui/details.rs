@@ -3,7 +3,9 @@
 
 use adw::prelude::*;
 use gtk::glib;
-use ring_proto::{Call, EntryKind, InvitationState, RecordingStatus, TranscriptEntry};
+use ring_proto::{
+    Call, EntryKind, InvitationState, Recording, RecordingStatus, RecordingStorage, TranscriptEntry,
+};
 
 use crate::app::App;
 use crate::runtime;
@@ -17,6 +19,43 @@ fn heading(text: &str) -> gtk::Label {
     label.add_css_class("tiny");
     label.set_margin_top(10);
     label
+}
+
+/// Loads a recording into the player, or says where it is: older ones are in the archive, and the
+/// button asks for them back.
+fn show_recording(
+    (player, restore, ringid): &(Player, gtk::Button, String),
+    recording: ring_core::Result<Recording>,
+) {
+    let recording = match recording {
+        Ok(recording) => recording,
+        Err(err) => {
+            player.set_status(&widgets::error_text(&err));
+            restore.set_sensitive(true);
+            return;
+        }
+    };
+    let archived = recording.storage == Some(RecordingStorage::Archived);
+    restore.set_visible(archived);
+    restore.set_sensitive(archived);
+    match (recording.url, recording.storage) {
+        (Some(url), _) => player.load(
+            &format!("recording-{ringid}"),
+            url,
+            recording.mime_type.as_deref(),
+            false,
+        ),
+        (None, Some(RecordingStorage::Archived)) => {
+            player.set_status("In the archive. Getting it back can take 12 hours")
+        }
+        (None, Some(RecordingStorage::Restoring)) => {
+            player.set_status(&match &recording.ready_by {
+                Some(by) => format!("On its way back, by {}", widgets::format_full(by)),
+                None => "On its way back from the archive".into(),
+            })
+        }
+        (None, _) => player.set_status("Processing…"),
+    }
 }
 
 /// One timeline row: a dot on a hairline rail, the event, and its time.
@@ -152,6 +191,12 @@ pub fn present(call: &Call) {
     content.append(&heading("Recording"));
     let player = Player::new();
     content.append(player.widget());
+    let restore = gtk::Button::builder()
+        .label("Get it back")
+        .halign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    content.append(&restore);
     match call.recording.status {
         RecordingStatus::None => player.set_status("Not recorded"),
         RecordingStatus::Recording => player.set_status("Recording…"),
@@ -160,24 +205,29 @@ pub fn present(call: &Call) {
         RecordingStatus::Ready => {
             player.set_status("Loading…");
             let client = app.client();
-            let ringid = call.ringid.clone();
-            let p = player.clone();
+            let id = call.ringid.clone();
+            let shown = (player.clone(), restore.clone(), call.ringid.clone());
             glib::spawn_future_local(async move {
-                let id = ringid.clone();
-                match runtime::run(async move { client.recording(&id).await }).await {
-                    Ok(recording) => match recording.url {
-                        Some(url) => p.load(
-                            &format!("recording-{ringid}"),
-                            url,
-                            recording.mime_type.as_deref(),
-                            false,
-                        ),
-                        None => p.set_status("Processing…"),
-                    },
-                    Err(err) => p.set_status(&widgets::error_text(&err)),
-                }
+                show_recording(
+                    &shown,
+                    runtime::run(async move { client.recording(&id).await }).await,
+                );
             });
         }
+    }
+    {
+        let client = app.client();
+        let shown = (player.clone(), restore.clone(), call.ringid.clone());
+        restore.connect_clicked(move |button| {
+            button.set_sensitive(false);
+            let (client, id, shown) = (client.clone(), shown.2.clone(), shown.clone());
+            glib::spawn_future_local(async move {
+                show_recording(
+                    &shown,
+                    runtime::run(async move { client.restore_recording(&id).await }).await,
+                );
+            });
+        });
     }
 
     // Timeline and transcript, filled once loaded.

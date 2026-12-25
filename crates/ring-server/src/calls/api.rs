@@ -9,7 +9,7 @@ use base64::Engine as _;
 use ring_proto::{
     AcceptCall, Call, CallEnvelope, CallState, CallWithMedia, CreateCall, CreatedCall, DeclineCall,
     InviteToCall, InvitedCall, Items, LeaveVoicemail, OfferHandoff, OfferedHandoff, Page,
-    RecentPerson, Recording, RecordingStatus, SilenceCall, Time, Voicemail,
+    RecentPerson, SilenceCall, Time, Voicemail,
 };
 use rusqlite::params_from_iter;
 use serde::Deserialize;
@@ -137,42 +137,6 @@ pub async fn get(
         return Err(ApiError::not_participant());
     }
     Ok(Json(call))
-}
-
-pub async fn recording(
-    State(app): State<AppState>,
-    auth: Auth,
-    Path(ringid): Path<String>,
-) -> ApiResult<Json<Recording>> {
-    let data = app
-        .db
-        .with(|c| load(c, &ringid))?
-        .ok_or_else(|| ApiError::not_found("Call"))?;
-    if !data.joined_ever(auth.uuid()) {
-        return Err(ApiError::not_participant());
-    }
-    let mut recording = Recording {
-        status: data.call.recording_status,
-        duration_ms: data.call.recording_duration_ms.map(|d| d.max(0) as u64),
-        url: None,
-        expires_at: None,
-        mime_type: Some("audio/wav".into()),
-    };
-    if recording.status == RecordingStatus::Ready
-        && let Some(key) = &data.call.recording_key
-    {
-        let s3 = app
-            .s3
-            .as_ref()
-            .ok_or_else(|| ApiError::dependency("Recording storage"))?;
-        let (url, expires_at) = s3.presign_get(key).await.map_err(|error| {
-            tracing::error!(%error, "could not presign a recording");
-            ApiError::dependency("Recording storage")
-        })?;
-        recording.url = Some(url);
-        recording.expires_at = Some(expires_at);
-    }
-    Ok(Json(recording))
 }
 
 #[derive(Deserialize)]

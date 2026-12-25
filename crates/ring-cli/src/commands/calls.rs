@@ -3,7 +3,7 @@
 use ring_core::CallFilter;
 use ring_proto::{
     AcceptCall, CallState, ContextAction, ContextPreview, ContextPreviewRequest, CreateCall,
-    DeclineCall, EndReason, EntryKind, InvitationState, RecordingStatus, limits,
+    DeclineCall, EndReason, EntryKind, InvitationState, RecordingStatus, RecordingStorage, limits,
 };
 use serde_json::json;
 
@@ -77,7 +77,8 @@ pub async fn run(ctx: &Ctx, command: CallCommand) -> CliResult<()> {
             ringid,
             audio_out,
             overwrite,
-        } => recording(ctx, &ringid, audio_out, overwrite).await,
+            restore,
+        } => recording(ctx, &ringid, audio_out, overwrite, restore).await,
         CallCommand::Watch { ringid } => {
             let ringid = id("call id", &ringid)?;
             let signed = ctx.signed_in()?;
@@ -383,22 +384,54 @@ async fn transcript(ctx: &Ctx, ringid: &str, after_seq: u64, limit: Option<u32>)
     Ok(())
 }
 
+/// The client for downloading audio to `path`: as a WAV when that is what `path` says, otherwise as
+/// Ring stores it.
+pub fn taking_audio(
+    client: ring_core::Client,
+    path: Option<&std::path::Path>,
+) -> ring_core::Client {
+    let wav = path
+        .and_then(|p| p.extension())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if wav {
+        client
+    } else {
+        client.supporting(ring_proto::features::OPUS_AUDIO)
+    }
+}
+
 async fn recording(
     ctx: &Ctx,
     ringid: &str,
     audio_out: Option<std::path::PathBuf>,
     overwrite: bool,
+    restore: bool,
 ) -> CliResult<()> {
     let ringid = id("call id", ringid)?;
-    let signed = ctx.signed_in()?;
-    let recording = signed.client.recording(&ringid).await?;
-    let status = match recording.status {
-        RecordingStatus::None => "This call has no recording.",
-        RecordingStatus::Recording => "The call is still being recorded.",
-        RecordingStatus::Processing => "The recording is being processed.",
-        RecordingStatus::Ready => "The recording is ready.",
-        RecordingStatus::Failed => "The recording failed.",
+    let client = ctx.signed_in()?.client;
+    let client = taking_audio(client, audio_out.as_deref());
+    let recording = if restore {
+        client.restore_recording(&ringid).await?
+    } else {
+        client.recording(&ringid).await?
     };
+    let status = match (recording.status, recording.storage) {
+        (RecordingStatus::None, _) => "This call has no recording.",
+        (RecordingStatus::Recording, _) => "The call is still being recorded.",
+        (RecordingStatus::Processing, _) => "The recording is being processed.",
+        (RecordingStatus::Ready, Some(RecordingStorage::Archived)) => {
+            "The recording is in the archive."
+        }
+        (RecordingStatus::Ready, Some(RecordingStorage::Restoring)) => {
+            "The recording is on its way back from the archive."
+        }
+        (RecordingStatus::Ready, _) => "The recording is ready.",
+        (RecordingStatus::Failed, _) => "The recording failed.",
+    };
+    let away = matches!(
+        recording.storage,
+        Some(RecordingStorage::Archived | RecordingStorage::Restoring)
+    );
     let mut saved = None;
     if let Some(path) = &audio_out {
         let url = match (&recording.status, &recording.url) {
@@ -410,6 +443,14 @@ async fn recording(
                         path.display()
                     ))
                     .retryable(true));
+            }
+            (RecordingStatus::Ready, None) if away => {
+                let hint = if recording.storage == Some(RecordingStorage::Archived) {
+                    format!("Ask for it back: ring call recording {ringid} --restore")
+                } else {
+                    format!("See when it should be there: ring call recording {ringid}")
+                };
+                return Err(CliError::new("recording_archived", status).hint(hint));
             }
             (RecordingStatus::Ready, None) => {
                 return Err(CliError::new(
@@ -430,7 +471,7 @@ async fn recording(
                 .exit(4));
             }
         };
-        let bytes = signed.client.download(url).await?;
+        let bytes = client.download(url).await?;
         write_output(path, &bytes, overwrite)?;
         saved = Some(path.display().to_string());
     }
@@ -441,21 +482,42 @@ async fn recording(
         "mime_type": recording.mime_type,
         "expires_at": recording.expires_at,
         "url": recording.url,
+        "storage": recording.storage,
+        "ready_by": recording.ready_by,
+        "available_until": recording.available_until,
         "saved_to": saved,
     });
     output::emit(ctx.json, &result, || {
         let mut text = match (recording.status, recording.duration_ms) {
-            (RecordingStatus::Ready, Some(ms)) => {
-                format!("The recording is ready ({}).", output::duration_ms(ms))
-            }
+            (RecordingStatus::Ready, Some(ms)) => format!(
+                "{} ({}).",
+                status.trim_end_matches('.'),
+                output::duration_ms(ms)
+            ),
             _ => status.to_owned(),
         };
-        match &saved {
-            Some(path) => text.push_str(&format!("\nSaved to {path}.")),
-            None if recording.status == RecordingStatus::Ready => text.push_str(&format!(
-                "\nDownload: ring call recording {ringid} --audio-out call.wav"
+        if let Some(by) = &recording.ready_by {
+            text.push_str(&format!(
+                "\nIt should be there by {}, and Ring notifies you if you asked for it.",
+                output::time(by)
+            ));
+        }
+        if let Some(until) = &recording.available_until {
+            text.push_str(&format!(
+                "\nIt goes back to the archive at {}.",
+                output::time(until)
+            ));
+        }
+        match (&saved, recording.storage) {
+            (Some(path), _) => text.push_str(&format!("\nSaved to {path}.")),
+            (None, Some(RecordingStorage::Archived)) => text.push_str(&format!(
+                "\nAsk for it back (up to 12 hours): ring call recording {ringid} --restore"
             )),
-            None => {}
+            (None, Some(RecordingStorage::Restoring)) => {}
+            (None, _) if recording.status == RecordingStatus::Ready => text.push_str(&format!(
+                "\nDownload: ring call recording {ringid} --audio-out call.m4a"
+            )),
+            (None, _) => {}
         }
         text
     });

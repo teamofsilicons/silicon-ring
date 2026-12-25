@@ -386,6 +386,10 @@ fn delete_data(
     )?;
     tx.execute("DELETE FROM ting_outbox WHERE recipient_uuid = ?1", [uuid])?;
     tx.execute(
+        "DELETE FROM recording_requests WHERE account_uuid = ?1",
+        [uuid],
+    )?;
+    tx.execute(
         "DELETE FROM silicon_reservations WHERE account_uuid = ?1",
         [uuid],
     )?;
@@ -517,6 +521,8 @@ fn delete_call(tx: &Connection, ringid: &str, files: &mut Vec<String>) -> rusqli
         "invitations",
         "participants",
         "silicon_reservations",
+        "recording_restores",
+        "recording_requests",
         "calls",
     ] {
         tx.execute(&format!("DELETE FROM {table} WHERE ringid = ?1"), [ringid])?;
@@ -526,15 +532,20 @@ fn delete_call(tx: &Connection, ringid: &str, files: &mut Vec<String>) -> rusqli
 
 // ---- stored audio -----------------------------------------------------------------------------
 
-/// Records stored audio (S3 keys) to delete, in the transaction that made it unneeded.
+/// Records stored audio (S3 keys) to delete with every copy of it, in the transaction that made it
+/// unneeded. A copy already waiting to be deleted later goes now.
 pub fn queue_files<'a>(
     conn: &Connection,
     keys: impl IntoIterator<Item = &'a String>,
 ) -> rusqlite::Result<()> {
     let now = now_ms();
-    for key in keys {
+    for key in keys
+        .into_iter()
+        .flat_map(|key| crate::recordings::copies(key))
+    {
         conn.execute(
-            "INSERT OR IGNORE INTO pending_files (key, created_at, next_attempt_at) VALUES (?1, ?2, ?2)",
+            "INSERT INTO pending_files (key, created_at, next_attempt_at) VALUES (?1, ?2, ?2)
+             ON CONFLICT(key) DO UPDATE SET next_attempt_at = min(next_attempt_at, excluded.next_attempt_at)",
             params![key, now],
         )?;
     }
@@ -555,6 +566,18 @@ pub fn flush_files(app: &AppState) {
     tokio::spawn(async move { delete_due_files(&app).await });
 }
 
+/// Takes due files that a call or voicemail points at off the queue. Whatever deletes stored audio
+/// drops the pointer in the same transaction, so one that is there again was put back by hand, to
+/// undo a bad compression.
+pub fn keep_files_in_use(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM pending_files WHERE next_attempt_at <= ?1
+           AND (key IN (SELECT recording_key FROM calls WHERE recording_key IS NOT NULL)
+             OR key IN (SELECT audio_key FROM voicemails WHERE audio_key IS NOT NULL))",
+        [now],
+    )
+}
+
 /// Deletes the due stored audio from S3. A key goes from the queue once S3 confirms (deleting an
 /// object that is already gone succeeds); a failure is retried later.
 async fn delete_due_files(app: &AppState) {
@@ -565,6 +588,10 @@ async fn delete_due_files(app: &AppState) {
     let _sweeping = SWEEPING.lock().await;
     loop {
         let due: Vec<(String, i64)> = match app.db.with(|c| {
+            let kept = keep_files_in_use(c, now_ms())?;
+            if kept > 0 {
+                tracing::warn!(files = kept, "stored audio is in use again; not deleting it");
+            }
             let mut stmt = c.prepare(
                 "SELECT key, attempts FROM pending_files WHERE next_attempt_at <= ?1 ORDER BY next_attempt_at LIMIT 100",
             )?;

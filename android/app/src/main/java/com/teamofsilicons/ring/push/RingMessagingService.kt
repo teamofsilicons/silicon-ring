@@ -89,6 +89,11 @@ class RingMessagingService : FirebaseMessagingService() {
                 }
                 graph.repo.refreshAll()
             }
+            "recording.restored" -> {
+                val ringid = data.value("ringid") ?: return
+                CallNotifications.recordingRestored(applicationContext, ringid, participants(data.value("participants")))
+                graph.repo.recordingRestored(ringid)
+            }
             "voicemail.received" -> {
                 val id = data.value("voicemail_id") ?: return
                 val from = person(data.value("caller") ?: data.value("from"))

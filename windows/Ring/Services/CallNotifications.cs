@@ -193,6 +193,21 @@ public sealed class CallNotifications
         Show(builder.BuildNotification());
     }
 
+    /// <summary>A recording the person asked for is back from the archive. Opens its call.</summary>
+    public void ShowRecordingRestored(string ringid)
+    {
+        if (!_registered)
+        {
+            return;
+        }
+        var builder = new AppNotificationBuilder()
+            .AddArgument("action", "open")
+            .AddArgument("ringid", ringid)
+            .AddText("Your recording is back")
+            .AddText("It plays in the call’s details for a week.");
+        Show(builder.BuildNotification());
+    }
+
     public void ShowVoicemail(Voicemail voicemail)
     {
         if (!_registered)

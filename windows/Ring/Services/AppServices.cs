@@ -93,6 +93,9 @@ public sealed class AppServices
 
     public event Action? VoicemailsChanged;
 
+    /// <summary>A recording came back from the archive; the argument is its call.</summary>
+    public event Action<string>? RecordingRestored;
+
     public event Action? DevicesChanged;
 
     /// <summary>A message for the user: (text, isError).</summary>
@@ -436,6 +439,11 @@ public sealed class AppServices
                     break;
                 case EventTypes.VoicemailUpdated:
                     VoicemailsChanged?.Invoke();
+                    break;
+                case EventTypes.RecordingRestored:
+                    var restored = frame.DataAs<RecordingRestoredData>().Ringid;
+                    Notifications.ShowRecordingRestored(restored);
+                    RecordingRestored?.Invoke(restored);
                     break;
                 case EventTypes.DeviceUpdated:
                     var device = frame.DataAs<DeviceData>().Device;

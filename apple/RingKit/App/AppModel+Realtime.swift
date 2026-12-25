@@ -53,6 +53,10 @@ extension AppModel {
         case .voicemailReceived(let voicemail), .voicemailUpdated(let voicemail):
             upsert(voicemail)
 
+        case .recordingRestored(let ringid):
+            restoredRecordings.insert(ringid)
+            show("A recording you asked for is back. It’s in the call’s details for a week.")
+
         case .deviceUpdated(var device):
             // The event is broadcast to every device of the account, so `current` is decided here.
             device.current = device.deviceID == myDeviceID
@@ -118,8 +122,9 @@ extension AppModel {
         if !voicemailsLoaded { await refreshVoicemails() }
     }
 
-    /// Opens what an alert notification was about: a missed call or a voicemail.
-    func openNotification(type: String?) {
+    /// Opens what an alert notification was about: a missed call, a voicemail, or a call whose
+    /// recording is back from the archive.
+    func openNotification(type: String?, ringid: String? = nil) {
         switch type {
         case "voicemail.received":
             requestedSection = .voicemail
@@ -127,6 +132,12 @@ extension AppModel {
         case "call.missed":
             requestedSection = .recents
             Task { await refreshRecents() }
+        case "recording.restored":
+            requestedSection = .recents
+            if let ringid {
+                restoredRecordings.insert(ringid)
+                Task { requestedCall = try? await api.call(ringid) }
+            }
         default:
             break
         }

@@ -233,8 +233,11 @@ fn default_device(
 impl App {
     pub fn new(gtk: &adw::Application, options: Options) -> Result<App, ring_core::Error> {
         let user_agent = format!("ring-desktop/{VERSION} (linux)");
-        let client =
+        let mut client =
             Client::new(&options.api_url, None, &user_agent)?.supporting(features::SILICON_VIDEO);
+        if crate::sound::plays_opus() {
+            client = client.supporting(features::OPUS_AUDIO);
+        }
         let (frames, pictures) = Frames::new();
         let app = App(Rc::new(Inner {
             gtk: gtk.clone(),
@@ -911,6 +914,7 @@ impl App {
                     self.update_unread();
                 }
             }
+            Event::RecordingRestored { ringid } => self.notify_recording(&ringid),
             Event::DeviceUpdated { device } => self.device_changed(device),
             Event::SessionRevoked {} => self.on_update(Update::SignedOut),
         }
@@ -2349,6 +2353,20 @@ impl App {
                 body,
                 kind: NoteKind::Voicemail,
                 target: voicemail.voicemail_id.clone(),
+            },
+        );
+    }
+
+    /// A recording the person asked for is back from the archive.
+    fn notify_recording(&self, ringid: &str) {
+        self.0.notifier.show(
+            &self.0.gtk,
+            Note {
+                id: format!("recording-{ringid}"),
+                title: "Your recording is back".into(),
+                body: "It’s in the call’s details, and plays for a week.".into(),
+                kind: NoteKind::Info,
+                target: ringid.to_string(),
             },
         );
     }

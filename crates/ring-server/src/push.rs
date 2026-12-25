@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use ring_proto::{
-    HandoffOffer, Platform, PushKind, PushParticipant, PushPayload, PushPerson,
+    Account, HandoffOffer, Platform, PushKind, PushParticipant, PushPayload, PushPerson,
     RingingStoppedReason, Voicemail,
 };
 use serde_json::{Map, Value, json};
@@ -599,14 +599,17 @@ fn webhook(payload: &Value, uuid: &str, t: &PushTarget, expiration: i64) -> Deli
 fn others(data: &CallData, except: Option<&str>) -> Vec<PushParticipant> {
     data.joined()
         .filter(|p| Some(p.account_uuid.as_str()) != except)
-        .map(|p| data.account(&p.account_uuid))
-        .map(|a| PushParticipant {
-            uuid: Some(a.uuid),
-            id: a.id,
-            kind: Some(a.kind),
-            display_name: a.display_name,
-        })
+        .map(|p| participant(data.account(&p.account_uuid)))
         .collect()
+}
+
+fn participant(a: Account) -> PushParticipant {
+    PushParticipant {
+        uuid: Some(a.uuid),
+        id: a.id,
+        kind: Some(a.kind),
+        display_name: a.display_name,
+    }
 }
 
 fn targets(app: &AppState, uuid: &str) -> Vec<PushTarget> {
@@ -906,6 +909,32 @@ pub fn missed(app: &AppState, data: &CallData, inv: &InvitationRow) {
         from.label(),
         &inv.ringid,
     );
+    spawn_jobs(app, jobs);
+}
+
+/// A recording `uuid` asked for is back from the archive.
+pub fn recording_restored(app: &AppState, data: &CallData, uuid: &str) {
+    let participants: Vec<PushParticipant> = data
+        .participants
+        .iter()
+        .filter(|p| p.account_uuid != uuid)
+        .map(|p| participant(data.account(&p.account_uuid)))
+        .collect();
+    let body = match participants.as_slice() {
+        [] => "It plays for a week.".to_string(),
+        [one] => format!("Your call with {} plays for a week.", one.label()),
+        [first, rest @ ..] => format!(
+            "Your call with {} and {} more plays for a week.",
+            first.label(),
+            rest.len()
+        ),
+    };
+    let ringid = &data.call.ringid;
+    let payload = payload_value(&PushPayload::RecordingRestored {
+        ringid: ringid.clone(),
+        participants,
+    });
+    let jobs = alert_jobs(app, uuid, &payload, "Your recording is back", &body, ringid);
     spawn_jobs(app, jobs);
 }
 

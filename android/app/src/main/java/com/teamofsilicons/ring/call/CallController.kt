@@ -124,6 +124,7 @@ class CallController(
                 publish()
             }
             is RingEvent.VoicemailReceived -> CallNotifications.voicemail(context, event.voicemail.voicemailId, event.voicemail.from, event.voicemail.transcript)
+            is RingEvent.RecordingRestored -> CallNotifications.recordingRestored(context, event.ringid, emptyList())
             else -> Unit
         }
     }

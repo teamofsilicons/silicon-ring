@@ -99,13 +99,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let info = response.notification.request.content.userInfo
         let offer = HandoffNotification.offer(in: info)
         let type = info["type"] as? String
+        let ringid = info["ringid"] as? String
         let action = response.actionIdentifier
         nonisolated(unsafe) let completion = completionHandler
         Task { @MainActor in
             if let offer {
                 await HandoffNotification.answer(offer, action: action)
             } else {
-                AppModel.shared.openNotification(type: type)
+                AppModel.shared.openNotification(type: type, ringid: ringid)
             }
             completion()
         }

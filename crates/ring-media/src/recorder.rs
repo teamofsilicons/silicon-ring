@@ -1,5 +1,5 @@
-//! The call recorder (`ring:recorder`): mixes every voice into one continuous 48 kHz WAV,
-//! uploads it when the call ends, and streams each carbon's authoritative track to Deepgram.
+//! The call recorder (`ring:recorder`): mixes every voice into one continuous 48 kHz WAV, compresses
+//! and uploads it when the call ends, and streams each carbon's authoritative track to Deepgram.
 
 use std::{
     collections::HashMap,
@@ -37,10 +37,10 @@ pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Sessi
     tracing::info!(ringid = %params.ringid, "recorder starting");
     let finished = match record(&supervisor, &params, &mut session).await {
         Ok((path, duration_ms)) if duration_ms > 0 => {
-            match supervisor.services.upload_wav(&path, &params.s3_key).await {
-                Ok(()) => {
+            match supervisor.services.store(&path, &params.s3_key).await {
+                Ok(bytes) => {
                     let _ = std::fs::remove_file(&path);
-                    tracing::info!(ringid = %params.ringid, duration_ms, "recording uploaded");
+                    tracing::info!(ringid = %params.ringid, duration_ms, bytes, "recording uploaded");
                     FromMedia::RecordingFinished {
                         ringid: params.ringid.clone(),
                         s3_key: Some(params.s3_key.clone()),

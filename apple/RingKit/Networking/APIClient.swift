@@ -212,6 +212,11 @@ struct APIClient: Sendable {
         try await send("GET", "/v1/calls/\(escape(ringid))/recording")
     }
 
+    /// Asks for an archived recording back. It takes hours; `recording.restored` says when it is there.
+    func restoreRecording(_ ringid: String) async throws -> Recording {
+        try await send("POST", "/v1/calls/\(escape(ringid))/recording/restore")
+    }
+
     // MARK: Voicemail
 
     func voicemails(limit: Int = 50, cursor: String? = nil) async throws -> Page<Voicemail> {

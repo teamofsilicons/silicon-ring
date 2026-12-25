@@ -108,6 +108,10 @@ pub enum ToMedia {
         voice: String,
         s3_key: String,
     },
+    /// Turn stored audio into the other form, from one S3 key to another: compress a WAV, or
+    /// make a WAV of a compressed file, whichever `to_key` ends in.
+    #[serde(rename = "audio.convert")]
+    AudioConvert { from_key: String, to_key: String },
     /// The call is over: leave the room, stop everything for it.
     #[serde(rename = "call.closed")]
     CallClosed { ringid: String },
@@ -125,6 +129,10 @@ pub enum FromMedia {
         /// Whether representatives can see cameras. Absent from older workers.
         #[serde(default)]
         silicon_video: bool,
+        /// Whether it compresses what it stores and takes `audio.convert`. Absent from older
+        /// workers.
+        #[serde(default)]
+        stores_opus: bool,
     },
     #[serde(rename = "speech.partial")]
     SpeechPartial {
@@ -177,6 +185,12 @@ pub enum FromMedia {
         s3_key: Option<String>,
         duration_ms: Option<u64>,
         transcript: Option<String>,
+        error: Option<String>,
+    },
+    /// `audio.convert` ended: `to_key` is stored, unless there is an error.
+    #[serde(rename = "audio.converted")]
+    AudioConverted {
+        to_key: String,
         error: Option<String>,
     },
 }

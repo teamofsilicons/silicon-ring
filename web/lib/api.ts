@@ -13,6 +13,22 @@ import type {
  */
 export const SILICON_VIDEO = 'silicon_video';
 
+/**
+ * Sent in X-Ring-Supports by browsers that play recordings and voicemail as Ring stores them (Opus in MP4). The others get
+ * a WAV made for them, which is some fifty times larger.
+ */
+export const OPUS_AUDIO = 'opus_audio';
+
+let supported: string | null = null;
+
+function supports() {
+  if (supported === null) {
+    const playsOpus = typeof Audio !== 'undefined' && new Audio().canPlayType('audio/mp4; codecs="opus"') !== '';
+    supported = playsOpus ? `${SILICON_VIDEO}, ${OPUS_AUDIO}` : SILICON_VIDEO;
+  }
+  return supported;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -51,7 +67,7 @@ export function newIdempotencyKey() {
 }
 
 async function request<T>(method: Method, path: string, { body, idempotencyKey, signal }: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json', 'X-Ring-Supports': SILICON_VIDEO };
+  const headers: Record<string, string> = { Accept: 'application/json', 'X-Ring-Supports': supports() };
   if (method !== 'GET') headers['X-Ring-Client'] = 'web';
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
@@ -143,6 +159,8 @@ export const api = {
   withdrawHandoff: (ringid: string) => request<{ call: Call }>('DELETE', `/v1/calls/${enc(ringid)}/handoff`),
   transcript: (ringid: string, afterSeq = 0, limit = 200) => request<TranscriptPage>('GET', `/v1/calls/${enc(ringid)}/transcript${query({ after_seq: afterSeq, limit })}`),
   recording: (ringid: string) => request<Recording>('GET', `/v1/calls/${enc(ringid)}/recording`),
+  /** Asks for an archived recording back. It takes hours; `recording.restored` says when it is there. */
+  restoreRecording: (ringid: string) => request<Recording>('POST', `/v1/calls/${enc(ringid)}/recording/restore`),
 
   voicemails: (params: { unread?: boolean; limit?: number; cursor?: string | null } = {}) =>
     request<Page<Voicemail>>('GET', `/v1/voicemails${query({ unread: params.unread ? true : undefined, limit: params.limit, cursor: params.cursor })}`),

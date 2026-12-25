@@ -163,6 +163,13 @@ public sealed class RingApiClient : IDisposable
     public Task<Recording> GetRecordingAsync(string ringid, CancellationToken ct = default) =>
         SendAsync<Recording>(HttpMethod.Get, $"v1/calls/{Seg(ringid)}/recording", ct: ct);
 
+    /// <summary>
+    /// Asks for an archived recording back. It takes hours; <see cref="EventTypes.RecordingRestored"/>
+    /// says when it is there.
+    /// </summary>
+    public Task<Recording> RestoreRecordingAsync(string ringid, CancellationToken ct = default) =>
+        SendAsync<Recording>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/recording/restore", ct: ct);
+
     // ---- voicemail ------------------------------------------------------------------------------
 
     public Task<ApiPage<Voicemail>> ListVoicemailsAsync(bool unreadOnly = false, int limit = 50, string? cursor = null, CancellationToken ct = default)

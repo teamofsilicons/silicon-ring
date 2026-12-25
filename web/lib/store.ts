@@ -460,6 +460,11 @@ export class RingStore {
         this.set(state => ({ revision: { ...state.revision, voicemails: state.revision.voicemails + 1 } }));
         void this.refreshUnread();
         break;
+      case 'recording.restored':
+        // An open call page loads its recording again.
+        this.set(state => ({ revision: { ...state.revision, calls: state.revision.calls + 1 } }));
+        this.notice({ type: 'info', title: 'A recording you asked for is back', description: 'It’s in the call’s details, and plays for a week.' });
+        break;
       case 'device.updated': {
         const me = this.state.me;
         if (me && event.data.device.device_id === me.device.device_id) {

@@ -164,6 +164,10 @@ class RingApi(
 
     suspend fun recording(ringid: String): Recording = get("v1/calls/${seg(ringid)}/recording", Recording.serializer())
 
+    /** Asks for an archived recording back. It takes hours; `recording.restored` says when it is there. */
+    suspend fun restoreRecording(ringid: String): Recording =
+        post("v1/calls/${seg(ringid)}/recording/restore", JsonObject.serializer(), JsonObject(emptyMap()), Recording.serializer())
+
     // Voicemail
 
     suspend fun voicemails(limit: Int = 50, cursor: String? = null): Page<Voicemail> =
@@ -223,7 +227,7 @@ class RingApi(
     private suspend fun <R> send(builder: Request.Builder, out: KSerializer<R>, authenticated: Boolean = true): R {
         builder.header("Accept", "application/json")
         builder.header("User-Agent", "Ring-Android/$appVersion")
-        builder.header("X-Ring-Supports", ServerFeature.SILICON_VIDEO)
+        builder.header("X-Ring-Supports", ServerFeature.supported)
         if (authenticated) sessions.current?.let { builder.header("Authorization", "Bearer ${it.token}") }
         // The response body is read on the IO dispatcher: callers resume on the main thread, and
         // reading a slow body there throws NetworkOnMainThreadException.

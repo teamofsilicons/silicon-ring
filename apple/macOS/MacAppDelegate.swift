@@ -162,7 +162,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
                     model.open(ringid: ringid, invitationID: invitationID, answer: false)
                 }
                 MainWindow.show()
-                model.openNotification(type: type)
+                model.openNotification(type: type, ringid: ringid)
             }
         }
     }

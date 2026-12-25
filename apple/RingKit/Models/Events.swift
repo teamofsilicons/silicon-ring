@@ -24,6 +24,8 @@ enum RealtimeEvent: Sendable {
     case transcriptPartial(ringid: String, speaker: Account, segmentID: String, text: String)
     case voicemailReceived(Voicemail)
     case voicemailUpdated(Voicemail)
+    /// A recording this account asked for is back from the archive.
+    case recordingRestored(ringid: String)
     case deviceUpdated(Device)
     case sessionRevoked
     case pong
@@ -68,6 +70,8 @@ enum RealtimeEvent: Sendable {
             return .voicemailReceived(try body(VoicemailBody.self).voicemail)
         case "voicemail.updated":
             return .voicemailUpdated(try body(VoicemailBody.self).voicemail)
+        case "recording.restored":
+            return .recordingRestored(ringid: try body(RecordingBody.self).ringid)
         case "device.updated":
             return .deviceUpdated(try body(DeviceBody.self).device)
         case "session.revoked":
@@ -111,6 +115,8 @@ enum RealtimeEvent: Sendable {
             from = try? c.decodeIfPresent(Account.self, forKey: .from)
         }
     }
+
+    private struct RecordingBody: Decodable { var ringid: String }
 
     private struct Handoff: Decodable {
         var ringid: String

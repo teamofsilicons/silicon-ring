@@ -420,9 +420,22 @@ const MIGRATIONS: &[&str] = &[
     -- Until when the Interface's webhook may still be told about calls, past its last token.
     ALTER TABLE sessions ADD COLUMN webhook_until INTEGER;
     "#,
+    // 5: recordings asked for back from the archive, and by whom.
+    r#"
+    CREATE TABLE recording_restores (
+        ringid TEXT PRIMARY KEY,
+        requested_at INTEGER NOT NULL,
+        next_check_at INTEGER NOT NULL
+    );
+    CREATE TABLE recording_requests (
+        ringid TEXT NOT NULL,
+        account_uuid TEXT NOT NULL,
+        PRIMARY KEY (ringid, account_uuid)
+    );
+    "#,
 ];
 
-fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     for (index, sql) in MIGRATIONS.iter().enumerate() {
         let version = index as i64 + 1;

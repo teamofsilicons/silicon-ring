@@ -213,7 +213,7 @@ fix_library_paths() {
 # camera. `ring-desktop --media-plugins` lists what they have to provide.
 GST_PLUGINS=(
   coreelements typefindfunctions playback
-  wavparse audioconvert audioresample volume audiofx autodetect pulseaudio
+  wavparse isomp4 opus audioconvert audioresample volume audiofx autodetect pulseaudio
   videoconvertscale videorate jpeg video4linux2 pipewire
 )
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -14,8 +15,11 @@ enum AppInfo {
     }
 
     /// This app tells people when silicons can see their video (the recording notice, and a line on
-    /// the call), so they may: `MediaGrant.siliconVideo` says whether they do.
-    static let supports = "silicon_video"
+    /// the call), so they may: `MediaGrant.siliconVideo` says whether they do. Where the system plays
+    /// recordings and voicemail as Ring stores them (Opus in MP4), it takes them that way; elsewhere
+    /// Ring makes a WAV, some fifty times larger.
+    static let supports = AVURLAsset.isPlayableExtendedMIMEType("audio/mp4; codecs=\"Opus\"")
+        ? "silicon_video, opus_audio" : "silicon_video"
 
     static var userAgent: String {
         #if os(iOS)

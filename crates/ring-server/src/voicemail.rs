@@ -261,7 +261,7 @@ pub fn resume_synthesis(app: &AppState) {
         })
         .unwrap_or_default();
     for (voicemail_id, text, voice) in pending {
-        let s3_key = app.config.s3_key("voicemail", &voicemail_id, "wav");
+        let s3_key = crate::recordings::voicemail_key(app, &voicemail_id);
         app.media
             .send(ring_proto::internal::ToMedia::VoicemailSynthesize {
                 voicemail_id,
@@ -384,9 +384,14 @@ pub async fn get(
     if vm.audio_status == AudioStatus::Ready
         && let (Some(key), Some(s3)) = (&r.audio_key, &app.s3)
     {
-        match s3.presign_get(key).await {
-            Ok((url, _)) => vm.audio_url = Some(url),
-            Err(error) => tracing::warn!(%error, "could not presign voicemail audio"),
+        match crate::recordings::playable(&app, &auth, key).await {
+            Ok(Some(key)) => match s3.presign_get(&key).await {
+                Ok((url, _)) => vm.audio_url = Some(url),
+                Err(error) => tracing::warn!(%error, "could not presign voicemail audio"),
+            },
+            // Its words are there either way, and the audio the next time it is opened.
+            Ok(None) => {}
+            Err(error) => tracing::warn!(error = %error.message, "no voicemail audio to play"),
         }
     }
     Ok(Json(vm))

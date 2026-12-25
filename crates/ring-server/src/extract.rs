@@ -131,6 +131,8 @@ pub struct Auth {
     /// The app making this request tells its user that silicons on a call see their video
     /// (`X-Ring-Supports`).
     pub silicon_video: bool,
+    /// It plays audio as Ring stores it.
+    pub opus_audio: bool,
 }
 
 impl Auth {
@@ -161,6 +163,7 @@ impl FromRequestParts<AppState> for Auth {
         }
         let mut auth = authenticate_any(app, &parts.headers, &token, via_cookie).await?;
         auth.silicon_video = supports(&parts.headers, ring_proto::features::SILICON_VIDEO);
+        auth.opus_audio = supports(&parts.headers, ring_proto::features::OPUS_AUDIO);
         Ok(auth)
     }
 }
@@ -222,6 +225,7 @@ pub fn authenticate(app: &AppState, token: &str, via_cookie: bool) -> Result<Aut
         account,
         via_cookie,
         silicon_video: false,
+        opus_audio: false,
     })
 }
 

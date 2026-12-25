@@ -204,9 +204,9 @@ Returns `{"status":"ok","app":"ring","version":"1.0.0"}`.
  "ringing_seconds":60,"voicemail_max_seconds":120,
  "voices":[{"id":"gleam","name":"Gleam","description":"Bright and friendly"}],"default_voice":"gleam",
  "webpush_public_key":"B…",
- "features":["video","handoff","interface_devices","webhook","silicon_video"]}
+ "features":["video","handoff","interface_devices","webhook","silicon_video","opus_audio","recording_archive"]}
 ```
-`features` names what this server has beyond the first v1. Older servers send none. `silicon_video` is there while the voice model silicons use can see (`RING_GPT_LIVE_MODEL`).
+`features` names what this server has beyond the first v1. Older servers send none. `opus_audio` and `recording_archive` are described under [the recording](#get-v1callsringidrecording). `silicon_video` is there while the voice model silicons use can see (`RING_GPT_LIVE_MODEL`).
 
 ## Authentication
 
@@ -490,9 +490,28 @@ Returns entries ordered by `seq`:
 ### `GET /v1/calls/{ringid}/recording`
 
 ```json
-{"status":"ready","duration_ms":182000,"url":"https://…presigned…","expires_at":"…","mime_type":"audio/wav"}
+{"status":"ready","duration_ms":182000,"storage":"available","url":"https://…presigned…","expires_at":"…","mime_type":"audio/mp4"}
 ```
-`url` is present only when `status` is `ready`.
+- `url` is present when the recording can be played now. It works for 10 minutes; ask again for a new one.
+- A recording is stored once, for everyone on the call, as Opus in MP4 (`audio/mp4`, 7 to 11 MB an hour). It is served that way to a client that sends `X-Ring-Supports: opus_audio`. Any other client gets a WAV (`audio/wav`, about 346 MB an hour) that Ring makes when asked, and `status` is `processing`, without a `url`, until it is made: ask again after a few seconds.
+- `storage` says where a `ready` recording is:
+
+| `storage` | Meaning | Also |
+|---|---|---|
+| `available` | It can be played. | `available_until`, when it was restored: the time it goes back to the archive |
+| `archived` | It is in the archive, where recordings go one to two days after the call. No `url`. | |
+| `restoring` | Someone on the call asked for it back. No `url`. | `ready_by`: when it should be there at the latest |
+
+Servers without `recording_archive` in the `features` of `GET /v1/meta` send no `storage`; every ready recording is available there.
+
+### `POST /v1/calls/{ringid}/recording/restore`
+
+Asks for an archived recording back, for everyone on the call. No body. Whoever can play the recording can ask.
+- `202` with the recording (`storage: "restoring"`) once it is on its way, which takes up to 12 hours. Asking again, or by someone else on the call, joins the same restore.
+- `200` with the recording when it is available already.
+- `409` when the call has no finished recording.
+
+When it is back, everyone who asked gets the `recording.restored` event and push (silicons get the Ting `ring.recordingUpdated`). It can then be played for 7 days, and asked for again after that.
 
 ### `POST /v1/calls/{ringid}/messages` (silicons)
 
@@ -533,7 +552,7 @@ Allowed only while you are the caller and the call is in `voicemail` state. Retu
 | Request | Result |
 |---|---|
 | `GET /v1/voicemails?unread=true&from=&since=&until=&limit=&cursor=` | Voicemails you received. Without `unread=true`, read ones are included. |
-| `GET /v1/voicemails/{id}` | `Voicemail` plus `"audio_url"` (presigned, 10 min) when ready |
+| `GET /v1/voicemails/{id}` | `Voicemail` plus `"audio_url"` (presigned, 10 min) when ready. Like a recording, it is Opus in MP4 for clients that send `X-Ring-Supports: opus_audio` and a WAV for others. Voicemail is never archived. |
 | `PATCH /v1/voicemails/{id}` with `{"read":true}` | `Voicemail` |
 | `DELETE /v1/voicemails/{id}` | `204`. The transcript (or a silicon's text) is deleted with it, and the audio is deleted from S3 (retried until it is gone). |
 
@@ -610,6 +629,7 @@ Every server frame looks like this:
 | `delegation.created` | `{"delegation"}` | the owning silicon |
 | `voicemail.received` | `{"voicemail"}` | the recipient |
 | `voicemail.updated` | `{"voicemail"}` | the recipient and the sender |
+| `recording.restored` | `{"ringid"}`: an archived recording is back and can be played | the accounts that asked for it |
 | `device.updated` | `{"device"}`, always with `current:false` | every device of the account |
 | `session.revoked` | `{}` | that device, which then closes |
 
@@ -649,9 +669,10 @@ FCM data differs in three ways:
 {"type":"call.cancelled","ringid":"ring_…","invitation_id":"inv_…","call_uuid":"…","reason":"accepted_elsewhere"}
 {"type":"call.missed","ringid":"ring_…","from":{…}}
 {"type":"voicemail.received","voicemail_id":"vm_…","from":{…},"transcript":"…"}
+{"type":"recording.restored","ringid":"ring_…","participants":[…]}
 ```
 - `from` is the caller (the inviter, for an invitation to a call in progress). `kind` is `carbon` or `silicon`.
-- `participants` are the people already on the call. In `call.handoff` they are the others on it, and `device` is the device it is on now.
+- `participants` are the people already on the call. In `call.handoff` they are the others on it, and `device` is the device it is on now. In `recording.restored` they are the others who were on the call.
 - `call.handoff` goes only to the device a call was offered to. Opening it takes the call with `POST /v1/calls/{ringid}/media`. Older clients ignore it.
 - `call.cancelled` goes only to the devices that were sent that invitation's `call.incoming` push (except the device that answered or declined). A device with ringing off, or a browser that was online and rang through its WebSocket, gets none.
 - Older servers send no `kind` in `from`, no `uuid` or `kind` in `participants`, and no `video`.
@@ -661,10 +682,10 @@ How each channel carries them:
 | Channel | Payloads | Delivery |
 |---|---|---|
 | APNs VoIP (`apns-push-type: voip`, topic `com.teamofsilicons.ring.voip`) | `call.incoming` and `call.cancelled` only | — |
-| APNs alert (topic `com.teamofsilicons.ring`) | `call.missed`, `voicemail.received`, `call.handoff`, and `call.incoming` for macOS | `call.handoff` is time-sensitive with category `RING_HANDOFF`. macOS `call.incoming` uses `interruption-level: time-sensitive` and category `RING_CALL` |
-| FCM | all five | high priority, data-only, `ttl` 60 s for calls |
-| Web Push | all five | `TTL: 60`, `Urgency: high` |
-| Webhook (Interfaces) | all five | see below |
+| APNs alert (topic `com.teamofsilicons.ring`) | `call.missed`, `voicemail.received`, `recording.restored`, `call.handoff`, and `call.incoming` for macOS | `call.handoff` is time-sensitive with category `RING_HANDOFF`. macOS `call.incoming` uses `interruption-level: time-sensitive` and category `RING_CALL` |
+| FCM | all six | high priority, data-only, `ttl` 60 s for calls |
+| Web Push | all six | `TTL: 60`, `Urgency: high` |
+| Webhook (Interfaces) | all six | see below |
 
 ### Webhooks to Interfaces
 
@@ -672,7 +693,7 @@ An Interface that registered a `webhook` push on its device (`PUT /v1/devices/cu
 ```json
 {"type":"call.incoming", …, "account_uuid":"<whose device>","device_id":"dev_…","delivery_id":"whk_…"}
 ```
-- `call.incoming` and `call.handoff` are sent only when that device has no open socket, like Web Push. `call.cancelled` goes to every device whose webhook got the `call.incoming`. `call.missed` and `voicemail.received` are always sent.
+- `call.incoming` and `call.handoff` are sent only when that device has no open socket, like Web Push. `call.cancelled` goes to every device whose webhook got the `call.incoming`. `call.missed`, `voicemail.received` and `recording.restored` are always sent.
 - `X-Ring-Timestamp` is the time of sending in Unix seconds. `X-Ring-Signature` is `v1=` and the hex HMAC-SHA256 of `<timestamp>.<raw body>` with the secret as key. Check it, in constant time, and refuse a timestamp more than 5 minutes off.
 - Answer `2xx` within 10 s. A timeout, `429` or `5xx` is retried twice within a few seconds with the same `delivery_id`; `410` removes the registration; anything else is dropped. Redirects are not followed.
 - ring-server connects only to public addresses.
@@ -695,7 +716,7 @@ Ring sends notifications from app `ring` to silicons who enabled notifications, 
 | `ring.voicemailOffered` | `{ringid, reason, hint:"ring voicemail leave <ringid> --text …"}` |
 | `ring.voicemailReceived` | `{voicemail_id, ringid, from, reason, transcript}` |
 | `ring.representativeFailed` | `{ringid, error}` |
-| `ring.recordingUpdated` | `{ringid, status}` |
+| `ring.recordingUpdated` | `{ringid, status}`. `ready` also when an archived recording it asked for is back. |
 
 ## Webhooks
 
@@ -726,10 +747,11 @@ ring-server → ring-media:
 | `greeting.prepare` | `voice, text` |
 | `greeting.forget` | `voice, texts:[string]` |
 | `voicemail.synthesize` | `voicemail_id, text, voice, s3_key` |
+| `audio.convert` | `from_key, to_key`: makes `to_key` of the stored file `from_key`, compressed or as a WAV, whichever `to_key` ends in |
 | `call.closed` | `ringid` |
 
 - `token` is a LiveKit join token for the server participant: `rep:{uuid}`, `ring:recorder` or `ring:voicemail`.
-- `s3_key` is where ring-media uploads the recording or voicemail audio.
+- `s3_key` is where ring-media uploads the recording or voicemail audio: compressed (Opus in MP4) unless the key ends in `.wav`. ring-server asks for `.m4a` only of a ring-media whose `hello` has `stores_opus: true`, so the two can be of different versions.
 - `representative.start` is sent when a call becomes active. For a **silicon caller** it is sent as soon as the call rings (unless the callee is busy), so GPT-Live is connected when the callee answers. ring-media holds the `start` text until another participant's audio appears. On answer, `roster.changed` with `joined` tells it who answered. If the call ends or goes to voicemail unanswered, the server sends `representative.stop`.
 - `voicemail.stop` ends a recording voicemail early (the caller hung up).
 - `greeting.prepare` asks ring-media to synthesise a greeting and cache it, so a caller never waits for synthesis. Nothing is reported back. The server sends each voice and text once per run (and not while ring-media is disconnected):
@@ -750,3 +772,4 @@ ring-media → ring-server:
 | `message.delivered` | `ringid, message_id` |
 | `recording.finished` | `ringid, s3_key, duration_ms` or `error` |
 | `voicemail.finished` | `voicemail_id, s3_key, duration_ms, transcript?, error?` |
+| `audio.converted` | `to_key, error?`: `to_key` is stored, unless there is an error |

@@ -17,6 +17,7 @@ mod media;
 mod push;
 mod ratelimit;
 mod realtime;
+mod recordings;
 mod router;
 mod s3;
 mod sessions;
@@ -109,6 +110,7 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sy
         accounts,
         push,
         s3,
+        conversions: recordings::Conversions::default(),
         db,
         config,
     });
@@ -126,6 +128,8 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sy
     tokio::spawn(transcript::batch_worker(app.clone()));
     tokio::spawn(cleanup(app.clone()));
     tokio::spawn(deletion::worker(app.clone()));
+    tokio::spawn(recordings::restore_worker(app.clone()));
+    tokio::spawn(recordings::compress_originals(app.clone()));
 
     let listener = tokio::net::TcpListener::bind(app.config.bind).await?;
     tracing::info!(bind = %app.config.bind, "listening");

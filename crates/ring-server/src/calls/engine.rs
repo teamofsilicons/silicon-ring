@@ -268,7 +268,7 @@ fn start_recorder(
     data: &CallData,
     fx: &mut Effects,
 ) -> rusqlite::Result<()> {
-    let key = app.config.s3_key("recordings", &data.call.ringid, "wav");
+    let key = crate::recordings::recording_key(app, &data.call.ringid);
     tx.execute(
         "UPDATE calls SET recording_status = 'recording', recording_key = ?2 WHERE ringid = ?1",
         params![data.call.ringid, key],
@@ -484,7 +484,7 @@ fn enter_voicemail(
                 voice: callee_settings.voice.clone(),
                 max_seconds: ring_proto::VOICEMAIL_MAX_SECONDS,
                 token,
-                s3_key: app.config.s3_key("voicemail", &voicemail_id, "wav"),
+                s3_key: crate::recordings::voicemail_key(app, &voicemail_id),
             }),
             Err(error) => tracing::error!(%error, "could not mint a voicemail token"),
         }
@@ -1868,7 +1868,7 @@ pub async fn leave_text_voicemail(
             voicemail_id: voicemail_id.clone(),
             text: text.clone(),
             voice: voice.clone(),
-            s3_key: app.config.s3_key("voicemail", &voicemail_id, "wav"),
+            s3_key: crate::recordings::voicemail_key(app, &voicemail_id),
         });
         let after = load(tx, ringid)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         end_call_tx(app, tx, &after, voicemail_reason_to_end(reason), &mut fx)?;

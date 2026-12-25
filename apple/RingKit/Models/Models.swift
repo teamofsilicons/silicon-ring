@@ -750,18 +750,32 @@ struct TranscriptPage: Decodable, Sendable {
     }
 }
 
+/// Where a ready recording is. Older ones are in the archive, and come back when asked for.
+enum RecordingStorage: String, LenientStringEnum {
+    case available, archived, restoring, unknown
+    static let unknownCase = RecordingStorage.unknown
+}
+
 struct Recording: Decodable, Sendable {
     var status: RecordingStatus
     var durationMS: Int?
     var url: String?
     var expiresAt: Date?
     var mimeType: String?
+    /// Absent from older servers, where every ready recording is available.
+    var storage: RecordingStorage?
+    /// While it is restoring: when it should be back at the latest.
+    var readyBy: Date?
+    /// When a restored recording goes back to the archive.
+    var availableUntil: Date?
 
     enum CodingKeys: String, CodingKey {
-        case status, url
+        case status, url, storage
         case durationMS = "duration_ms"
         case expiresAt = "expires_at"
         case mimeType = "mime_type"
+        case readyBy = "ready_by"
+        case availableUntil = "available_until"
     }
 }
 

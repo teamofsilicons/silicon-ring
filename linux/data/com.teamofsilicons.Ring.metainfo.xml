@@ -52,6 +52,15 @@
     <color type="primary" scheme_preference="dark">#181818</color>
   </branding>
   <releases>
+    <release version="1.3.0" date="2026-12-25">
+      <description>
+        <p>
+          Every call's recording is kept for good. After a day or two it moves to an archive: "Get
+          it back" asks for it, which can take 12 hours, and Ring tells you when it plays again.
+          Recordings are smaller and load faster.
+        </p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-25">
       <description>
         <p>

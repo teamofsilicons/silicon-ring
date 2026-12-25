@@ -409,6 +409,18 @@ public sealed class Recording
     public string? Url { get; init; }
     public DateTimeOffset? ExpiresAt { get; init; }
     public string? MimeType { get; init; }
+
+    /// <summary>
+    /// Where a ready recording is: "available", or "archived" or "restoring" without a url. Absent
+    /// from older servers, where it is always available.
+    /// </summary>
+    public string? Storage { get; init; }
+
+    /// <summary>While it is restoring: when it should be back at the latest.</summary>
+    public DateTimeOffset? ReadyBy { get; init; }
+
+    /// <summary>When a restored recording goes back to the archive.</summary>
+    public DateTimeOffset? AvailableUntil { get; init; }
 }
 
 public sealed class Voicemail
@@ -576,6 +588,7 @@ public static class EventTypes
     public const string DelegationCreated = "delegation.created";
     public const string VoicemailReceived = "voicemail.received";
     public const string VoicemailUpdated = "voicemail.updated";
+    public const string RecordingRestored = "recording.restored";
     public const string DeviceUpdated = "device.updated";
     public const string SessionRevoked = "session.revoked";
     public const string Pong = "pong";
@@ -632,6 +645,12 @@ public sealed class TranscriptPartialData
     public Account Speaker { get; init; } = new();
     public string SegmentId { get; init; } = "";
     public string Text { get; init; } = "";
+}
+
+/// <summary>A recording this account asked for is back from the archive.</summary>
+public sealed class RecordingRestoredData
+{
+    public string Ringid { get; init; } = "";
 }
 
 public sealed class VoicemailData

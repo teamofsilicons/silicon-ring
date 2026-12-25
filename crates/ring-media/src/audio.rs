@@ -800,8 +800,9 @@ impl WavWriter {
 
     /// Completes the file and returns its path and duration in milliseconds.
     pub fn finish(mut self) -> Result<(PathBuf, u64)> {
-        let data_len =
-            u32::try_from(self.samples * 2).context("recording exceeds the WAV size limit")?;
+        // Past 12 hours the length no longer fits the header; the audio is whole all the same, and
+        // compressing it goes by the file's own length.
+        let data_len = u32::try_from(self.samples * 2).unwrap_or(u32::MAX - 36);
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&wav_header(self.rate, data_len))?;
         let mut file = self.file.into_inner().map_err(|e| e.into_error())?;

@@ -243,12 +243,17 @@ function CallDetails({ ringid }: { ringid: string }) {
 
       <section className={styles.card} aria-label="Recording">
         <Pixel as="h2">Recording</Pixel>
-        {recording?.status === 'ready' ? (
-          <AudioPlayer
-            label="Recording"
-            knownDurationMs={recording.duration_ms}
-            load={async () => (await api.recording(ringid)).url ?? null}
-          />
+        {recording?.status === 'ready' && (recording.storage === 'archived' || recording.storage === 'restoring') ? (
+          <ArchivedRecording ringid={ringid} recording={recording} onChange={setRecording} />
+        ) : recording?.status === 'ready' ? (
+          <>
+            <AudioPlayer
+              label="Recording"
+              knownDurationMs={recording.duration_ms}
+              load={async () => (await api.recording(ringid)).url ?? null}
+            />
+            {recording.available_until ? <p className={styles.muted}>Back from the archive until {fullDate(recording.available_until)}.</p> : null}
+          </>
         ) : (
           <p className={styles.muted}>
             {call.recording.status === 'none' ? 'Nothing was recorded: the call never connected.'
@@ -290,6 +295,44 @@ function CallDetails({ ringid }: { ringid: string }) {
  * Block (or Unblock) and Report for someone on the call. A blocked account's calls and invitations end unanswered
  * without ringing any of your devices, and it isn't told. Reporting opens an email to Team of Silicons.
  */
+/** A recording that is in the archive: ask for it back, or see when it should be here. */
+function ArchivedRecording({ ringid, recording, onChange }: { ringid: string; recording: Recording; onChange: (recording: Recording) => void }) {
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function ask() {
+    setAsking(true);
+    setError(null);
+    try {
+      onChange(await api.restoreRecording(ringid));
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  if (recording.storage === 'restoring') {
+    return (
+      <p className={styles.muted}>
+        On its way back from the archive{recording.ready_by ? `. It should be here by ${fullDate(recording.ready_by)}` : ''}.
+      </p>
+    );
+  }
+  return (
+    <>
+      <p className={styles.muted}>
+        This recording{recording.duration_ms ? ` (${duration(recording.duration_ms)})` : ''} is in the archive. Getting it back can take 12 hours, and Ring
+        tells you when it’s here.
+      </p>
+      <div>
+        <Button variant="secondary" loading={asking} onClick={() => void ask()}>Get it back</Button>
+      </div>
+      {error ? <Alert tone="danger" title="That didn’t work">{error}</Alert> : null}
+    </>
+  );
+}
+
 function PersonActions({ account, ringid, blocks }: { account: Account; ringid: string; blocks: ReturnType<typeof useBlocks> }) {
   const { toast } = useToastStack();
   const name = label(account);

@@ -83,6 +83,8 @@ final class AppModel {
     var requestedSection: HomeSection?
     /// A call whose details to bring forward, after opening a link to it.
     var requestedCall: Call?
+    /// Calls whose recordings came back from the archive: their open details load them again.
+    var restoredRecordings: Set<String> = []
     /// The recording notice: after sign-in, and before a call until this device agrees
     /// (AppModel+Calls.swift).
     var recordingNotice: RecordingNoticeRequest?
@@ -281,6 +283,7 @@ final class AppModel {
         sentOffer = nil
         offeredCall = nil
         requestedCall = nil
+        restoredRecordings = []
         recordingNotice = nil
         permissionsAfterNotice = false
         // The next sign-in shows the recording notice again, unless this device agreed.

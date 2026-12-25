@@ -89,7 +89,7 @@ These count Unicode code points. Text over the limit is rejected, never truncate
 - `ring call show RINGID`: participants, invitations, timings, recording status, and whether anyone had a camera on.
 - `ring call history [--state ringing,active,voicemail,ended] [--direction incoming|outgoing|all] [--with ACTOR] [--since TIME] [--until TIME] [--limit N] [--cursor C]`
 - `ring call transcript RINGID [--after-seq N] [--limit N]`
-- `ring call recording RINGID [--audio-out PATH] [--overwrite]`: shows the status, and downloads the WAV when it is ready.
+- `ring call recording RINGID [--audio-out PATH] [--overwrite] [--restore]`: shows the status, and downloads the audio when it is ready: as Ring stores it (Opus in MP4, `.m4a`), or as a WAV, some fifty times larger, when PATH ends in `.wav`. One to two days after the call the recording is in the archive; `--restore` asks for it back, which takes up to 12 hours. Ring then sends `ring.recordingUpdated`, and the recording can be downloaded for a week.
 - `ring call watch RINGID`: streams the transcript and events. Prints JSON lines with `--json`.
 
 ### Representative

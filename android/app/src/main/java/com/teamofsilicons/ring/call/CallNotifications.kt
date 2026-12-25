@@ -290,6 +290,31 @@ object CallNotifications {
         }.onFailure { Log.w(TAG, "Could not post the voicemail notification", it) }
     }
 
+    /** A recording the person asked for is back from the archive. The event and the push post the same one. */
+    fun recordingRestored(context: Context, ringid: String, with: List<Account>) {
+        if (!canNotify(context)) return
+        val open = PendingIntent.getActivity(
+            context, "recording:$ringid".hashCode(),
+            MainActivity.intentForCall(context, ringid),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val names = with.joinToString { it.label }
+        val notification = NotificationCompat.Builder(context, CHANNEL_VOICEMAIL)
+            .setSmallIcon(R.drawable.ic_stat_ring)
+            .setColor(accent)
+            .setContentTitle("Your recording is back")
+            .setContentText(if (names.isEmpty()) "It plays in the call’s details for a week." else "Your call with $names plays for a week.")
+            .setContentIntent(open)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        runCatching {
+            @Suppress("MissingPermission")
+            NotificationManagerCompat.from(context).notify("recording:$ringid".hashCode(), notification)
+        }.onFailure { Log.w(TAG, "Could not post the recording notification", it) }
+    }
+
     fun cancelVoicemail(context: Context, voicemailId: String) {
         NotificationManagerCompat.from(context).cancel("voicemail:$voicemailId".hashCode())
     }

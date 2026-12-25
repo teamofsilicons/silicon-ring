@@ -101,7 +101,10 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
         }
     }
 
-    LaunchedEffect(ringid) {
+    var restoring by remember { mutableStateOf(false) }
+    val restored by graph.repo.restoredRecordings.collectAsStateWithLifecycle()
+
+    LaunchedEffect(ringid, restored[ringid]) {
         try {
             val fresh = graph.api.call(ringid)
             call = fresh
@@ -181,6 +184,29 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
                     Box(Modifier.padding(16.dp)) {
                         PlayerBar(player, "recording:$ringid", rec.durationMs, onPlay = { player.play("recording:$ringid", rec.url!!) })
                     }
+                }
+            } ?: recording?.takeIf { it.storage == Recording.ARCHIVED || it.storage == Recording.RESTORING }?.let { rec ->
+                SectionHeader("Recording")
+                Text(
+                    when {
+                        rec.storage == Recording.ARCHIVED -> "This recording is in the archive. Getting it back can take 12 hours, and Ring tells you when it’s here."
+                        rec.readyBy != null -> "On its way back from the archive. It should be here by ${Format.whenFull(rec.readyBy)}."
+                        else -> "On its way back from the archive."
+                    },
+                    style = RingType.bodySmall, color = c.textMuted,
+                )
+                if (rec.storage == Recording.ARCHIVED) {
+                    SecondaryButton("Get it back", enabled = !restoring, modifier = Modifier.padding(top = 10.dp), onClick = {
+                        restoring = true
+                        scope.launch {
+                            try {
+                                recording = graph.api.restoreRecording(ringid)
+                            } catch (e: ApiException) {
+                                error = e.userMessage
+                            }
+                            restoring = false
+                        }
+                    })
                 }
             } ?: recording?.takeIf { it.status == "processing" || it.status == "recording" }?.let {
                 SectionHeader("Recording")

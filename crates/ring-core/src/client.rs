@@ -22,7 +22,7 @@ pub struct Client {
     pub(crate) api_url: url::Url,
     pub(crate) session_token: Option<String>,
     pub(crate) user_agent: String,
-    supports: Option<&'static str>,
+    supports: Vec<&'static str>,
 }
 
 impl std::fmt::Debug for Client {
@@ -111,17 +111,15 @@ impl Client {
             api_url,
             session_token,
             user_agent: user_agent.to_owned(),
-            supports: None,
+            supports: Vec::new(),
         })
     }
 
     /// Declares what this app supports beyond the first v1 (`X-Ring-Supports`), such as
     /// `features::SILICON_VIDEO`: it tells people when silicons can see their video.
-    pub fn supporting(self, features: &'static str) -> Self {
-        Client {
-            supports: Some(features),
-            ..self
-        }
+    pub fn supporting(mut self, feature: &'static str) -> Self {
+        self.supports.push(feature);
+        self
     }
 
     pub fn api_url(&self) -> &url::Url {
@@ -163,8 +161,8 @@ impl Client {
             .http
             .request(method, url)
             .header(header::ACCEPT, "application/json");
-        if let Some(features) = self.supports {
-            builder = builder.header(crate::proto::SUPPORTS_HEADER, features);
+        if !self.supports.is_empty() {
+            builder = builder.header(crate::proto::SUPPORTS_HEADER, self.supports.join(","));
         }
         if !req.public {
             let token = self.session_token.as_deref().ok_or(Error::NotSignedIn)?;
@@ -504,6 +502,17 @@ impl Client {
         self.request(
             Method::GET,
             &["v1", "calls", ringid, "recording"],
+            Req::default(),
+        )
+        .await
+    }
+
+    /// Asks for an archived recording back. It takes hours; `Event::RecordingRestored` says when it
+    /// is there.
+    pub async fn restore_recording(&self, ringid: &str) -> Result<Recording> {
+        self.request(
+            Method::POST,
+            &["v1", "calls", ringid, "recording", "restore"],
             Req::default(),
         )
         .await

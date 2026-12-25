@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    config::Config, link::Reporter, preroll::Prerolls, recorder, representative,
+    archive, config::Config, link::Reporter, preroll::Prerolls, recorder, representative,
     services::Services, voicemail,
 };
 
@@ -90,6 +90,8 @@ struct Registry {
     recorders: HashMap<String, Handle<RecControl>>,
     voicemails: HashMap<String, Handle<()>>,
     syntheses: BTreeSet<String>,
+    /// The keys being made by `audio.convert`.
+    conversions: BTreeSet<String>,
 }
 
 pub struct Supervisor {
@@ -447,6 +449,31 @@ impl Supervisor {
                         this.registry.lock().unwrap().syntheses.remove(&key);
                         if panicked {
                             this.reporter.send(voicemail_crashed(key));
+                        }
+                    },
+                );
+            }
+            ToMedia::AudioConvert { from_key, to_key } => {
+                if shutting_down
+                    || !self
+                        .registry
+                        .lock()
+                        .unwrap()
+                        .conversions
+                        .insert(to_key.clone())
+                {
+                    return;
+                }
+                let key = to_key.clone();
+                self.spawn(
+                    archive::convert(self.clone(), from_key, to_key),
+                    move |this, panicked| {
+                        this.registry.lock().unwrap().conversions.remove(&key);
+                        if panicked {
+                            this.reporter.send(FromMedia::AudioConverted {
+                                to_key: key,
+                                error: Some(CRASHED.into()),
+                            });
                         }
                     },
                 );

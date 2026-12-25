@@ -13,6 +13,7 @@ public sealed partial class CallDetailsPage : Page
 {
     private string? _callTarget;
     private Account? _target;
+    private string? _ringid;
 
     public CallDetailsPage()
     {
@@ -25,8 +26,10 @@ public sealed partial class CallDetailsPage : Page
     {
         base.OnNavigatedTo(e);
         Services.MetaChanged += UpdateVideoCall;
+        Services.RecordingRestored += OnRecordingRestored;
         if (e.Parameter is string ringid)
         {
+            _ringid = ringid;
             await LoadAsync(ringid);
         }
     }
@@ -35,6 +38,7 @@ public sealed partial class CallDetailsPage : Page
     {
         base.OnNavigatedFrom(e);
         Services.MetaChanged -= UpdateVideoCall;
+        Services.RecordingRestored -= OnRecordingRestored;
         RecordingPlayer.MediaPlayer?.Pause();
         RecordingPlayer.Source = null;
     }
@@ -165,9 +169,16 @@ public sealed partial class CallDetailsPage : Page
             return;
         }
         RecordingCard.Visibility = Visibility.Visible;
+        await LoadRecordingAsync(Services.Api.GetRecordingAsync(call.Ringid));
+    }
+
+    private async Task LoadRecordingAsync(Task<Recording> loading)
+    {
         try
         {
-            var recording = await Services.Api.GetRecordingAsync(call.Ringid);
+            var recording = await loading;
+            RestoreRecordingButton.IsEnabled = true;
+            RestoreRecordingButton.Visibility = recording.Storage == "archived" ? Visibility.Visible : Visibility.Collapsed;
             if (recording.Status == "ready" && !string.IsNullOrEmpty(recording.Url))
             {
                 RecordingPlayer.Source = MediaSource.CreateFromUri(new Uri(recording.Url));
@@ -177,18 +188,41 @@ public sealed partial class CallDetailsPage : Page
             else
             {
                 RecordingPlayer.Visibility = Visibility.Collapsed;
-                RecordingStatus.Text = recording.Status switch
+                RecordingStatus.Text = (recording.Status, recording.Storage) switch
                 {
-                    "recording" => "Recording while the call is on.",
-                    "processing" => "The recording is being processed.",
-                    "failed" => "The recording failed.",
+                    ("recording", _) => "Recording while the call is on.",
+                    ("processing", _) => "The recording is being processed.",
+                    ("failed", _) => "The recording failed.",
+                    ("ready", "archived") => "This recording is in the archive. Getting it back can take 12 hours, and Ring tells you when it’s here.",
+                    ("ready", "restoring") => recording.ReadyBy is { } by
+                        ? $"On its way back from the archive. It should be here by {by.ToLocalTime():g}."
+                        : "On its way back from the archive.",
+                    ("ready", _) => "The recording is being processed.",
                     _ => "No recording.",
                 };
             }
         }
         catch (ApiException)
         {
+            RestoreRecordingButton.IsEnabled = true;
             RecordingStatus.Text = "The recording is not available.";
+        }
+    }
+
+    private async void OnRestoreRecordingClick(object sender, RoutedEventArgs e)
+    {
+        if (_ringid is not null)
+        {
+            RestoreRecordingButton.IsEnabled = false;
+            await LoadRecordingAsync(Services.Api.RestoreRecordingAsync(_ringid));
+        }
+    }
+
+    private async void OnRecordingRestored(string ringid)
+    {
+        if (ringid == _ringid)
+        {
+            await LoadRecordingAsync(Services.Api.GetRecordingAsync(ringid));
         }
     }
 

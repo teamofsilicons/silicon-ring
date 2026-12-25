@@ -53,7 +53,8 @@ pub async fn run(ctx: &Ctx, command: VoicemailCommand) -> CliResult<()> {
             overwrite,
         } => {
             let voicemail_id = id("voicemail id", &voicemail_id)?;
-            let signed = ctx.signed_in()?;
+            let mut signed = ctx.signed_in()?;
+            signed.client = super::calls::taking_audio(signed.client, audio_out.as_deref());
             let voicemail = signed.client.voicemail(&voicemail_id).await?;
             let mut saved = None;
             if let Some(path) = &audio_out {

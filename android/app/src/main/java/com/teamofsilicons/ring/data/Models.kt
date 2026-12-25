@@ -99,6 +99,16 @@ object ServerFeature {
      * whether they do.
      */
     const val SILICON_VIDEO = "silicon_video"
+
+    /**
+     * This phone plays recordings and voicemail as Ring stores them (Opus in MP4). Android does from
+     * 10 on; older phones get a WAV made for them, some fifty times larger.
+     */
+    const val OPUS_AUDIO = "opus_audio"
+
+    /** What this app sends as X-Ring-Supports. */
+    val supported: String =
+        if (android.os.Build.VERSION.SDK_INT >= 29) "$SILICON_VIDEO, $OPUS_AUDIO" else SILICON_VIDEO
 }
 
 @Serializable
@@ -324,7 +334,18 @@ data class Recording(
     val url: String? = null,
     val expiresAt: String? = null,
     val mimeType: String? = null,
-)
+    /** Where a ready recording is; absent from older servers, where it is always available. */
+    val storage: String? = null,
+    /** While it is [RESTORING]: when it should be back at the latest. */
+    val readyBy: String? = null,
+    /** When a restored recording goes back to the archive. */
+    val availableUntil: String? = null,
+) {
+    companion object {
+        const val ARCHIVED = "archived"
+        const val RESTORING = "restoring"
+    }
+}
 
 @Serializable
 data class Voicemail(

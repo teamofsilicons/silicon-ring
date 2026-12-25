@@ -34,6 +34,8 @@ pub struct MediaLink {
     prepared: Mutex<HashSet<(String, String)>>,
     /// Whether the ring-media that connected last can show cameras to silicons.
     silicon_video: AtomicBool,
+    /// Whether it stores audio compressed.
+    stores_opus: AtomicBool,
 }
 
 #[derive(Default)]
@@ -58,6 +60,10 @@ fn is_state_command(command: &ToMedia) -> bool {
 impl MediaLink {
     pub fn silicon_video(&self) -> bool {
         self.silicon_video.load(Ordering::Relaxed)
+    }
+
+    pub fn stores_opus(&self) -> bool {
+        self.stores_opus.load(Ordering::Relaxed)
     }
 
     pub fn send(&self, command: ToMedia) {
@@ -174,6 +180,7 @@ async fn serve(app: AppState, socket: WebSocket) {
         version,
         active_rings,
         silicon_video,
+        stores_opus,
     }) = hello
     else {
         tracing::warn!("ring-media connected without a hello");
@@ -190,6 +197,7 @@ async fn serve(app: AppState, socket: WebSocket) {
     app.media
         .silicon_video
         .store(silicon_video, Ordering::Relaxed);
+    app.media.stores_opus.store(stores_opus, Ordering::Relaxed);
     let queued = app.media.attach(id, tx.clone());
     for command in reissue(&app, &active_rings).into_iter().chain(queued) {
         if let Ok(text) = serde_json::to_string(&command) {
@@ -344,7 +352,7 @@ fn reissue(app: &AppState, active_rings: &[String]) -> Vec<ToMedia> {
                     voice: settings.settings.voice,
                     max_seconds: ring_proto::VOICEMAIL_MAX_SECONDS,
                     token,
-                    s3_key: app.config.s3_key("voicemail", &voicemail_id, "wav"),
+                    s3_key: crate::recordings::voicemail_key(app, &voicemail_id),
                 });
             }
             _ => {}
@@ -454,6 +462,9 @@ async fn handle(app: &AppState, message: FromMedia) {
             duration_ms,
             error,
         } => recording_finished(app, &ringid, s3_key, duration_ms, error).await,
+        FromMedia::AudioConverted { to_key, error } => {
+            crate::recordings::converted(app, &to_key, error)
+        }
         FromMedia::VoicemailFinished {
             voicemail_id,
             s3_key,

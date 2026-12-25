@@ -37,6 +37,10 @@ class RingRepository(
 ) {
     val session: StateFlow<StoredSession?> = sessions.session
 
+    /** How often each call's recording came back from the archive while the app ran. */
+    private val _restoredRecordings = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val restoredRecordings: StateFlow<Map<String, Int>> = _restoredRecordings.asStateFlow()
+
     private val _calls = MutableStateFlow(Listing<Call>())
     val calls: StateFlow<Listing<Call>> = _calls.asStateFlow()
 
@@ -162,6 +166,7 @@ class RingRepository(
             is RingEvent.HandoffOffered -> upsertCall(event.call)
             is RingEvent.VoicemailReceived -> upsertVoicemail(event.voicemail)
             is RingEvent.VoicemailUpdated -> upsertVoicemail(event.voicemail)
+            is RingEvent.RecordingRestored -> recordingRestored(event.ringid)
             is RingEvent.DeviceUpdated -> {
                 if (event.device.current || event.device.deviceId == myDeviceId) _currentDevice.value = event.device
                 _devices.update { list -> list.copy(items = list.items.map { if (it.deviceId == event.device.deviceId) event.device else it }) }
@@ -175,6 +180,11 @@ class RingRepository(
             val rest = list.items.filterNot { it.ringid == call.ringid }
             list.copy(items = (listOf(call) + rest).sortedByDescending { it.createdAt })
         }
+    }
+
+    /** An open call details screen loads its recording again. */
+    fun recordingRestored(ringid: String) {
+        _restoredRecordings.update { it + (ringid to (it[ringid] ?: 0) + 1) }
     }
 
     fun upsertVoicemail(voicemail: Voicemail) {

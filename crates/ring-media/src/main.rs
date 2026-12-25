@@ -2,8 +2,12 @@
 //! (silicon representatives, the call recorder with live speech-to-text, and the voicemail
 //! player) on behalf of ring-server, which directs it over a loopback WebSocket.
 
+mod archive;
 mod audio;
+mod codec;
+mod compress;
 mod config;
+mod gate;
 mod link;
 mod live;
 mod peer;

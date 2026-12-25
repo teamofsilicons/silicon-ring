@@ -18,8 +18,8 @@ use crate::calls::api as calls;
 use crate::error::ApiResult;
 use crate::extract::Auth;
 use crate::{
-    blocks, deletion, hooks, idempotency, media, realtime, sessions, settings, ting, transcript,
-    voicemail, web,
+    blocks, deletion, hooks, idempotency, media, realtime, recordings, sessions, settings, ting,
+    transcript, voicemail, web,
 };
 
 pub fn build(app: AppState) -> Router {
@@ -69,7 +69,11 @@ pub fn build(app: AppState) -> Router {
             "/v1/calls/{ringid}/transcript",
             get(transcript::get_transcript),
         )
-        .route("/v1/calls/{ringid}/recording", get(calls::recording))
+        .route("/v1/calls/{ringid}/recording", get(recordings::get))
+        .route(
+            "/v1/calls/{ringid}/recording/restore",
+            post(recordings::restore),
+        )
         .route(
             "/v1/calls/{ringid}/messages",
             post(transcript::send_message).route_layer(idempotent()),

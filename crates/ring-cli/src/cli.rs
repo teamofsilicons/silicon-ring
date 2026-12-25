@@ -417,19 +417,26 @@ ring call recording RINGID"
         limit: Option<u32>,
     },
 
-    /// A call's recording status; downloads the WAV when it is ready.
+    /// A call's recording: its status, the audio, and getting it back from the archive.
     #[command(
-        after_help = "Examples:\n  ring call recording RINGID\n  ring call recording RINGID --audio-out call.wav\n\nNext:\n  ring call transcript RINGID"
+        long_about = "Shows whether a call's recording is ready, and downloads it. A recording moves to the \
+archive a day or two after the call and stays there. --restore asks for it back: that takes up to 12 hours, \
+Ring notifies you when it is there (ring.recordingUpdated), and it can be downloaded for a week.",
+        after_help = "Examples:\n  ring call recording RINGID\n  ring call recording RINGID --audio-out call.m4a\n  ring call recording RINGID --audio-out call.wav\n  ring call recording RINGID --restore\n\nNext:\n  ring call transcript RINGID"
     )]
     Recording {
         /// The call id (ring_…).
         ringid: String,
-        /// Save the recording (WAV) here.
+        /// Save the recording here: as Ring stores it (Opus, .m4a), or as a WAV, some fifty times
+        /// larger, when PATH ends in .wav.
         #[arg(long, value_name = "PATH")]
         audio_out: Option<PathBuf>,
         /// Replace PATH if it exists.
         #[arg(long, requires = "audio_out")]
         overwrite: bool,
+        /// Ask for an archived recording back.
+        #[arg(long, conflicts_with = "audio_out")]
+        restore: bool,
     },
 
     /// Stream a call's transcript and events until it ends or Ctrl-C.

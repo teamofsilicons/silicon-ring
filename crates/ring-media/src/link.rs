@@ -133,6 +133,7 @@ async fn serve(
         version: crate::VERSION.into(),
         active_rings: supervisor.active_rings(),
         silicon_video: crate::live::can_see(),
+        stores_opus: true,
     };
     sink.send(encode(&hello)?).await?;
     // Results from the previous connection, then anything produced since.

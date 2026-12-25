@@ -34,6 +34,7 @@ pub struct App {
     pub push: Push,
     pub ting: Ting,
     pub s3: Option<S3>,
+    pub conversions: crate::recordings::Conversions,
     pub call_locks: KeyedLocks,
     pub timers: Timers,
     pub limiter: RateLimiter,

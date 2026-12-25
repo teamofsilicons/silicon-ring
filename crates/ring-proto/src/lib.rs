@@ -426,8 +426,8 @@ pub struct Meta {
     pub features: Vec<String>,
 }
 
-/// Request header: what the calling app supports beyond the first v1, separated by commas. Only
-/// [`features::SILICON_VIDEO`] means something so far.
+/// Request header: what the calling app supports beyond the first v1, separated by commas:
+/// [`features::SILICON_VIDEO`] and [`features::OPUS_AUDIO`].
 pub const SUPPORTS_HEADER: &str = "x-ring-supports";
 
 /// `Meta.features`.
@@ -445,8 +445,23 @@ pub mod features {
     /// while the voice behind silicons takes video.
     pub const SILICON_VIDEO: &str = "silicon_video";
 
+    /// Recordings and voicemail as Ring stores them, Opus in MP4, for apps that say they play it
+    /// (`X-Ring-Supports: opus_audio`). The others get a WAV made for them, which is some fifty
+    /// times larger and takes a moment.
+    pub const OPUS_AUDIO: &str = "opus_audio";
+    /// Older recordings are archived, and `POST /v1/calls/{ringid}/recording/restore` brings one
+    /// back.
+    pub const RECORDING_ARCHIVE: &str = "recording_archive";
+
     /// What every server of this version does.
-    pub const ALL: [&str; 4] = [VIDEO, HANDOFF, INTERFACE_DEVICES, WEBHOOK];
+    pub const ALL: [&str; 6] = [
+        VIDEO,
+        HANDOFF,
+        INTERFACE_DEVICES,
+        WEBHOOK,
+        OPUS_AUDIO,
+        RECORDING_ARCHIVE,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -995,6 +1010,7 @@ pub struct Delegation {
     pub replies: Vec<DelegationReply>,
 }
 
+/// `GET /v1/calls/{ringid}/recording`. An archived recording is still `ready`, without a `url`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recording {
     pub status: RecordingStatus,
@@ -1002,6 +1018,26 @@ pub struct Recording {
     pub url: Option<String>,
     pub expires_at: Option<Time>,
     pub mime_type: Option<String>,
+    /// Where a `ready` recording is. Absent otherwise, and from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<RecordingStorage>,
+    /// While it is `restoring`: when it should be back at the latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_by: Option<Time>,
+    /// A restored recording goes back to the archive then. Absent while it is not archived yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_until: Option<Time>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingStorage {
+    /// Plays now.
+    Available,
+    /// In the archive. `POST …/recording/restore` asks for it back.
+    Archived,
+    /// Asked for, and on its way.
+    Restoring,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1378,6 +1414,9 @@ pub enum Event {
     VoicemailReceived { voicemail: Voicemail },
     #[serde(rename = "voicemail.updated")]
     VoicemailUpdated { voicemail: Voicemail },
+    /// A recording the account asked for is back from the archive and plays.
+    #[serde(rename = "recording.restored")]
+    RecordingRestored { ringid: String },
     #[serde(rename = "device.updated")]
     DeviceUpdated { device: Device },
     #[serde(rename = "session.revoked")]
@@ -1402,6 +1441,7 @@ impl Event {
             Event::DelegationCreated { .. } => "delegation.created",
             Event::VoicemailReceived { .. } => "voicemail.received",
             Event::VoicemailUpdated { .. } => "voicemail.updated",
+            Event::RecordingRestored { .. } => "recording.restored",
             Event::DeviceUpdated { .. } => "device.updated",
             Event::SessionRevoked {} => "session.revoked",
             Event::Pong {} => "pong",
@@ -1513,6 +1553,13 @@ pub enum PushPayload {
         voicemail_id: String,
         from: PushPerson,
         transcript: Option<String>,
+    },
+    /// A recording the account asked for is back from the archive.
+    #[serde(rename = "recording.restored")]
+    RecordingRestored {
+        ringid: String,
+        /// The others on the call.
+        participants: Vec<PushParticipant>,
     },
 }
 

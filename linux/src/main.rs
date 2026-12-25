@@ -233,7 +233,11 @@ fn print_media_plugins() -> glib::ExitCode {
     println!("{}", gst::version_string());
     let registry = gst::Registry::get();
     let mut ok = true;
-    for (title, features) in [("Sounds", sound::FEATURES), ("Camera", camera::FEATURES)] {
+    for (title, features) in [
+        ("Sounds", sound::FEATURES),
+        ("Recordings", sound::OPUS),
+        ("Camera", camera::FEATURES),
+    ] {
         println!("{title}:");
         for name in features {
             let file = registry

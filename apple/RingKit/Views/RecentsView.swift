@@ -125,6 +125,7 @@ struct CallDetailView: View {
     @Environment(AppModel.self) private var model
     @State private var entries: [TranscriptEntry] = []
     @State private var recording: Recording?
+    @State private var restoring = false
     @State private var loading = true
     @State private var confirmBlock: Account?
 
@@ -139,6 +140,14 @@ struct CallDetailView: View {
                         SectionLabel(text: "Recording")
                         AudioPlayerView(url: url, durationMS: recording.durationMS)
                             .padding(14)
+                            .ringCard()
+                    }
+                } else if let recording, recording.storage == .archived || recording.storage == .restoring {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionLabel(text: "Recording")
+                        archived(recording)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .ringCard()
                     }
                 } else if call.recording.status == .processing || call.recording.status == .recording {
@@ -179,6 +188,42 @@ struct CallDetailView: View {
             Task { await model.block(account) }
         }
         .task { await load() }
+        .onChange(of: model.restoredRecordings.contains(call.ringid)) { _, back in
+            if back { Task { await loadRecording() } }
+        }
+    }
+
+    /// A recording that is in the archive: ask for it back, or see when it should be here.
+    private func archived(_ recording: Recording) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(archiveNote(recording))
+                .font(RingFont.ui(14))
+                .foregroundStyle(Palette.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            if recording.storage == .archived {
+                Button("Get it back") {
+                    restoring = true
+                    Task {
+                        defer { restoring = false }
+                        do {
+                            self.recording = try await model.api.restoreRecording(call.ringid)
+                        } catch {
+                            model.handle(error)
+                        }
+                    }
+                }
+                .buttonStyle(RingButtonStyle(kind: .secondary, small: true))
+                .disabled(restoring)
+            }
+        }
+    }
+
+    private func archiveNote(_ recording: Recording) -> String {
+        guard recording.storage == .restoring else {
+            return "This recording is in the archive. Getting it back can take 12 hours, and Ring tells you when it’s here."
+        }
+        guard let by = recording.readyBy else { return "On its way back from the archive." }
+        return "On its way back from the archive. It should be here by \(Format.timestamp(by))."
     }
 
     /// The person with the call buttons beside them, or below where they don't fit (iPhone).
@@ -385,9 +430,13 @@ struct CallDetailView: View {
         defer { loading = false }
         if let fresh = try? await model.api.call(call.ringid) { call = fresh }
         if let all = try? await model.api.fullTranscript(call.ringid) { entries = all }
-        if call.recording.status == .ready || call.recording.status == .processing {
-            recording = try? await model.api.recording(call.ringid)
-        }
+        await loadRecording()
+    }
+
+    private func loadRecording() async {
+        guard call.recording.status == .ready || call.recording.status == .processing else { return }
+        if let fresh = try? await model.api.recording(call.ringid) { recording = fresh }
+        model.restoredRecordings.remove(call.ringid)
     }
 }
 

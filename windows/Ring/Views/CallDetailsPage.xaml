@@ -73,7 +73,8 @@
                 <StackPanel Spacing="10">
                     <TextBlock Style="{StaticResource RingSectionHeaderStyle}" Text="RECORDING" />
                     <MediaPlayerElement x:Name="RecordingPlayer" Height="96" AreTransportControlsEnabled="True" AutoPlay="False" Visibility="Collapsed" />
-                    <TextBlock x:Name="RecordingStatus" Style="{StaticResource RingSecondaryTextStyle}" />
+                    <TextBlock x:Name="RecordingStatus" Style="{StaticResource RingSecondaryTextStyle}" TextWrapping="Wrap" />
+                    <Button x:Name="RestoreRecordingButton" Click="OnRestoreRecordingClick" Content="Get it back" Style="{StaticResource RingSecondaryButtonStyle}" Visibility="Collapsed" />
                 </StackPanel>
             </Border>
 

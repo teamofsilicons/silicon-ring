@@ -47,6 +47,8 @@ sealed interface RingEvent {
     data class TranscriptPartial(val ringid: String, val speaker: Account, val segmentId: String, val text: String) : RingEvent
     data class VoicemailReceived(val voicemail: Voicemail) : RingEvent
     data class VoicemailUpdated(val voicemail: Voicemail) : RingEvent
+    /** A recording this account asked for is back from the archive. */
+    data class RecordingRestored(val ringid: String) : RingEvent
     data class DeviceUpdated(val device: Device) : RingEvent
     data object SessionRevoked : RingEvent
 }
@@ -85,6 +87,7 @@ internal fun parseEvent(text: String): RingEvent? {
         "call.handoff_offered" -> RingEvent.HandoffOffered(call(), RingJson.decodeFromJsonElement(HandoffOffer.serializer(), data.getValue("offer")))
         "call.handoff_withdrawn" -> RingEvent.HandoffWithdrawn(str("ringid"), optional("by", DeviceRef.serializer()))
         "call.ended" -> RingEvent.CallEnded(call())
+        "recording.restored" -> RingEvent.RecordingRestored(str("ringid"))
         "transcript.entry" -> RingEvent.Transcript(str("ringid"), RingJson.decodeFromJsonElement(TranscriptEntry.serializer(), data.getValue("entry")))
         "transcript.partial" -> RingEvent.TranscriptPartial(
             str("ringid"),

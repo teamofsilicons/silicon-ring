@@ -48,7 +48,7 @@ Resources:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
       # Database backups expire after 35 days, so a deleted Ring account is gone from every backup
-      # within 35 days. The rule matches keys under backups/ only, never production/ (recordings,
+      # within 35 days. That rule matches keys under backups/ only, never production/ (recordings,
       # voicemail) or releases/. This template does not turn on versioning, so an expired backup is
       # gone for good.
       LifecycleConfiguration:
@@ -59,6 +59,23 @@ Resources:
             ExpirationInDays: 35
             AbortIncompleteMultipartUpload:
               DaysAfterInitiation: 2
+          # Recordings are kept for good, in the cheapest storage S3 has, once a day has passed (S3
+          # counts to the next midnight UTC, so that is one to two days after the call). There is no
+          # expiry here, and there must never be one: ring-server deletes a recording when its call is
+          # deleted. S3 leaves objects under 128 KB where they are, because archiving those costs more
+          # than it saves. Voicemail (production/voicemail/) is small and played later, so it stays in
+          # S3 Standard.
+          - Id: archive-recordings
+            Status: Enabled
+            Prefix: production/calls/
+            Transitions:
+              - StorageClass: DEEP_ARCHIVE
+                TransitionInDays: 1
+          # WAVs that ring-server makes for apps that can't play the stored files. It makes them again.
+          - Id: expire-playback-copies
+            Status: Enabled
+            Prefix: production/playback/
+            ExpirationInDays: 1
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
@@ -148,6 +165,10 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload]
                 Resource: !Sub '${Assets.Arn}/*'
+              - Sid: RestoreArchivedRecordings
+                Effect: Allow
+                Action: s3:RestoreObject
+                Resource: !Sub '${Assets.Arn}/production/calls/*'
   Profile:
     Type: AWS::IAM::InstanceProfile
     Properties:

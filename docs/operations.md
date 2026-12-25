@@ -33,7 +33,14 @@ Host layout:
 ```
 
 The S3 bucket holds `releases/` (release archives and the installer), `backups/`, and the
-application's objects under `production/` (recordings, voicemail).
+application's objects under `production/`:
+
+| Prefix | What | Kept |
+|---|---|---|
+| `calls/` | Recordings, Opus in MP4 | S3 Standard for one to two days, then Glacier Deep Archive, for good |
+| `voicemail/` | Voicemail, Opus in MP4 | S3 Standard, until deleted |
+| `playback/` | WAVs made for apps that can't play Opus | a day; made again when asked for |
+| `recordings/` | WAVs from releases up to 1.2.0 | until 7 days after they are compressed into `calls/` |
 
 ## Tools you need
 
@@ -178,6 +185,48 @@ set it in production: it would let any account make the host call its own networ
   The database that was there is snapshotted first and put back if the release fails.
 
 Recordings and voicemail audio live in S3 and are not part of these backups.
+
+## Recordings and the archive
+
+Two lifecycle rules in `deploy/stack.yaml` do the moving: `archive-recordings` (`production/calls/` to
+`DEEP_ARCHIVE` after a day, never expired) and `expire-playback-copies` (`production/playback/`, a day).
+The instance role may restore (`s3:RestoreObject`) under `production/calls/` only. **Apply the stack
+before or right after the release that writes `calls/`** (`deploy/deploy.py stack`, look at the change
+set, then `--execute`): without the rules recordings stay in S3 Standard, and without the permission
+getting one back answers `503`. Neither loses anything.
+
+- **Order.** ring-server and ring-media ship in one release. If they differ for a while, ring-server
+  asks for WAVs until ring-media says it can compress, so nothing is lost either way.
+- **Old recordings.** After the release ring-server compresses the WAVs under `recordings/`, one at a
+  time and only while no call is live. A WAV is deleted, **for good**, 7 days after its compressed copy
+  was checked and took its place. What is left:
+  `SELECT COUNT(*) FROM calls WHERE recording_key LIKE '%.wav';`
+- **Undoing a bad compression** within those 7 days. Release the fix first: ring-server compresses any
+  WAV a call points at again, within the hour. Then, for each call, take the WAV off the deletion queue
+  and point the call back at it:
+  `DELETE FROM pending_files WHERE key = 'production/recordings/<ringid>.wav';`
+  `UPDATE calls SET recording_key = 'production/recordings/<ringid>.wav' WHERE ringid = '<ringid>';`
+  Rolling back to 1.2.0 does not stop the queue: run the first statement for every WAV you want to keep.
+- **Rolling back** to 1.2.0 still plays WAVs and `.m4a` files that aren't archived, but that
+  release can't restore archived ones.
+- **Restores.** `SELECT ringid, requested_at FROM recording_restores;` lists what is on its way. A
+  restore takes up to 12 hours, and ring-server looks every 10 minutes.
+- **Deep Archive bills each file for at least 180 days**, also when its call is deleted sooner. At these
+  sizes that is a fraction of a cent.
+
+Prices in us-west-1 (December 2026), and what an hour of recorded call costs:
+
+| | Before | Now |
+|---|---|---|
+| Size | 346 MB | about 7 MB (up to 11) |
+| Storage a month | $0.026 per GB: $0.0090 | $0.002 per GB: $0.00002 |
+| Getting it back once | — | $0.022 per GB and $0.0001 a request: about $0.0003 |
+
+Two larger costs of the same hour, for two people taking turns (`udd/architecture.md`, "Speed, load and
+cost"): traffic to Deepgram, at $0.09 per GB, goes from about $0.06 to $0.002, and the audio Deepgram
+processes falls to about a third. Check that second one on Deepgram's usage page after the release: Ring
+assumes that a connection kept open without audio is free. ring-media logs `heard_s` and `sent_s` for each
+person when their transcription ends.
 
 ## Account deletion
 
@@ -339,8 +388,8 @@ archive and checks it against `SHA256SUMS`). Pushing a tag `v<workspace version>
 app, and creates a **draft** release with every asset and `SHA256SUMS`. Review the draft, then
 publish it on GitHub.
 
-The website and README link asset names that carry the version (`Ring-macOS-1.2.0.dmg`,
-`Ring-android-1.2.0.apk`) on the latest release, and `scripts/package-apps.py` looks for
+The website and README link asset names that carry the version (`Ring-macOS-1.3.0.dmg`,
+`Ring-android-1.3.0.apk`) on the latest release, and `scripts/package-apps.py` looks for
 `Ring-<workspace version>-<arch>.AppImage`. So a release that changes the workspace version goes out in
 this order: add the Mac dmg and zip and the Android apk to the draft, rebuild `SHA256SUMS`, publish the
 draft, then deploy the web build whose links name the new files (`web/components/ring/get-apps.tsx`).

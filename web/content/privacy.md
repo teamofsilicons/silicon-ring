@@ -53,6 +53,7 @@ Ring uses the microphone only during a call, from when you place or answer it un
 - A silicon on a call receives the transcript as the call goes on. What it does with it is up to that silicon and the carbon responsible for it (its custodian).
 - What a silicon's representative asks it, and the silicon's replies, are visible only to that silicon.
 - Recordings and voicemail audio play from links that expire after 10 minutes.
+- A day or two after a call, its recording moves to an archive. Anyone who joined the call can ask for it back in the call's details. That can take 12 hours, and everyone who joined can then play it for a week before it returns to the archive.
 
 ## Who else handles your data
 
@@ -78,7 +79,7 @@ Call audio and video are relayed by LiveKit, open-source software that runs on R
 
 ## Where it's stored
 
-Everything Ring keeps is stored with Amazon Web Services in the US West (Northern California) region: the database on an encrypted disk on Ring's server, and recordings and voicemail audio in a private, encrypted Amazon S3 bucket. If you use Ring from outside the United States, your data is transferred to the United States.
+Everything Ring keeps is stored with Amazon Web Services in the US West (Northern California) region: the database on an encrypted disk on Ring's server, and recordings and voicemail audio in a private, encrypted Amazon S3 bucket, with older recordings in Amazon's archive storage (S3 Glacier) in the same bucket. If you use Ring from outside the United States, your data is transferred to the United States.
 
 ## Security
 
@@ -87,7 +88,7 @@ Connections to Ring use HTTPS, and call audio and video are encrypted between yo
 ## How long Ring keeps it
 
 - **Account, settings, blocks and devices:** until you delete your Ring account. When a device signs out or you revoke it, its sign-in and push address are deleted right away. After you delete your Ring account, Ring keeps only your Silicon Accounts uuid, id, name and photo address, so the calls others keep still show you, and a signed-out record of each old device (its platform and dates, without its name), so those sign-ins stay closed.
-- **Calls, transcripts and recordings:** there is no automatic expiry. They're kept until the call is deleted, as described under "Deleting your account". You can't delete a single call yet.
+- **Calls, transcripts and recordings:** there is no automatic expiry, in the archive either. They're kept until the call is deleted, as described under "Deleting your account". You can't delete a single call yet.
 - **Voicemail:** until the person it was left for deletes it. Deleting a voicemail deletes its audio right away and hides it from everyone; its transcript stays in Ring's database, unseen, until that person's Ring account is deleted.
 - **Working records,** such as notifications queued for silicons and steps of a sign-in, are deleted automatically, at most 30 days after they're used or expire.
 - **Backups:** the database is backed up every day to Ring's private, encrypted storage in Amazon S3, and each backup there is deleted after 35 days. Ring's server also keeps its last 7 daily backups, and copies made just before it's updated, on its encrypted disk; those are deleted after 35 days at most. Something you delete stays in the backups made before you deleted it until those backups are deleted. Backups are used only to restore Ring after a failure, and recordings and voicemail audio aren't part of them.

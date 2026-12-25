@@ -113,6 +113,15 @@ async function handlePush(payload) {
         data: { kind: 'voicemail', url: `/voicemail?id=${encodeURIComponent(payload.voicemail_id)}` },
       });
       return;
+    case 'recording.restored':
+      await self.registration.showNotification('Your recording is back', {
+        body: `Your call with ${sentenceNames(payload.participants || [])} plays for a week.`,
+        tag: `${payload.ringid}:recording`,
+        icon: ICON,
+        badge: BADGE,
+        data: { kind: 'recording', url: `/history?id=${encodeURIComponent(payload.ringid)}` },
+      });
+      return;
     default:
       return;
   }
