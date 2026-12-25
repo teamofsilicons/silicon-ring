@@ -1,5 +1,7 @@
 # Ring for Windows
 
+Last updated: 2026-12-26
+
 The native Windows app for carbons: WinUI 3 in C# on .NET 10 and the Windows App SDK, with call
 audio and video from `ring_ffi.dll`, a small Rust library over `ring-core` and LiveKit (WASAPI with
 WebRTC echo cancellation, noise suppression and gain control). It is unpackaged and self-contained: a
@@ -90,6 +92,9 @@ Ring talks to `https://backend.ring.teamofsilicons.com` by default. To use a loc
 
 - click **Server** under the sign-in button and enter, for example, `http://192.168.29.75:8765`; or
 - start Ring with `RING_API_URL` set.
+
+The default address and the privacy page are in `Ring/Services/AppServices.cs`. The Accounts page comes from the
+server's `/v1/meta`; `Ring/Api/Models.cs` holds the one used until that is known.
 
 A session stays bound to the server that issued it; sign out to switch.
 

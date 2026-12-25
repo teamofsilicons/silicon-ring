@@ -105,8 +105,10 @@ Every client is native to its platform and follows the teamofsilicons.com visual
 
 ## Build from source
 
-You need Rust 1.98 (`rustup toolchain install 1.98`). The repository has no test suite: every
-part is checked by building it and running it against a real server.
+You need Rust 1.98 (`rustup toolchain install 1.98`). The Rust crates have a few unit tests; everything
+else is checked by building it and running it against a real server. Each folder below has a README that
+says how its code works, how to run and test it, and where it keeps its data. Update it, and its date,
+when you change the code. [`deploy/`](deploy/README.md) and [`scripts/`](scripts/README.md) have one too.
 
 | Part | Where | Build |
 |---|---|---|
