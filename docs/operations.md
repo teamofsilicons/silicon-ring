@@ -405,7 +405,8 @@ deploy/deploy.py stack --new-ami --execute # move the host to the latest AL2023 
 ```
 
 `deploy.py stack` pins the image the running instance came from (`PinnedAmi`), so an update that
-only touches, say, the security group never replaces the host. Read the change set before
+only touches, say, the security group never replaces the host. It keeps the host's size too, unless
+`--instance-type` names another, which restarts the host. Read the change set before
 executing: `Replacement=True` on `Instance` means a new host and an empty `/var/lib/ring`. In that
 case run `deploy/deploy.py backup` first, then after the update, once the instance shows up in
 `aws ssm describe-instance-information`, run `deploy/deploy.py release --restore-backup s3://…`.

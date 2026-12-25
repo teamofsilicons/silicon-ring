@@ -329,7 +329,8 @@ def cmd_stack(args, aws: Aws) -> int:
         {'ParameterKey': 'VpcId', 'UsePreviousValue': True},
         {'ParameterKey': 'SubnetId', 'UsePreviousValue': True},
         {'ParameterKey': 'SecretsArn', 'UsePreviousValue': True},
-        {'ParameterKey': 'InstanceType', 'ParameterValue': args.instance_type},
+        {'ParameterKey': 'InstanceType', 'ParameterValue': args.instance_type} if args.instance_type
+        else {'ParameterKey': 'InstanceType', 'UsePreviousValue': True},
         {'ParameterKey': 'LatestAmi', 'ParameterValue': AMI_PARAMETER},
         {'ParameterKey': 'PinnedAmi', 'ParameterValue': pinned_ami(args, aws)},
     ]
@@ -383,7 +384,7 @@ def main() -> int:
     backup = sub.add_parser('backup', help='back up the host databases to S3')
     backup.add_argument('--label', default='manual')
     stack = sub.add_parser('stack', help='preview or apply deploy/stack.yaml')
-    stack.add_argument('--instance-type', default='t4g.medium')
+    stack.add_argument('--instance-type', help='resize the host, which restarts it (default: keep its size)')
     stack.add_argument('--new-ami', action='store_true',
                        help='move to the latest AL2023 arm64 image (replaces the instance; back up first)')
     stack.add_argument('--execute', action='store_true')
