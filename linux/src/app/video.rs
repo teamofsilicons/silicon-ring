@@ -4,6 +4,8 @@
 //! publication in line with that, one step at a time, whenever something that matters changes:
 //! the switch, the call, the media connection, the recording notice or the window.
 
+use ring_proto::{Account, AccountKind};
+
 use super::*;
 
 use crate::camera::{self, CameraError, Signal};

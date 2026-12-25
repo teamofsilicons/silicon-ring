@@ -134,7 +134,7 @@ fun <T> LazyListScope.cardItems(items: List<T>, key: (T) -> Any, row: @Composabl
 }
 
 @Composable
-private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: (video: Boolean) -> Unit, video: Boolean) {
+private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: (video: Boolean) -> Unit, meta: Meta?) {
     val c = Ring.colors
     val people = Format.counterpart(call, me)
     val main = people.first()
