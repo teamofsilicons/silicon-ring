@@ -12,7 +12,7 @@ Parameters:
     Description: Public subnet with an internet gateway route.
   InstanceType:
     Type: String
-    Default: t4g.medium
+    Default: t4g.small
     AllowedPattern: '(t4g|m7g|m8g|c7g|c8g|r7g|r8g)\.[a-z0-9]+'
     ConstraintDescription: Must be a Graviton (arm64) instance type; the release binaries are aarch64.
   SecretsArn:
