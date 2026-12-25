@@ -197,7 +197,7 @@ getting one back answers `503`. Neither loses anything.
 
 - **Order.** ring-server and ring-media ship in one release. If they differ for a while, ring-server
   asks for WAVs until ring-media says it can compress, so nothing is lost either way.
-- **Old recordings.** After the release ring-server compresses the WAVs under `recordings/`, one at a
+- **Old recordings.** After 1.3.0 (live 2026-12-25) ring-server compresses the WAVs under `recordings/`, one at a
   time and only while no call is live. A WAV is deleted, **for good**, 7 days after its compressed copy
   was checked and took its place. What is left:
   `SELECT COUNT(*) FROM calls WHERE recording_key LIKE '%.wav';`
@@ -376,8 +376,8 @@ development 1.0.3) only swapped in the build 10 Mac app, and production 1.0.3 (f
 desktop apps (recording notice); each of those carries the ring 1.0.1 CLI. Production 1.0.4 (from
 development 1.0.5, 2026-12-07) carries the ring 1.0.2 CLI, whose help and `ring docs` name the Ting
 0.4.0 types, with the same desktop apps. Development and production 1.1.0 (2026-12-25) carry the ring
-1.1.0 CLI and the 1.1.0 desktop apps (video calls, moving calls), and 1.2.0 the ring 1.2.0 CLI and
-desktop apps (silicons see video). To change one target, release the other targets'
+1.1.0 CLI and the 1.1.0 desktop apps (video calls, moving calls), 1.2.0 the ring 1.2.0 CLI and
+desktop apps (silicons see video), and 1.3.0 the ring 1.3.0 CLI and desktop apps (the archive). To change one target, release the other targets'
 production package ids again with the new package.
 
 Release the development channel first, run the apps-install check against `ring>dev`, then promote.
