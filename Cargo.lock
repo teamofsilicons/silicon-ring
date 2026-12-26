@@ -3980,8 +3980,6 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "livekit",
- "livekit-api",
- "livekit-signaling",
  "reqwest 0.13.5",
  "rustls",
  "serde_json",

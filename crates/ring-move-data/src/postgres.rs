@@ -21,11 +21,13 @@ use crate::{
 const BATCH_ROWS: usize = 5000;
 const BATCH_BYTES: usize = 8 << 20;
 
+fn options(url: &str) -> Result<PgConnectOptions> {
+    url.parse()
+        .map_err(|_| anyhow!("DATABASE_URL is not the address of a Postgres database"))
+}
+
 pub async fn connect(url: &str) -> Result<PgConnection> {
-    let options: PgConnectOptions = url
-        .parse()
-        .map_err(|_| anyhow!("DATABASE_URL is not the address of a Postgres database"))?;
-    options
+    options(url)?
         .application_name("ring-move-data")
         .disable_statement_logging()
         .connect()
@@ -420,5 +422,24 @@ fn say(e: &sqlx::Error) -> String {
         sqlx::Error::Io(e) => format!("the connection failed ({:?})", e.kind()),
         sqlx::Error::Tls(_) => "the encrypted connection failed".into(),
         _ => "the connection broke or gave an unexpected answer".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As the address ends in pods, where the database's certificate is checked.
+    #[test]
+    fn the_address_can_ask_for_a_checked_certificate() {
+        let options = options(
+            "postgres://ring:x@db.example:5432/ring?sslmode=verify-full&sslrootcert=/certificates/rds.pem",
+        )
+        .unwrap();
+        assert!(matches!(
+            options.get_ssl_mode(),
+            sqlx::postgres::PgSslMode::VerifyFull
+        ));
+        assert!(options.to_url_lossy().as_str().contains("rds.pem"));
     }
 }

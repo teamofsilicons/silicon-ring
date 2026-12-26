@@ -3,25 +3,28 @@
 # real calls on them: people who play a tone and say whom they hear. Copies get SIGTERM, are killed
 # or replaced during a call, and Valkey loses everything. Needs Docker only.
 #
-#   deploy/pods/two-copies.sh                          builds the image and the test client first
-#   deploy/pods/two-copies.sh IMAGE CLIENT             uses these (Dockerfile: ring, ring-pod-call)
-#   PARTS="hear update" deploy/pods/two-copies.sh …    only these parts (see the end of this file)
+#   deploy/pods/two-copies.sh IMAGE [CLIENT]
+#   PARTS="hear update" deploy/pods/two-copies.sh IMAGE    only these parts (see the end of this file)
+#
+# CLIENT is the image of the test client (pod-call). Without it, it is built from this folder first,
+# which takes some minutes the first time. It never becomes part of IMAGE.
 #
 # There are two networks, as there will be: "outside", where people's devices are and where LiveKit
 # has its public addresses, and "inside" for everything else. ring-media is only inside, so if it
 # reaches a call, it does so over LiveKit's private address.
 #
-# Until the new ring-server is in, `pod-call ring-server` stands in for its inner port and the part
-# "server" is left out. That part is api-test/run.sh, which tests ring-server's own two copies.
-set -euo pipefail
+# `pod-call ring-server` stands in for ring-server's inner port, so that this test can tell the
+# workers what to do. Two copies of ring-server itself are tested by api-test/run.sh.
+set -eu
 cd "$(dirname "$0")/../.."
 
 run=ring-pods-$$
-image=${1:-}
+image=${1:?"say which image to test"}
 client=${2:-}
-parts=${PARTS:-hear recording orphaned update killed emptied restarted}
+parts=${PARTS:-hear recording orphaned server_away update killed emptied restarted}
 key=test-key
 secret=test-secret-test-secret-test-secret
+checked=0
 failures=0
 
 clean_up() {
@@ -39,7 +42,10 @@ clean_up() {
 trap clean_up EXIT
 
 say() { printf '\n%s == %s\n' "$(date -u +%H:%M:%S)" "$*"; }
-ok() { echo "  ok: $*"; }
+ok() {
+  echo "  ok: $*"
+  checked=$((checked + 1))
+}
 bad() {
   echo "  FAILED: $*"
   failures=$((failures + 1))
@@ -56,10 +62,9 @@ wait_for() { # seconds, what, command…
   return 1
 }
 
-if [ -z "$image" ]; then
-  image=ring client=ring-pod-call
-  docker build -t "$image" .
-  docker build -t "$client" --target pod-call .
+if [ -z "$client" ]; then
+  client=ring-pod-call
+  docker build -q -t "$client" --target pod-call .
 fi
 echo "image: $(docker image inspect --format '{{.Size}}' "$image" | awk '{printf "%.0f MB", $1 / 1e6}')"
 
@@ -90,12 +95,15 @@ docker run -d --name "$run-s3" --network "$run-inside" --network-alias s3 -p 127
   -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=ring-test adobe/s3mock >/dev/null
 wait_for 60 "S3 starts" curl -fs "http://127.0.0.1:$(port s3 9090)/ring-test?list-type=2"
 keys=(-e "RING_LIVEKIT_API_KEY=$key" -e "RING_LIVEKIT_API_SECRET=$secret")
-pod ring --network "$run-inside" --network-alias ring -p 127.0.0.1::8081 "${keys[@]}" \
-  -e RING_MEDIA_SECRET=test-media-secret-test "$client" ring-server
-start ring
-ring=http://127.0.0.1:$(port ring 8081)
 said() { curl -fs "$ring/test/said"; }
-wait_for 20 "the stand-in for ring-server starts" said
+ring_server() {
+  pod ring --network "$run-inside" --network-alias ring -p 127.0.0.1::8081 "${keys[@]}" \
+    -e RING_MEDIA_SECRET=test-media-secret-test "$client" ring-server
+  start ring
+  ring=http://127.0.0.1:$(port ring 8081)
+  wait_for 20 "the stand-in for ring-server starts" said
+}
+ring_server
 
 livekit() { # number: starts a LiveKit copy. Its public address ends in 10 + number.
   pod "livekit-$1" --network "$run-inside" --network-alias livekit --network-alias "livekit-$1" \
@@ -142,6 +150,7 @@ hosted() { # ring: "node turn-addresses", asked by somebody outside
 host_of() { # ring: which of our LiveKit copies has the call
   local node
   node=$(hosted "$1" | cut -d' ' -f1)
+  [ -n "$node" ] || return 1
   for n in 1 2 3 4 5 6 7 8 9; do
     docker inspect "$run-livekit-$n" >/dev/null 2>&1 || continue
     if [ "$(node_of $n)" = "$node" ]; then echo $n; return 0; fi
@@ -157,16 +166,39 @@ gap() { # ring-name, other: the longest time the other one was not heard, in ten
   log "$1" | sed -n "s/.*total: heard $2 for .* longest gap \([0-9]*\)\.\([0-9]\) s.*/\1\2/p" |
     sed 's/^0*\(.\)/\1/'
 }
+no_gap() { # ring, name, other
+  local longest
+  longest=$(gap "$1-$2" "$3")
+  if [ -n "$longest" ] && [ "$longest" -le 5 ]; then
+    ok "$2 heard $3 all the time (longest gap $longest tenths of a second)"
+  else
+    bad "$2 did not hear $3 for ${longest:-?} tenths of a second"
+  fi
+}
 usage() {
   docker stats --no-stream --format '    {{.Name}} {{.MemUsage}} {{.CPUPerc}}' |
     grep -E 'livekit|media' | sed "s/$run-//"
 }
-recording() { # copy, ring, hz…: what is in the finished recording, made a WAV by that copy
+recording() { # copy, ring, least seconds, longest gap, hz…: what is in the finished recording
   curl -fs -X POST "$ring/test/convert/$(worker_of "$1")/$2"
-  wait_for 30 "the recording of $2 becomes a WAV" sh -c "curl -fs $ring/test/said | grep -q 'converted/$2.wav'"
-  docker run --rm --network "$run-inside" "$client" listen \
-    "http://s3:9090/ring-test/test/converted/$2.wav" "${@:3}"
+  wait_for 60 "the recording of $2 becomes a WAV" converted "$2" || return 1
+  local result heard hole
+  result=$(docker run --rm --network "$run-inside" "$client" listen \
+    "http://s3:9090/ring-test/test/converted/$2.wav" "${@:5}" 2>&1)
+  echo "  in the recording:"
+  echo "$result" | sed 's/^/    /'
+  for hz in "${@:5}"; do
+    heard=$(echo "$result" | sed -n "s/^$hz Hz: \([0-9]*\)\..*/\1/p")
+    hole=$(echo "$result" | sed -n "s/^$hz Hz: .* longest gap \([0-9]*\)\..*/\1/p")
+    [ "$3" -gt 0 ] || continue # only to see what is there
+    if [ "${heard:-0}" -ge "$3" ] && [ "${hole:-9999}" -le "$4" ]; then
+      ok "$hz Hz is in it for at least $3 s, without a gap of more than $4 s"
+    else
+      bad "$hz Hz should be in it for at least $3 s, without a gap of more than $4 s"
+    fi
+  done
 }
+converted() { said | grep -q "converted/$1.wav"; }
 finished() { said | grep -q "\"recording.finished\",\"ringid\":\"$1\""; }
 
 livekit 1
@@ -214,7 +246,7 @@ recording_part() {
   stop_recording 2 rec
   wait_for 60 "the recording is finished" finished rec
   said | grep 'recording.finished' | grep '"rec"' | sed 's/^/    /'
-  recording 2 rec 500 900 | sed 's/^/    /'
+  recording 2 rec 45 0 500 900
   local left
   left=$(curl -fs "http://127.0.0.1:$(port s3 9090)/ring-test?list-type=2&prefix=test/pieces/" | grep -c '<Key>' || true)
   if [ "$left" = 0 ]; then ok "no pieces are left"; else bad "pieces are left"; fi
@@ -237,7 +269,37 @@ orphaned() {
   media 2
   curl -fs -X POST "$ring/test/finish/$(worker_of 2)/orphaned"
   wait_for 60 "the recording is finished" finished orphaned && ok "the recording is finished"
-  recording 2 orphaned 500 900 | sed 's/^/    /'
+  recording 2 orphaned 8 0 500 900
+}
+
+# ── ring-server is away for half a minute ─────────────────────────────────────────────────────────
+server_away() {
+  say "server_away: ring-server is killed during a call and comes back after 30 s with nothing kept"
+  person away a 500 75
+  person away b 900 60
+  wait_for 15 "a hears b" hears away-a b
+  record 1 away
+  sleep 5
+  docker rm -f "$run-ring" >/dev/null
+  sleep 5
+  if ready media-1; then bad "ring-media is still ready"; else ok "ring-media is not ready without it"; fi
+  sleep 25
+  ring_server
+  wait_for 30 "ring-media connects again" ready media-1 && ok "ring-media 1 connected again"
+  wait_for 30 "ring-media connects again" ready media-2 && ok "ring-media 2 connected again"
+  # Its hello names the call it still records.
+  if said | grep "$(worker_of 1)" | grep -q '"active_rings":\["away"\]'; then
+    ok "ring-server hears which call it has"
+  else
+    bad "ring-server does not hear which call it has"
+  fi
+  wait_for 60 "the call ends" stopped away-a
+  no_gap away a b
+  no_gap away b a
+  people away
+  stop_recording 1 away
+  wait_for 60 "the recording is finished" finished away && ok "the recording is finished"
+  recording 1 away 45 0 500
 }
 
 # ── An update during a call ───────────────────────────────────────────────────────────────────────
@@ -272,19 +334,12 @@ update() {
     ok "somebody who joins the first call now is heard"
   wait_for 90 "the first call ends" stopped old-a
   wait_for 90 "the first call ends" stopped old-b
-  for pair in "a b" "b a"; do
-    local longest
-    longest=$(gap "old-${pair% *}" "${pair#* }")
-    if [ -n "$longest" ] && [ "$longest" -le 5 ]; then
-      ok "${pair% *} heard ${pair#* } all the time (longest gap $longest tenths of a second)"
-    else
-      bad "${pair% *} did not hear ${pair#* } for ${longest:-?} tenths of a second"
-    fi
-  done
+  no_gap old a b
+  no_gap old b a
   people old
   stop_recording 1 old
   wait_for 60 "the recording of the first call is finished" finished old
-  recording 3 old 500 900 | sed 's/^/    /'
+  recording 3 old 80 0 500 900
   wait_for 60 "ring-media 1 ends after its call" stopped media-1 && ok "ring-media 1 ended after its call"
   wait_for 60 "LiveKit $host ends after its call" stopped "livekit-$host" &&
     ok "LiveKit $host ended after its call"
@@ -313,7 +368,7 @@ killed() {
   people killed
   stop_recording "$worker" killed
   wait_for 60 "the recording is finished" finished killed
-  recording "$worker" killed 500 900 | sed 's/^/    /'
+  recording "$worker" killed 0 9998 500 900
   livekit "$host"
 }
 
@@ -349,7 +404,7 @@ valkey_part() { # ring, command…
   people "$1"
   stop_recording "$worker" "$1"
   wait_for 60 "the recording is finished" finished "$1"
-  recording "$worker" "$1" 500 900 1300 | sed 's/^/    /'
+  recording "$worker" "$1" 0 9998 500 900 1300
 }
 media_copy() { # a ring-media copy that is ready
   for n in 1 2 3; do
@@ -357,18 +412,15 @@ media_copy() { # a ring-media copy that is ready
   done
 }
 
-server() {
-  say "server: ring-server's own two copies"
-  if deploy/pods/api-test/run.sh "$image"; then ok "the API test"; else bad "the API test"; fi
-}
-
+# From here on a failure is counted, and the rest is still tested.
+set +e
 for part in $parts; do
   case "$part" in
     recording) recording_part ;;
-    hear | orphaned | update | killed | emptied | restarted | server) "$part" ;;
+    hear | orphaned | server_away | update | killed | emptied | restarted) "$part" ;;
     *) echo "no part is called $part" && exit 2 ;;
   esac
 done
 
-say "done, $failures failed"
-[ "$failures" -eq 0 ]
+say "done: $checked checks passed, $failures failed"
+[ "$failures" -eq 0 ] && [ "$checked" -gt 0 ]
