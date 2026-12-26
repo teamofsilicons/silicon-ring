@@ -111,3 +111,9 @@ jobs:
 
       - name: Media worker
         run: cargo test --locked -p silicon-ring-media
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          rustup component add clippy
+          cargo clippy --locked -p silicon-ring-media --all-targets -- -D warnings
