@@ -1,73 +1,31 @@
+# Checks every backend pull request and every merge to main with the shared infrastructure workflows.
 name: Backend
 
-# Builds the image that runs in pods and tests it: every API call, a server that is killed in the middle of work, and real
-# calls while copies are replaced. Only for changes that end up in that image or in its tests.
-
 on:
+  pull_request:
   push:
     branches: [main]
-    paths: &paths
-      - "crates/ring-server/**"
-      - "crates/ring-media/**"
-      - "crates/ring-move-data/**"
-      - "crates/ring-proto/**"
-      - "docs/interface.md"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "deploy/pod.yaml"
-      - "deploy/pods/**"
-      - "!deploy/pods/**/*.md"
-      - ".github/workflows/backend.yml"
-  # A draft is not tested yet; it is when it becomes ready for review.
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: *paths
-  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
-# A new push replaces the test of a pull request. On main, every change is tested to its end.
+# Pull requests keep only their newest check. Merges to main run one deploy workflow at a time.
 concurrency:
-  group: backend-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: true
+  group: backend-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Image and its tests
-    if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+  check:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/check.yml@main
 
-      - uses: docker/setup-buildx-action@v4
-
-      # Each step of the Dockerfile is built again only when something in it changed.
-      - name: The test client's image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          target: pod-call
-          tags: ring-pod-call
-          load: true
-          cache-from: type=gha,scope=pod-call
-          cache-to: type=gha,scope=pod-call,mode=max
-
-      - name: The image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          tags: ring
-          load: true
-          cache-from: type=gha,scope=image
-          cache-to: type=gha,scope=image,mode=max
-
-      - name: All backend tests
-        env:
-          CLIENT: ring-pod-call
-        run: deploy/pods/test.sh ring
+  deploy:
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
+      statuses: read
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/deploy.yml@main
+    secrets:
+      aws_account: ${{ secrets.SILICON_AWS_ACCOUNT }}
