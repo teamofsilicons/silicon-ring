@@ -1,14 +1,16 @@
-Next: read Saket's Mac compile/API/move result, then fix only errors it proves.
+Next: correct the proven API, restart, and move-test fixtures, then rerun the Saket's Mac job.
 
 # Ring pod takeover
 
-Branch `next/pods` is clean at `3748cd7`. The handover says the first server compile has not
-completed yet and no API or move test has run against the real server. The remote job is queued
-through `silicon-github/other-mac.sh` as required.
+Branch `next/pods` is clean after the takeover status commits. Saket's Mac compiled the server,
+ran API, restart, and move-data tests, and found only test-fixture failures so far. The remote job
+was run through `silicon-github/other-mac.sh` as required.
 
-The current GitHub server/move job for `51884508952` failed while its media/image job is still
-running. The failed-job log is not available until the run ends, so its cause is not assumed here.
-No live address or real data is used by the pod tests. The working scope is the server compile,
+The current GitHub server/move job for `51884508952` failed while its media/image job was still
+running. The server job's Saket result has now identified invalid UUID and stranger fixtures, a
+voicemail capability header omission, a WebSocket scan assumption, a restart transcript listener,
+and an unsupported settings idempotency check. No live address or real data is used by the pod tests.
+The working scope is the server compile,
 API/restart test, move-data test, Rust tests, finished image, and the branch pipeline with
 deployment disabled.
 
