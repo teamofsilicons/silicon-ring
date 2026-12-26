@@ -288,6 +288,7 @@ def two_people_call():
         ready or [[m["type"] for m in worker.messages[-8:]] for worker in W.media],
     ):
         check("and can be played from storage", fetch(ready.json["url"]) == (200, b"recorded sound"), ready.json["url"].split("?")[0])
+        plays_as_wav("the recording", "/v1/calls/{ringid}/recording", "url", W.ada, ringid=call)
         status("a recording that is not archived", ring("POST", "/v1/calls/{ringid}/recording/restore", W.ada, ringid=call), 200)
     listed = ring("GET", "/v1/calls", W.bob, query="?limit=1&direction=incoming")
     status("list calls", listed, 200)
@@ -396,6 +397,7 @@ def voicemail():
     status("open it", one, 200)
     url = one.json.get("audio_url") or one.json.get("url")
     check("it plays from storage", url and fetch(url) == (200, b"spoken voicemail"), one)
+    plays_as_wav("the voicemail", "/v1/voicemails/{id}", "audio_url", W.ada, id=vm)
     for method, body in (("GET", None), ("PATCH", {"read": True}), ("DELETE", None)):
         status(f"somebody else: {method} voicemail", ring(method, "/v1/voicemails/{id}", W.eve, body, id=vm), 403, 404)
     status("mark it read", ring("PATCH", "/v1/voicemails/{id}", W.ada, {"read": True}, id=vm), 200)
@@ -467,6 +469,82 @@ def webhooks():
     check("a media worker needs the secret", refused.status == 401, refused.status)
 
 
+def plays_as_wav(what, route, field, who, **ids):
+    """Apps from before Ring stored compressed sound don't say that they play it, and get a WAV made for them."""
+    made = lambda: sum(m.count("audio.convert") for m in W.media)  # noqa: E731
+    before = made()
+    url = until(lambda: (ring("GET", route, who, **ids).json or {}).get(field), 10)
+    check(f"{what} plays in an older app, as WAV", url and ".wav" in url and fetch(url) == (200, b"the same as WAV"), url)
+    url = (ring("GET", route, who, **ids).json or {}).get(field)
+    check(f"{what} is there at once the next time, made once", url and made() == before + 1, (url, made() - before))
+
+
+def everywhere(who, headers=None):
+    """What every copy answers this sign-in."""
+    return {ring("GET", "/v1/me", who, copy=copy, headers=headers).status for copy in range(len(COPIES))}
+
+
+def ended_at_accounts():
+    """Accounts tells Ring that a sign-in, an access or a whole account is over."""
+    about = lambda who, **more: {"uuid": who.uuid, "membership_id": f"ring:{who.uuid}", **more}  # noqa: E731
+    keyed, other = Person("si:rekeyed", "server"), Person("si:rekeyed", "laptop")
+    live = keyed.listen(1)
+    message = ("membership.signed_out", about(keyed, reason="stk_rotated"), "evt_new_key")
+    status("a sign-out that was somewhere else", accounts_event(*message[:2]), 204)
+    check("ends nothing here", everywhere(keyed) == {200})
+    control(8090, {"end": keyed.uuid})
+    control(8090, {"down": True})
+    status("a new key, while Accounts does not answer: the message has to come again", accounts_event(*message, copy=0), 503)
+    control(8090, {"down": False})
+    status("it comes again, to the other copy", accounts_event(*message, copy=1), 204)
+    check("every old sign-in is over at every copy", everywhere(keyed) | everywhere(other) == {401})
+    check("and so is the live connection", live.wait_closed() == 4401, live.closed)
+    status("the message comes twice", accounts_event(*message, copy=0), 204)
+    check("a sign-in with the new key works", everywhere(Person("si:rekeyed", "server")) == {200})
+
+    caller, removed, closed = Person("c:caller", "phone", "ios"), Person("c:removed", "phone", "ios"), Person("c:closed", "phone", "ios")
+    hears = {who: who.listen(copy) for copy, who in enumerate((caller, removed, closed))}
+    call = ring("POST", "/v1/calls", caller, {"to": "c:removed"}).json["call"]["ringid"]
+    joins(call, caller.sound)
+    ring("POST", "/v1/calls/{ringid}/accept", removed, {}, ringid=call)
+    ring("POST", "/v1/calls/{ringid}/invite", caller, {"to": "c:closed"}, ringid=call)
+    ring("POST", "/v1/calls/{ringid}/accept", closed, {}, ringid=call)
+    for who in (removed, closed):
+        joins(call, who.sound)
+    now = lambda: ring("GET", "/v1/calls/{ringid}", caller, ringid=call).json  # noqa: E731
+    on_it = lambda: sorted(p["account"]["id"] for p in now()["participants"] if p["state"] == "joined")  # noqa: E731
+    out = lambda who: control(8092)["removed"].count([call, who.sound])  # noqa: E731
+    check("three people are on a call", on_it() == ["c:caller", "c:closed", "c:removed"], now())
+    status("one of them loses access", accounts_event("membership.access_removed", about(removed)), 204)
+    check("signed out at every copy", everywhere(removed) == {401})
+    check("no live connection either", hears[removed].wait_closed() == 4401, hears[removed].closed)
+    check("off the call, which goes on", on_it() == ["c:caller", "c:closed"] and now()["state"] == "active", now())
+    check("and out of the room", until(lambda: out(removed)) == 1, control(8092)["removed"])
+    joins(call, removed.sound)
+    check("coming back with the token from before does not help", until(lambda: out(removed) == 2), control(8092)["removed"])
+    status("another one closes the account", accounts_event("account.deleted", about(closed)), 204)
+    # The deletion is stored before Ring says 204, and carried out right after.
+    check("signed out at every copy too", until(lambda: everywhere(closed) == {401}), everywhere(closed))
+    check("its live connection closes", hears[closed].wait_closed() == 4401, hears[closed].closed)
+    check("its sound leaves the room", until(lambda: out(closed)), control(8092)["removed"])
+    check("the call ends, because nobody else is left", hears[caller].wait("call.ended") and now()["state"] == "ended", now())
+    check("the one who called stays signed in", everywhere(caller) == {200})
+
+    web, phone = control(8090, {"interface": "c:reader"}), control(8090, {"interface": "c:reader"})
+    shown = {"X-Ring-Device": "reader-web-1"}, {"X-Ring-Device": "reader-phone-1"}
+    check("an app that shows Ring signs in twice", everywhere(web["token"], shown[0]) | everywhere(phone["token"], shown[1]) == {200})
+    address = COPIES[0].replace("http", "ws") + "/v1/ws"
+    sockets = [Socket(address, web["token"], shown[0]), Socket(address, phone["token"], shown[1])]
+    check("with a live connection each", all(s.wait("ready") for s in sockets), [s.status for s in sockets])
+    control(8090, {"end": web["sign_in"]})
+    ended = {"uuid": web["uuid"], "membership_id": f"ring:{web['uuid']}", "reason": "app_revoked"}
+    status("one of the two is signed out", accounts_event("membership.signed_out", ended), 204)
+    check("it is over at once at every copy", everywhere(web["token"], shown[0]) == {401})
+    check("both connect again", [s.wait_closed() for s in sockets] == [4401, 4401], [s.closed for s in sockets])
+    check("the ended one can't", Socket(address, web["token"], shown[0]).status == 401)
+    check("the other one can", Socket(address, phone["token"], shown[1]).wait("ready") and everywhere(phone["token"], shown[1]) == {200})
+
+
 def signing_out():
     guest = Person("c:guest", "Guest's phone", "ios")
     status("sign out", ring("DELETE", "/v1/session", guest, copy=0), 200, 204)
@@ -482,6 +560,9 @@ def signing_out():
 
 def without_sign_in(routes):
     for method, route in routes:
+        if route == "/v1/ws":
+            refused = Socket(COPIES[0].replace("http", "ws") + route, None)
+            check("without a sign-in: GET /v1/ws (401)", refused.status == 401, refused.status)
         if route in PUBLIC | OWN_CHECK or route == "/v1/ws" or route.startswith("/v1/auth/") or route.startswith("/internal/"):
             continue
         path = re.sub(r"\{\w+\}", "x", route)
@@ -514,7 +595,7 @@ def main():
     check("two media workers connect", all(m.status == 101 for m in W.media))
     for part in (
         health, sign_in, website_sign_in, me_and_devices, people, preferences, two_people_call, one_key_one_call,
-        nobody_answers, silicon_calls, voicemail, notifications, webhooks, signing_out, lambda: without_sign_in(routes),
+        nobody_answers, silicon_calls, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
         nobody_answered, too_many,
     ):  # fmt: skip
         print(f"- {part.__name__.replace('_', ' ').replace('<lambda>', 'without sign in')}", flush=True)

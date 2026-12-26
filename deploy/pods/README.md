@@ -163,7 +163,7 @@ everything on to the old one.
   workflow and does not block the required gate.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
-`.github/workflows/pod.yml` does all of it for the branch `next/pods`.
+`.github/workflows/pod.yml` does all of it when it is started by hand (Actions, Pod, Run workflow).
 
 ## Moving today's data
 

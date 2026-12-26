@@ -112,8 +112,8 @@ class Socket:
         key = base64.b64encode(os.urandom(16)).decode()
         lines = [
             f"GET {parts.path} HTTP/1.1", f"Host: {parts.netloc}", "Upgrade: websocket", "Connection: Upgrade",
-            f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13", f"Authorization: Bearer {token}",
-            *(f"{k}: {v}" for k, v in (headers or {}).items()), "", "",
+            f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13",
+            *([f"Authorization: Bearer {token}"] if token else []), *(f"{k}: {v}" for k, v in (headers or {}).items()), "", "",
         ]  # fmt: skip
         self.raw.sendall("\r\n".join(lines).encode())
         self.file = self.raw.makefile("rb")
@@ -235,6 +235,9 @@ class Media(Socket):
                     "type": "recording.finished", "ringid": message["ringid"], "s3_key": start["s3_key"],
                     "duration_ms": 4200, "error": None,
                 })  # fmt: skip
+        elif kind == "audio.convert":
+            store(message["to_key"], b"the same as WAV", "audio/wav")
+            self.send({"type": "audio.converted", "to_key": message["to_key"], "error": None})
         elif kind == "voicemail.synthesize":
             store(message["s3_key"], b"spoken voicemail")
             self.finish_voicemail(message, None)
@@ -246,8 +249,8 @@ class Media(Socket):
         })  # fmt: skip
 
 
-def store(key, data):
-    request = urllib.request.Request(f"{S3_BUCKET_URL}/{key}", data, {"Content-Type": "audio/mp4"}, method="PUT")
+def store(key, data, kind="audio/mp4"):
+    request = urllib.request.Request(f"{S3_BUCKET_URL}/{key}", data, {"Content-Type": kind}, method="PUT")
     urllib.request.urlopen(request, timeout=10).read()
 
 
@@ -287,9 +290,10 @@ def joins(room, identity):
 
 
 def accounts_event(kind, data, event_id=None, secret=ACCOUNTS_WEBHOOK_SECRET, copy=None):
+    moment = time.time()  # to the millisecond: whoever signed in after it stays signed in
     body = json.dumps({
         "event_id": event_id or f"evt_{time.time_ns()}", "type": kind, "app_id": "ring", "silicon": None,
-        "occurred_at": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "data": data,
+        "occurred_at": time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(moment)) + f"{int(moment * 1000) % 1000:03}Z", "data": data,
     }).encode()  # fmt: skip
     now = str(int(time.time()))
     signature = hmac.new(secret.encode(), now.encode() + b"." + body, hashlib.sha256).hexdigest()

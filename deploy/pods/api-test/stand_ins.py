@@ -5,7 +5,8 @@ them, through /control on each port:
 
   GET  /control            what was received (sign-ins, repeated refresh tokens, tings, rooms)
   POST /control            {"join": [room, identity]}, {"leave": [room, identity]}, {"down": true} (answer 503),
-                           {"slow": seconds}, {"lose_answers": 1} (renew a sign-in, but never answer)
+                           {"slow": seconds}, {"lose_answers": 1} (renew a sign-in, but never answer),
+                           {"end": uuid or sign-in number}, {"interface": account id} (answers with its token)
 
 A refresh token used twice ends the sign-in and is counted, exactly like the real Accounts."""
 
@@ -88,7 +89,7 @@ def access_token(uuid, family):
         "iss": ISSUER, "aud": APP, "sub": uuid, "iat": now, "nbf": now, "exp": now + 900,
         "jti": f"{family}-{time.time_ns()}", "client_id": APP, "token_type": "access_token",
         "kind": account_json(uuid)["kind"], "id": S.accounts[uuid], "scope": "profile",
-        "membership_id": f"{APP}:{uuid}", "fam": family,
+        "mid": f"{APP}:{uuid}", "fid": family,
     }  # fmt: skip
     head = b64(json.dumps(header).encode()) + "." + b64(json.dumps(claims).encode())
     return head + "." + b64(ed25519.sign(SEED, head.encode()))
@@ -122,7 +123,7 @@ def family_of(token):
         return token.split("_")[1] if token.count("_") == 2 else None
     try:
         body = token.split(".")[1]
-        return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["fam"]
+        return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))["fid"]
     except (IndexError, ValueError, KeyError):
         return None
 
@@ -174,6 +175,14 @@ class Handler(BaseHTTPRequestHandler):
                 if "leave" in change:
                     room, identity = change["leave"]
                     S.rooms.get(room, {}).pop(identity, None)
+                if "interface" in change:  # somebody signs in to an app that shows Ring
+                    uuid = S.account(change["interface"])
+                    family = new_family(uuid)
+                    return self.answer(200, {"token": access_token(uuid, family), "sign_in": family, "uuid": uuid})
+                if "end" in change:  # one sign-in by its number, or all of an account by its uuid
+                    for number, family in S.families.items():
+                        if change["end"] in (number, family["uuid"]):
+                            family["live"] = False
                 S.down[port] = change.get("down", S.down[port])
                 S.slow[port] = change.get("slow", S.slow[port])
                 S.lose_answers = change.get("lose_answers", S.lose_answers)
