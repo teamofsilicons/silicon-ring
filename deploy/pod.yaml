@@ -102,7 +102,9 @@ env:
   RING_DATABASE_CONNECTIONS: How many connections it opens to Postgres, default 5
   SILICON_RING_BACKEND_URL: Ring's own address, where web sign-in returns to
   SILICON_RING_URL: The site people open; its pages may call the server from the browser
-  SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
+  # Always Accounts' public address, never one inside the cluster: Ring remembers which Accounts a
+  # sign-in came from, and `migrate` with another address signs everybody out (until it is put back).
+  SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers, https://backend.accounts.teamofsilicons.com
   SILICON_ACCOUNTS_URL: Accounts' sign-in page, only when Accounts does not name it itself
   SILICON_TING_BACKEND_URL: Where Ting answers
   RING_ALLOWED_ORIGINS: More websites whose pages may call the server, separated by commas

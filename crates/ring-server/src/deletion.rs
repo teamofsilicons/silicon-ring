@@ -810,7 +810,7 @@ mod tests {
     }
 
     async fn delete(test: &TestDb, uuid: &str) -> crate::db::Tx {
-        let app = crate::app::testing::app(test.db.clone());
+        let app = crate::app::testing::app(test.db.clone()).await;
         let mut tx = test.db.begin().await.unwrap();
         let removed = delete_data(&app, &mut tx, uuid, Initiator::User, 200)
             .await
@@ -841,7 +841,12 @@ mod tests {
         assert_eq!(voicemail, None);
         assert_eq!(
             queued(&mut c).await,
-            ["p/voicemail/vm_1.m4a", "p/voicemail/vm_1.wav"].map(|key| key.to_string())
+            [
+                "p/playback/vm_1.wav",
+                "p/voicemail/vm_1.m4a",
+                "p/voicemail/vm_1.wav"
+            ]
+            .map(|key| key.to_string())
         );
 
         // Never finished: its pieces go all the same, and so does a file that comes later.

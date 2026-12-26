@@ -51,12 +51,12 @@ pub mod testing {
 
     /// A copy of the server on this database, with made-up settings and no other service to reach.
     /// Several on one database are several copies.
-    pub async fn app(db: Db) -> AppState {
-        with(db, |_| {}).await
+    pub fn app(db: Db) -> AppState {
+        with(db, |_| {})
     }
 
     /// `app`, with its settings changed first.
-    pub async fn with(db: Db, change: impl FnOnce(&mut Config)) -> AppState {
+    pub fn with(db: Db, change: impl FnOnce(&mut Config)) -> AppState {
         let mut config = Config::for_tests();
         change(&mut config);
         Arc::new(App {

@@ -767,6 +767,8 @@ pub fn spawn_revoke(app: &AppState, token: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn a_photo_saved_at_the_old_address_is_read_at_the_new_one() {
@@ -782,5 +784,167 @@ mod tests {
         ] {
             assert_eq!(photo_url(other.to_string(), now), other);
         }
+    }
+
+    /// What Accounts knows of one sign-in. Like the real one, it repeats its answer to a refresh that
+    /// comes again with the same key, and ends the sign-in when a spent token comes with another key.
+    #[derive(Default)]
+    struct SignIn {
+        current: String,
+        /// key -> (the token it came with, the token that followed)
+        answers: HashMap<String, (String, String)>,
+        ended: bool,
+        /// Rotates, but answers with an error, as if the answer got lost.
+        lose_answers: bool,
+        /// Repeats an answer only when its access token is over.
+        repeat_late: bool,
+    }
+
+    type Shared = Arc<Mutex<SignIn>>;
+
+    async fn token(
+        axum::extract::State(sign_in): axum::extract::State<Shared>,
+        headers: axum::http::HeaderMap,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let form: HashMap<String, String> =
+            url::form_urlencoded::parse(&body).into_owned().collect();
+        let sent = form["refresh_token"].clone();
+        let key = headers["idempotency-key"].to_str().unwrap().to_string();
+        let over = || {
+            let body = json!({"error": "invalid_grant", "error_description": "over"});
+            (axum::http::StatusCode::BAD_REQUEST, axum::Json(body)).into_response()
+        };
+        let mut s = sign_in.lock().unwrap();
+        if s.ended {
+            return over();
+        }
+        let (next, expires_in) = match s.answers.get(&key) {
+            Some((token, next)) if *token == sent => {
+                (next.clone(), if s.repeat_late { 0 } else { 1800 })
+            }
+            _ if sent == s.current => {
+                let next = format!("sar_{}", s.answers.len() + 1);
+                s.answers.insert(key, (sent, next.clone()));
+                s.current = next.clone();
+                (next, 1800)
+            }
+            _ => {
+                s.ended = true;
+                return over();
+            }
+        };
+        if s.lose_answers {
+            let body = json!({"error": {"code": "internal", "message": "lost"}});
+            return (axum::http::StatusCode::BAD_GATEWAY, axum::Json(body)).into_response();
+        }
+        axum::Json(json!({
+            "access_token": format!("access for {next}, {expires_in} s"),
+            "expires_in": expires_in,
+            "refresh_token": next,
+        }))
+        .into_response()
+    }
+
+    /// Two copies of the server on one database, with one device signed in at a stand-in for Accounts.
+    async fn two_copies(test: &crate::db::testing::TestDb) -> (Shared, AppState, AppState) {
+        let sign_in: Shared = Arc::new(Mutex::new(SignIn {
+            current: "sar_0".into(),
+            ..Default::default()
+        }));
+        let router = axum::Router::new()
+            .route("/v1/oauth/token", axum::routing::post(token))
+            .with_state(sign_in.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let copy = |db| crate::app::testing::with(db, |config| config.accounts_url = url.clone());
+        let one = copy(test.db.clone());
+        let two = copy(crate::db::Db::new(&test.url, 5).unwrap());
+        let mut conn = test.db.conn().await.unwrap();
+        exec!(
+            conn,
+            "INSERT INTO accounts (uuid, id, kind, updated_at) VALUES ('someone', 'si:someone', 'silicon', 1)"
+        )
+        .unwrap();
+        exec!(
+            conn,
+            "INSERT INTO sessions (device_id, token_hash, account_uuid, created_at, last_seen_at, expires_at, refresh_sealed, signed_in_at)
+             VALUES ('dev', 'hash', 'someone', 1, 1, $1, $2, 1)",
+            i64::MAX,
+            seal_refresh(&one, "dev", "sar_0")
+        )
+        .unwrap();
+        (sign_in, one, two)
+    }
+
+    async fn stored(app: &AppState) -> String {
+        HeldToken::read(app, "dev").await.unwrap().unwrap().token
+    }
+
+    #[tokio::test]
+    async fn copies_never_spend_a_refresh_token_twice() {
+        let Some(test) = crate::db::testing::database().await else {
+            return;
+        };
+        let (sign_in, one, two) = two_copies(&test).await;
+        let mut asked = tokio::task::JoinSet::new();
+        for n in 0..12 {
+            let app = if n % 2 == 0 { one.clone() } else { two.clone() };
+            asked.spawn(async move { fresh_access_token(&app, "dev").await });
+        }
+        while let Some(answer) = asked.join_next().await {
+            answer.unwrap().unwrap();
+        }
+        assert!(!sign_in.lock().unwrap().ended);
+        assert_eq!(sign_in.lock().unwrap().answers.len(), 12);
+        assert_eq!(stored(&one).await, "sar_12");
+        two.db.close().await;
+        test.remove().await;
+    }
+
+    #[tokio::test]
+    async fn a_refresh_whose_answer_got_lost_is_repeated() {
+        let Some(test) = crate::db::testing::database().await else {
+            return;
+        };
+        let (sign_in, one, two) = two_copies(&test).await;
+        sign_in.lock().unwrap().lose_answers = true;
+        assert!(fresh_access_token(&one, "dev").await.is_err());
+        // Accounts has gone on to the next token, which nobody here knows.
+        assert_eq!(sign_in.lock().unwrap().current, "sar_1");
+        assert_eq!(stored(&two).await, "sar_0");
+        sign_in.lock().unwrap().lose_answers = false;
+        let access = fresh_access_token(&two, "dev").await.unwrap();
+        assert_eq!(access.expose(), "access for sar_1, 1800 s");
+        assert_eq!(stored(&one).await, "sar_1");
+        // The next one is a new refresh with a key of its own.
+        fresh_access_token(&one, "dev").await.unwrap();
+        assert_eq!(stored(&two).await, "sar_2");
+        assert!(!sign_in.lock().unwrap().ended);
+        two.db.close().await;
+        test.remove().await;
+    }
+
+    #[tokio::test]
+    async fn a_repeated_answer_that_is_over_is_stored_and_refreshed() {
+        let Some(test) = crate::db::testing::database().await else {
+            return;
+        };
+        let (sign_in, one, two) = two_copies(&test).await;
+        sign_in.lock().unwrap().lose_answers = true;
+        assert!(fresh_access_token(&one, "dev").await.is_err());
+        {
+            let mut s = sign_in.lock().unwrap();
+            s.lose_answers = false;
+            s.repeat_late = true;
+        }
+        let access = fresh_access_token(&two, "dev").await.unwrap();
+        assert_eq!(access.expose(), "access for sar_2, 1800 s");
+        assert_eq!(stored(&one).await, "sar_2");
+        assert!(!sign_in.lock().unwrap().ended);
+        two.db.close().await;
+        test.remove().await;
     }
 }
