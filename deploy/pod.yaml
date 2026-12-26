@@ -12,10 +12,13 @@
 # has its own.
 name: ring
 group: app
-host: backend.ring.teamofsilicons.com     # its /rtc and /rtc/* go to LiveKit's port 7880, all else to 8080
+host: backend.ring.teamofsilicons.com
 serve: ["/ring-server", "serve"]
 migrate: ["/ring-server", "migrate"]
-port: 8080                                # 8081 is only for our own pods: see `workers`
+port: 8080
+inner_ports: [8081]                       # only for Ring's own pods, as ring:8081: ring-media's socket
+                                          # and LiveKit's webhook
+paths: [{ path: /rtc, worker: livekit, port: 7880 }]
 
 needs:
   postgres: true
@@ -44,15 +47,19 @@ needs:
       # copy of what was said.
   udp: ["7882-7892", 3478]                # LiveKit: sound and video, and TURN
   tcp: [7881]                             # LiveKit: sound and video where UDP is blocked
-  # These three go straight from people's devices to the server that has their call, not through the
-  # load balancer. LiveKit tells the devices that server's own public address.
+  # These go straight from people's devices to the server that has their call, not through the load
+  # balancer. LiveKit tells the devices that server's own public address, which it finds out itself
+  # when it starts (deploy/pods/livekit.yaml).
 
 workers:
-  # Sound and video between the people on a call. One copy per call server, because it takes the
-  # server's own ports (the host's network). A call stays on the copy it started on.
+  # Sound and video between the people on a call. It gets ports of the call server with the same
+  # numbers (needs.udp and needs.tcp), so there is one copy per call server. A call stays on the copy
+  # it started on.
   - name: livekit
     command: ["/livekit-server", "--config", "/etc/livekit.yaml"]
     calls_server: true
+    public_ports: true
+    inner_ports: [7880]                   # for Ring's own pods, as ring-livekit:7880
     update: start_first                   # NEVER stop_first: that would end every running call
     size: { cpu: 1000m, memory: 512Mi, memory_limit: 2Gi, tmp: 16Mi }
     scale: { min: 1, max: 1 }             # per call server: one server normally, two during an update
@@ -82,7 +89,10 @@ workers:
     scale: { min: 1, max: 4, cpu_percent: 60 }
     health: true
     stop_seconds: 18000                   # approved like LiveKit's; RING_MEDIA_DRAIN_SECONDS is shorter
-    secrets: [RING_MEDIA_SECRET, OPENAI_API_KEY, DEEPGRAM_API_KEY]
+    secrets:
+      RING_MEDIA_SECRET: RING_MEDIA_SECRET
+      OPENAI_API_KEY: OPENAI_API_KEY
+      DEEPGRAM_API_KEY: DEEPGRAM_API_KEY
 
 env:
   RUST_LOG: What is logged, default info
@@ -117,6 +127,8 @@ env:
   RING_MEDIA_HEALTH_BIND: Where /healthz and /readyz answer, default 0.0.0.0:8080
   # LiveKit, which reads these besides /etc/livekit.yaml. That file expects ring-server's inner port
   # at http://ring:8081.
+  NODE_IP: The call server's public address, only with LIVEKIT_RTC_USE_EXTERNAL_IP=false
+  LIVEKIT_RTC_USE_EXTERNAL_IP: false when NODE_IP gives the address, else LiveKit asks STUN servers for it
   LIVEKIT_REDIS_ADDRESS: Valkey as host:port
   LIVEKIT_REDIS_USE_TLS: Whether Valkey wants TLS, true or false
   LIVEKIT_REDIS_USERNAME: The user at Valkey
@@ -149,9 +161,11 @@ optional:
   - RING_MEDIA_DRAIN_SECONDS
   - RING_MEDIA_SCRATCH_DIR
   - RING_MEDIA_HEALTH_BIND
+  - NODE_IP
+  - LIVEKIT_RTC_USE_EXTERNAL_IP
   - LIVEKIT_REDIS_USE_TLS
   - LIVEKIT_REDIS_USERNAME
-  - LIVEKIT_REDIS_PASSWORD
+  - RING_VALKEY_PASSWORD
   # Push. Leave these seven out in practice, so that nobody's phone rings: without them ring-server
   # sends none, but it does not start with a made-up key.
   - RING_APNS_KEY_BASE64

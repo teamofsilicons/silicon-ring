@@ -11,7 +11,10 @@
 #
 # There are two networks, as there will be: "outside", where people's devices are and where LiveKit
 # has its public addresses, and "inside" for everything else. ring-media is only inside, so if it
-# reaches a call, it does so over LiveKit's private address.
+# reaches a call, it does so over LiveKit's private address. The part "host_ports" comes closest to
+# the call servers: LiveKit is only inside too, and its ports are ports of the machine. It takes
+# them on an address of this test only, but Docker must run on this machine itself, so it runs on
+# GitHub, or when PARTS names it.
 #
 # `pod-call ring-server` stands in for ring-server's inner port, so that this test can tell the
 # workers what to do. Only the part "server" uses the real one. It is not run by default until
@@ -22,7 +25,7 @@ cd "$(dirname "$0")/../.."
 run=ring-pods-$$
 image=${1:?"say which image to test"}
 client=${2:-}
-parts=${PARTS:-hear recording orphaned limit server_away update killed emptied restarted}
+parts=${PARTS:-hear recording orphaned limit server_away balancer ${GITHUB_ACTIONS:+host_ports} update killed emptied restarted}
 key=test-key
 secret=test-secret-test-secret-test-secret
 checked=0
@@ -73,9 +76,12 @@ echo "image: $(docker image inspect --format '{{.Size}}' "$image" | awk '{printf
 # ── The two networks ──────────────────────────────────────────────────────────────────────────────
 docker network create "$run-inside" >/dev/null
 net=
-for n in $(seq 20 90); do # the first range nobody uses here
-  if docker network create --subnet "10.$n.77.0/24" "$run-outside" >/dev/null 2>&1; then
-    net=10.$n.77
+# Ranges that are kept for examples: public addresses to LiveKit, and nobody has them. Whoever gets no
+# address of its own here gets one from the upper half.
+for range in 203.0.113 198.51.100 192.0.2; do
+  if docker network create --subnet "$range.0/24" --ip-range "$range.128/25" --gateway "$range.1" \
+    "$run-outside" >/dev/null 2>&1; then
+    net=$range
     break
   fi
 done
@@ -92,7 +98,7 @@ stopped() { ! running "$1"; }
 
 # ── What the programs need ────────────────────────────────────────────────────────────────────────
 docker run -d --name "$run-valkey" --network "$run-inside" --network-alias valkey \
-  valkey/valkey:8-alpine >/dev/null
+  valkey/valkey:9-alpine >/dev/null
 docker run -d --name "$run-s3" --network "$run-inside" --network-alias s3 -p 127.0.0.1::9090 \
   -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=ring-test adobe/s3mock >/dev/null
 wait_for 60 "S3 starts" curl -fs "http://127.0.0.1:$(port s3 9090)/ring-test?list-type=2"
@@ -107,12 +113,15 @@ ring_server() {
 }
 ring_server
 
-livekit() { # number: starts a LiveKit copy. Its public address ends in 10 + number.
-  pod "livekit-$1" --network "$run-inside" --network-alias livekit --network-alias "livekit-$1" \
-    -p 127.0.0.1::7880 -e NODE_IP="$net.1$1" -e LIVEKIT_RTC_USE_EXTERNAL_IP=false \
+livekit_pod() { # number, docker-run-options…
+  pod "livekit-$1" --network "$run-inside" --network-alias "livekit-$1" \
     -e LIVEKIT_KEYS="$key: $secret" -e LIVEKIT_WEBHOOK_API_KEY=$key \
-    -e LIVEKIT_REDIS_ADDRESS=valkey:6379 \
+    -e LIVEKIT_REDIS_ADDRESS=valkey:6379 "${@:2}" \
     --entrypoint /livekit-server "$image" --config /etc/livekit.yaml
+}
+livekit() { # number: starts a LiveKit copy. Its public address ends in 10 + number.
+  livekit_pod "$1" --network-alias livekit -p 127.0.0.1::7880 -e NODE_IP="$net.1$1" \
+    -e LIVEKIT_RTC_USE_EXTERNAL_IP=false
   docker network connect --ip "$net.1$1" --alias livekit --alias "livekit-$1" "$run-outside" \
     "$run-livekit-$1"
   start "livekit-$1"
@@ -139,16 +148,26 @@ worker_of() { # number: the worker_id of a ring-media copy
 record() { curl -fs -X POST "$ring/test/start/$(worker_of "$1")/$2"; }  # copy, ring
 stop_recording() { curl -fs -X POST "$ring/test/stop/$(worker_of "$1")/$2"; }
 
+caller() { # ring, name, hz, seconds, URL, docker-run-options…
+  docker run -d --name "$run-$1-$2" --network "$run-outside" "${keys[@]}" "${@:6}" "$client" \
+    join "$5" "$1" "$2" "$3" "$4" >/dev/null
+}
 person() { # ring, name, hz, seconds, [LiveKit copy]
-  docker run -d --name "$run-$1-$2" --network "$run-outside" "${keys[@]}" "$client" \
-    join "ws://livekit${5:+-$5}:7880" "$1" "$2" "$3" "$4" >/dev/null
+  caller "$1" "$2" "$3" "$4" "ws://livekit${5:+-$5}:7880"
 }
 log() { docker logs "$run-$1" 2>&1; }  # ring-name
 hears() { log "$1" | grep -q "hears $2 "; }
-hosted() { # ring: "node turn-addresses", asked by somebody outside
-  docker run --rm --network "$run-outside" "${keys[@]}" "$client" node ws://livekit:7880 "$1" \
-    2>/dev/null
+hosted() { # ring, [URL]: "node turn-addresses", asked by somebody outside
+  docker run --rm --network "$run-outside" "${keys[@]}" "$client" \
+    node "${2:-ws://livekit:7880}" "$1" 2>/dev/null
 }
+turn_at() { # address, answer of hosted
+  case "$2" in
+    *" turn:$1:3478"*) ok "TURN is at that copy's own public address, $1" ;;
+    *) bad "TURN is not at $1: $2" ;;
+  esac
+}
+copies() { docker ps --filter "name=^$run-livekit-" --format '{{.Names}}' | sed 's/.*-//' | sort; }
 host_of() { # ring: which of our LiveKit copies has the call
   local node
   node=$(hosted "$1" | cut -d' ' -f1)
@@ -221,15 +240,13 @@ hear() {
   person hear b 900 25 2
   wait_for 15 "a hears b" hears hear-a b && ok "a hears b"
   wait_for 15 "b hears a" hears hear-b a && ok "b hears a"
-  local at answer host
-  answer=$(hosted hear)
+  local host
   host=$(host_of hear)
-  echo "  the call is on LiveKit $host; its answer: $answer"
-  at="turn:$net.1$host:3478"
-  case "$answer" in
-    *" $at"*) ok "TURN is at that copy's own public address, $at" ;;
-    *) bad "TURN is not at $at" ;;
-  esac
+  echo "  the call is on LiveKit $host"
+  turn_at "$net.1$host" "$(hosted hear)"
+  caller hear c 1300 12 ws://livekit:7880 -e RELAY_ONLY=1
+  wait_for 10 "a hears c, who can use only TURN" hears hear-a c && ok "a hears c, who can use only TURN"
+  wait_for 10 "c hears a" hears hear-c a && ok "c hears a"
   sleep 20
   people hear
 }
@@ -408,6 +425,84 @@ server() {
   ring_server
 }
 
+# ── The load balancer does not wait five hours ────────────────────────────────────────────────────
+balancer() {
+  say "balancer: it cuts the connections to a stopping copy that still has a call"
+  person cut a 500 80
+  joined() { log cut-a | grep -q 'joined in'; }
+  wait_for 15 "a arrives" joined
+  local host other
+  host=$(host_of cut)
+  other=$(copies | grep -v "^$host\$" | head -1)
+  pod balancer --network "$run-inside" -p 127.0.0.1::7000 "$client" \
+    balancer "livekit-$host" "livekit-$other"
+  docker network connect --alias balancer "$run-outside" "$run-balancer"
+  start balancer
+  caller cut b 900 70 ws://balancer:7880
+  wait_for 15 "a hears b" hears cut-a b
+  wait_for 15 "b hears a" hears cut-b a
+  echo "  the call is on LiveKit $host, and b's connection too"
+  docker kill -s TERM "$run-livekit-$host" >/dev/null
+  sleep 5
+  echo "  $(date -u +%H:%M:%S) cutting b's connection to LiveKit $host"
+  curl -fs -X POST "http://127.0.0.1:$(port balancer 7000)/cut/livekit-$host"
+  wait_for 90 "the call ends" stopped cut-a
+  people cut
+  log balancer | sed 's/^/    balancer: /'
+  if log cut-b | grep -q Reconnecting; then ok "b lost the connection"; else bad "b did not lose the connection"; fi
+  if log balancer | grep -q "a connection to livekit-$other"; then
+    ok "b connected again through LiveKit $other"
+  else
+    bad "b did not connect again through LiveKit $other"
+  fi
+  no_gap cut a b
+  no_gap cut b a
+  wait_for 60 "LiveKit $host ends after its call" stopped "livekit-$host" &&
+    ok "LiveKit $host ended after its call"
+  docker rm -f "$run-balancer" "$run-livekit-$host" >/dev/null
+  livekit "$host"
+}
+
+# ── LiveKit behind ports of the machine ───────────────────────────────────────────────────────────
+host_ports() {
+  say "host_ports: LiveKit has a private address only, and its ports are ports of the machine"
+  local at=$net.1 url=ws://$net.1:7880
+  # Its own database in Valkey, so that only this copy can get the call.
+  livekit_pod 9 -e LIVEKIT_REDIS_DB=1 -e NODE_IP="$at" -e LIVEKIT_RTC_USE_EXTERNAL_IP=false \
+    -p "$at:7880:7880" -p "$at:7881:7881" -p "$at:7882-7892:7882-7892/udp" -p "$at:3478:3478/udp"
+  start livekit-9
+  wait_for 30 "LiveKit 9 starts" curl -fs "http://$at:7880/"
+  media 5 -e RING_LIVEKIT_URL=ws://livekit-9:7880
+  caller ports a 500 45 "$url"
+  caller ports b 900 45 "$url"
+  caller ports c 1300 45 "$url" -e RELAY_ONLY=1
+  record 5 ports
+  wait_for 20 "a hears b" hears ports-a b && ok "a hears b"
+  wait_for 20 "b hears a" hears ports-b a && ok "b hears a"
+  wait_for 20 "a hears c, who can use only TURN" hears ports-a c && ok "a hears c, who can use only TURN"
+  wait_for 20 "c hears a" hears ports-c a && ok "c hears a"
+  turn_at "$at" "$(hosted ports "$url")"
+  wait_for 90 "the call ends" stopped ports-a
+  wait_for 90 "the call ends" stopped ports-c
+  people ports
+  no_gap ports a b
+  no_gap ports a c
+  no_gap ports c a
+  stop_recording 5 ports
+  wait_for 60 "the recording is finished" finished ports &&
+    ok "ring-media reached the call over the private address"
+  recording 5 ports 25 500 900 1300
+  docker rm -f "$run-media-5" "$run-livekit-9" >/dev/null
+
+  # As on the call servers, where nobody tells it the address: it asks servers on the internet.
+  livekit_pod 8 -e LIVEKIT_REDIS_DB=2 -p 127.0.0.1::7880
+  start livekit-8
+  wait_for 15 "LiveKit starts and finds its public address" curl -fs "http://127.0.0.1:$(port livekit-8 7880)/" &&
+    ok "LiveKit started and asked for its public address"
+  log livekit-8 | grep -E 'found external IP|using external IPs|no external IPs' | cut -c1-240 | sed 's/^/    /'
+  docker rm -f "$run-livekit-8" >/dev/null
+}
+
 # ── An update during a call ───────────────────────────────────────────────────────────────────────
 update() {
   say "update: new copies start beside the old ones, the old ones get SIGTERM"
@@ -454,8 +549,6 @@ update() {
 }
 
 # ── What nobody had tested: these three only write down what happens ──────────────────────────────
-copies() { docker ps --filter "name=^$run-livekit-" --format '{{.Names}}' | sed 's/.*-//' | sort; }
-
 killed() {
   say "killed: the LiveKit copy that has a call is killed"
   person killed a 500 90
@@ -523,7 +616,7 @@ set +e
 for part in $parts; do
   case "$part" in
     recording) recording_part ;;
-    hear | orphaned | limit | server_away | server | update | killed | emptied | restarted) "$part" ;;
+    hear | orphaned | limit | server_away | server | balancer | host_ports | update | killed | emptied | restarted) "$part" ;;
     *) echo "no part is called $part" && exit 2 ;;
   esac
 done

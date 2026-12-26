@@ -7,9 +7,11 @@
 //!   pod-call node URL RING                   which LiveKit copy has the call, and its TURN address
 //!   pod-call ring-server                     ring-server's port 8081, directed by POST requests
 //!   pod-call listen URL HZ…                  what is in a WAV
+//!   pod-call balancer HOST…                  a load balancer for LiveKit's port 7880
 //!
 //! The LiveKit key pair and the media secret come from the environment, as for the real programs. A
-//! person whose token comes from ring-server gets it as LIVEKIT_TOKEN. A track's name says its tone.
+//! person whose token comes from ring-server gets it as LIVEKIT_TOKEN, and one who can use nothing but
+//! TURN has RELAY_ONLY. A track's name says its tone.
 
 use std::{
     collections::HashMap,
@@ -36,11 +38,15 @@ use livekit::{
         audio_frame::AudioFrame,
         audio_source::{AudioSourceOptions, RtcAudioSource, native::NativeAudioSource},
         audio_stream::native::NativeAudioStream,
+        peer_connection_factory::IceTransportsType,
     },
 };
 use livekit_api::access_token::{AccessToken, VideoGrants};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, watch},
+};
 
 const RATE: u32 = 48_000;
 /// How finely hearing is measured.
@@ -58,6 +64,7 @@ async fn main() -> Result<()> {
         ["node", url, ring] => node(url, ring).await,
         ["ring-server"] => ring_server().await,
         ["listen", url, ref tones @ ..] => listen(url, tones).await,
+        ["balancer", ref hosts @ ..] => balancer(hosts).await,
         _ => bail!("see the top of this file for how to call it"),
     }
 }
@@ -162,6 +169,9 @@ async fn join(url: &str, ring: &str, name: &str, hz: f64, seconds: u64) -> Resul
         let connected = Room::connect(url, &token, {
             let mut options = RoomOptions::default();
             options.auto_subscribe = true;
+            if std::env::var("RELAY_ONLY").is_ok() {
+                options.rtc_config.ice_transport_type = IceTransportsType::Relay;
+            }
             options
         })
         .await;
@@ -357,7 +367,7 @@ async fn ring_server() -> Result<()> {
         .route("/test/finish/{worker}/{ring}", post(finish))
         .route("/test/convert/{worker}/{ring}", post(convert))
         .with_state(Server::default());
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8081").await?;
+    let listener = TcpListener::bind("0.0.0.0:8081").await?;
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -465,6 +475,41 @@ async fn worker(server: Server, mut socket: WebSocket) {
     }
     server.0.lock().unwrap().workers.remove(&id);
     server.note(format!("{id} gone"));
+}
+
+/// Passes every connection on to the first host it still has. A POST to /cut/{host} on port 7000
+/// takes a host out and ends the connections to it, as a load balancer does with a copy that stops.
+async fn balancer(hosts: &[&str]) -> Result<()> {
+    let hosts: Vec<String> = hosts.iter().map(|host| (*host).to_owned()).collect();
+    let (change, hosts) = watch::channel(hosts);
+    let change = Arc::new(change);
+    let cut = move |Path(gone): Path<String>| async move {
+        change.send_modify(|hosts| hosts.retain(|host| *host != gone));
+    };
+    let control = TcpListener::bind("0.0.0.0:7000").await?;
+    let router = Router::new().route("/cut/{host}", post(cut));
+    tokio::spawn(async move { axum::serve(control, router).await });
+    let listener = TcpListener::bind("0.0.0.0:7880").await?;
+    loop {
+        let (mut from, _) = listener.accept().await?;
+        let mut hosts = hosts.clone();
+        tokio::spawn(async move {
+            let Some(host) = hosts.borrow().first().cloned() else {
+                return;
+            };
+            let Ok(mut to) = TcpStream::connect((host.as_str(), 7880)).await else {
+                return;
+            };
+            say(&format!("a connection to {host}"));
+            let gone = async {
+                let _ = hosts.wait_for(|hosts| !hosts.contains(&host)).await;
+            };
+            tokio::select! {
+                _ = tokio::io::copy_bidirectional(&mut from, &mut to) => {}
+                () = gone => say(&format!("cut a connection to {host}")),
+            }
+        });
+    }
 }
 
 /// Which tones are in a WAV, and where one is missing.
