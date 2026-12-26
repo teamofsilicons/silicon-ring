@@ -59,7 +59,7 @@ jobs:
   media:
     name: Media worker
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 75
     services:
       s3:
         image: adobe/s3mock
@@ -117,3 +117,23 @@ jobs:
         run: |
           rustup component add clippy
           cargo clippy --locked -p silicon-ring-media --all-targets -- -D warnings
+
+      # Built again only when something in it changed, not for every change of the test.
+      - uses: actions/cache@v5
+        id: image
+        with:
+          path: ~/image.tar.zst
+          key: image-${{ hashFiles('Dockerfile', '.dockerignore', 'Cargo.toml', 'Cargo.lock', 'crates/**', 'deploy/pods/livekit.yaml', 'docs/interface.md') }}
+
+      - name: Build the image
+        if: ${{ !cancelled() && steps.image.outputs.cache-hit != 'true' }}
+        run: |
+          docker build --build-arg SERVER= -t ring .
+          docker build --build-arg SERVER= -t ring-pod-call --target pod-call .
+          docker save ring ring-pod-call | zstd -T0 -o ~/image.tar.zst
+
+      - name: Calls on two copies
+        if: ${{ !cancelled() }}
+        run: |
+          zstd -dc ~/image.tar.zst | docker load
+          deploy/pods/two-copies.sh ring ring-pod-call

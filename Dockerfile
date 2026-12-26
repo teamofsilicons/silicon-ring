@@ -23,8 +23,11 @@ RUN curl -fsSL --retry 5 --retry-all-errors -o /tmp/webrtc.zip \
     && unzip -q /tmp/webrtc.zip -d /webrtc && chmod -R a+rX /webrtc && rm /tmp/webrtc.zip
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p silicon-ring-server -p silicon-ring-media -p silicon-ring-move-data --bins \
-    && install -D -t /out target/release/ring-server target/release/ring-media target/release/ring-move-data
+# Until ring-server's move to Postgres is in, `--build-arg SERVER=` leaves it out.
+ARG SERVER="-p silicon-ring-server"
+RUN cargo build --release --locked -p silicon-ring-media -p silicon-ring-move-data $SERVER \
+    && install -d /out \
+    && find target/release -maxdepth 1 -type f -name 'ring-*' ! -name '*.d' -exec install -t /out {} +
 
 FROM build AS build-pod-call
 RUN cargo build --release --locked -p silicon-ring-media --example pod-call \
