@@ -59,7 +59,8 @@ CREATE TABLE push_tokens (
     created_at BIGINT NOT NULL,
     PRIMARY KEY (device_id, kind)
 );
-CREATE INDEX push_tokens_by_token ON push_tokens(token);
+-- By hash: a push token may be 4096 bytes long, and a normal index takes at most about 2700.
+CREATE INDEX push_tokens_by_token ON push_tokens USING hash (token);
 
 CREATE TABLE auth_claims (
     hash TEXT COLLATE "C" PRIMARY KEY,
