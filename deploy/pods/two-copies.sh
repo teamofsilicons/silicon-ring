@@ -519,6 +519,8 @@ lost() { # what happens, whether LiveKit asks its rooms, in how many seconds the
       heard=$(echo "$result" | sed -n "s/^$hz Hz: \([0-9]*\)\..*/\1/p")
       if [ "${heard:-0}" -ge "$least" ]; then ok "$hz Hz is in it for $heard s"; else bad "$hz Hz is in it for only ${heard:-0} s"; fi
     done
+    # How the people's sound reached the last recorder, to tell a bad connection from a bad recording.
+    log media-3 | grep -o '"seconds":.*' | tail -2 | sed 's/^/    it received: {/' || true
   else
     bad "the recording is not ready"
   fi
