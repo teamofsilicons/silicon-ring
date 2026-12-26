@@ -15,8 +15,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-COPIES = os.environ.get("RING_COPIES", "http://ring-1:8080,http://ring-2:8080").split(",")
-INTERNAL = os.environ.get("RING_INTERNAL_COPIES", "http://ring-1:8081,http://ring-2:8081").split(",")
+COPIES = os.environ.get("RING_COPIES", "http://ring-1:8080").split(",")
+INTERNAL = os.environ.get("RING_INTERNAL_COPIES", "http://ring-1:8081").split(",")
 STAND_INS = os.environ.get("STAND_INS_HOST", "stand-ins")
 MEDIA_SECRET = os.environ["RING_MEDIA_SECRET"]
 LIVEKIT_KEY = os.environ["RING_LIVEKIT_API_KEY"]
@@ -210,11 +210,11 @@ class Socket:
 class Media(Socket):
     """Pretends to be one ring-media worker: it says what a real one would say, without any sound."""
 
-    def __init__(self, copy, name):
+    def __init__(self, copy, name, calls=()):
         self.name = name
-        super().__init__(INTERNAL[copy] + "/internal/media", MEDIA_SECRET)
+        super().__init__(INTERNAL[copy % len(INTERNAL)] + "/internal/media", MEDIA_SECRET)
         self.send({
-            "type": "hello", "version": "test", "worker_id": name, "draining": False, "active_rings": [],
+            "type": "hello", "version": "test", "worker_id": name, "draining": False, "active_rings": list(calls),
             "silicon_video": True, "stores_opus": True,
         })  # fmt: skip
 
@@ -276,7 +276,7 @@ def livekit_event(kind, room, identity, copy=0, event_id=None, secret=LIVEKIT_SE
     }  # fmt: skip
     head = b64(b'{"alg":"HS256","typ":"JWT"}') + "." + b64(json.dumps(claims).encode())
     token = head + "." + b64(hmac.new(secret.encode(), head.encode(), hashlib.sha256).digest())
-    url = (base or INTERNAL[copy]) + "/internal/livekit/webhook"
+    url = (base or INTERNAL[copy % len(INTERNAL)]) + "/internal/livekit/webhook"
     return send("POST", url, body, {"Authorization": token, "Content-Type": "application/webhook+json"})
 
 
