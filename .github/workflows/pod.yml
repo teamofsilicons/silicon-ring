@@ -42,7 +42,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@1.98
+      - uses: dtolnay/rust-toolchain@1.101
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -85,7 +85,7 @@ jobs:
           echo "CC=clang-21" >> "$GITHUB_ENV"
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
 
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         id: webrtc
         with:
           path: ~/webrtc
@@ -102,7 +102,7 @@ jobs:
       - name: Use it
         run: echo "LK_CUSTOM_WEBRTC=$HOME/webrtc/linux-arm64-release" >> "$GITHUB_ENV"
 
-      - uses: dtolnay/rust-toolchain@1.98
+      - uses: dtolnay/rust-toolchain@1.101
 
       - uses: Swatinem/rust-cache@v2
         with:

@@ -97,7 +97,11 @@ video then go straight to that copy's machine, on 7882-7892/udp, 3478/udp (TURN)
 - `deploy/pods/livekit.yaml` is in the image. What differs from place to place comes from the
   environment; the file lists the names.
 - **The call servers** are a small group of their own, with public addresses. Each runs one LiveKit
-  copy on the host's network, and ring-media beside it. One server is normal, two during an update.
+  copy, which gets ports of the server with the same numbers, and ring-media beside it. One server is
+  normal, two during an update.
+- LiveKit itself has only a private address. It asks STUN servers on the internet for the public one
+  when it starts, and does not start without an answer. `NODE_IP` together with
+  `LIVEKIT_RTC_USE_EXTERNAL_IP=false` gives it the address instead.
 - LiveKit tells each device its own public address for TURN (`turn:<address>:3478`), not a name. So
   the load balancer never sees UDP.
 - ring-media reaches LiveKit over its private address, also when the call is on another call server.
@@ -109,14 +113,20 @@ video then go straight to that copy's machine, on 7882-7892/udp, 3478/udp (TURN)
 New copies start beside the old ones and take every new call. The old ones get SIGTERM, keep their
 calls and end with the last one, after five hours at the latest. Nobody has to wait for that.
 
+The load balancer cuts the connections to an old copy much earlier. That is only the connection on
+`/rtc`; sound and video do not use it. The device connects again through a new copy, which passes
+everything on to the old one.
+
 ## Testing
 
 `deploy/pods/test.sh IMAGE` runs everything against a finished image:
 
 - `two-copies.sh` holds real calls on two copies of LiveKit and ring-media, with read-only disks. It
   needs a test client (`pod-call/`), which it builds from this folder if it is not there. With
-  `PARTS="hear update"` it runs only these parts.
-- `api-test/run.sh` calls every address of the API against two copies of ring-server.
+  `PARTS="hear update"` it runs only these parts. Most parts use a stand-in for ring-server, so that
+  the test decides what the workers do; the part `server` uses the real one.
+- `api-test/run.sh` calls every address of the API with one copy of ring-server, and kills and stops
+  it in the middle of work.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
 `.github/workflows/pod.yml` does all of it for the branch `next/pods`.
@@ -135,6 +145,8 @@ into S3. It opens the old data read-only and never changes it.
 4. `ring-move-data --media-dir <folder>` for the audio the old ring-media could not store. It goes to
    `kept/` in the bucket. Only this needs S3.
 
+- Every program that opens Postgres takes an address that ends with
+  `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`.
 - In the image it is `/ring-move-data`. `--check-only` compares and copies nothing.
 - It works on a private copy of the database in the temporary folder, so there must be as much room
   there as the database is large. Only a SIGKILL leaves that copy behind.

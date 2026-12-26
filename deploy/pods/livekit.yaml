@@ -6,7 +6,13 @@
 #   LIVEKIT_WEBHOOK_API_KEY   that key again: LiveKit signs its webhooks with it
 #   LIVEKIT_REDIS_ADDRESS     Valkey, as host:port, and if it needs them
 #   LIVEKIT_REDIS_USERNAME, LIVEKIT_REDIS_PASSWORD, LIVEKIT_REDIS_USE_TLS
-#   NODE_IP                   this server's public address, only where STUN cannot find it
+#
+# LiveKit has only the pod's address, and its ports are ports of the call server, with the same
+# numbers. It must tell devices the server's public address. There are two ways:
+#
+#   - as below, it asks STUN servers on the internet when it starts. Without an answer it stops.
+#   - NODE_IP=<the address> together with LIVEKIT_RTC_USE_EXTERNAL_IP=false. NODE_IP alone is not
+#     enough: STUN's answer would replace it.
 #
 # LiveKit writes no files and logs JSON lines. There is no Prometheus port and no debug handler.
 
@@ -15,9 +21,11 @@ port: 7880
 rtc:
   tcp_port: 7881
   udp_port: 7882-7892
-  # Sound and video go straight to this server, not through the load balancer. It asks STUN for its
-  # public address, and gives its private one too, so ring-media reaches it inside the network.
+  # Sound and video go straight to this server, not through the load balancer. Its private address
+  # is given out too, so ring-media reaches it inside the network. It does not check the public one by
+  # calling itself, which can fail behind the server's ports.
   use_external_ip: true
+  skip_external_ip_validation: true
   advertise_internal_ip: true
   allow_tcp_fallback: true
 
