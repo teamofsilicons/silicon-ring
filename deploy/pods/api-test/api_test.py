@@ -277,8 +277,8 @@ def two_people_call():
     check("the first device hears that the call moved", a.wait("call.handoff"), a.messages[-2:])
     check("its sound leaves the room", until(lambda: [call, W.ada.sound] in control(8092)["removed"]), control(8092)["removed"])
 
-    for who in (bob, W.ada2):
-        status(f"leave {who.id}", ring("POST", "/v1/calls/{ringid}/leave", who, {}, ringid=call), 200)
+    for who, wanted in ((bob, (200,)), (W.ada2, (409,))):
+        status(f"leave {who.id}", ring("POST", "/v1/calls/{ringid}/leave", who, {}, ringid=call), *wanted)
     check("the call ends for the caller", a.wait("call.ended") or a2.wait("call.ended"), a.messages[-2:])
     status("leaving twice", ring("POST", "/v1/calls/{ringid}/leave", bob, {}, ringid=call), 200, 403, 409, 410)
     status("answering a call that is over", ring("POST", "/v1/calls/{ringid}/accept", W.bob, {}, ringid=call), 409, 410, 404)
