@@ -7,7 +7,7 @@
 //!   pod-call node URL RING                   which LiveKit copy has the call, and its TURN address
 //!   pod-call ring-server                     ring-server's port 8081, directed by POST requests
 //!   pod-call listen URL HZ…                  what is in a WAV
-//!   pod-call balancer HOST…                  a load balancer for LiveKit's port 7880
+//!   pod-call balancer                        a load balancer for LiveKit's port 7880
 //!
 //! The LiveKit key pair and the media secret come from the environment, as for the real programs. A
 //! person whose token comes from ring-server gets it as LIVEKIT_TOKEN, and one who can use nothing but
@@ -15,7 +15,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -45,7 +48,7 @@ use livekit_api::access_token::{AccessToken, VideoGrants};
 use serde_json::{Value, json};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{mpsc, watch},
+    sync::{broadcast, mpsc},
 };
 
 const RATE: u32 = 48_000;
@@ -64,7 +67,7 @@ async fn main() -> Result<()> {
         ["node", url, ring] => node(url, ring).await,
         ["ring-server"] => ring_server().await,
         ["listen", url, ref tones @ ..] => listen(url, tones).await,
-        ["balancer", ref hosts @ ..] => balancer(hosts).await,
+        ["balancer"] => balancer().await,
         _ => bail!("see the top of this file for how to call it"),
     }
 }
@@ -477,36 +480,55 @@ async fn worker(server: Server, mut socket: WebSocket) {
     server.note(format!("{id} gone"));
 }
 
-/// Passes every connection on to the first host it still has. A POST to /cut/{host} on port 7000
-/// takes a host out and ends the connections to it, as a load balancer does with a copy that stops.
-async fn balancer(hosts: &[&str]) -> Result<()> {
-    let hosts: Vec<String> = hosts.iter().map(|host| (*host).to_owned()).collect();
-    let (change, hosts) = watch::channel(hosts);
-    let change = Arc::new(change);
-    let cut = move |Path(gone): Path<String>| async move {
-        change.send_modify(|hosts| hosts.retain(|host| *host != gone));
+/// Stands in for the load balancer before LiveKit's copies. New connections go to its hosts in turn,
+/// and to the next one when a host does not answer. On port 7000 the test directs it:
+/// `POST /hosts/a,b` says which hosts get new connections from now on, and `POST /cut/a` ends the
+/// connections to a host, as a load balancer does when a stopping copy takes too long.
+async fn balancer() -> Result<()> {
+    let hosts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (cut, _) = broadcast::channel::<String>(16);
+    let set = {
+        let hosts = hosts.clone();
+        move |Path(names): Path<String>| async move {
+            say(&format!("new connections go to {names}"));
+            *hosts.lock().unwrap() = names.split(',').map(str::to_owned).collect();
+        }
+    };
+    let end = {
+        let cut = cut.clone();
+        move |Path(host): Path<String>| async move {
+            let _ = cut.send(host);
+        }
     };
     let control = TcpListener::bind("0.0.0.0:7000").await?;
-    let router = Router::new().route("/cut/{host}", post(cut));
+    let router = Router::new()
+        .route("/hosts/{names}", post(set))
+        .route("/cut/{host}", post(end));
     tokio::spawn(async move { axum::serve(control, router).await });
     let listener = TcpListener::bind("0.0.0.0:7880").await?;
+    let turn = Arc::new(AtomicUsize::new(0));
     loop {
         let (mut from, _) = listener.accept().await?;
-        let mut hosts = hosts.clone();
+        let mut hosts = hosts.lock().unwrap().clone();
+        let mut cut = cut.subscribe();
+        let turn = turn.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
-            let Some(host) = hosts.borrow().first().cloned() else {
+            let first = turn % hosts.len().max(1);
+            hosts.rotate_left(first);
+            for host in hosts {
+                let connect = TcpStream::connect((host.as_str(), 7880));
+                let Ok(Ok(mut to)) = tokio::time::timeout(Duration::from_secs(1), connect).await
+                else {
+                    say(&format!("no connection to {host}"));
+                    continue;
+                };
+                say(&format!("a connection to {host}"));
+                let gone = async { while cut.recv().await.is_ok_and(|cut| cut != host) {} };
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut from, &mut to) => {}
+                    () = gone => say(&format!("cut a connection to {host}")),
+                }
                 return;
-            };
-            let Ok(mut to) = TcpStream::connect((host.as_str(), 7880)).await else {
-                return;
-            };
-            say(&format!("a connection to {host}"));
-            let gone = async {
-                let _ = hosts.wait_for(|hosts| !hosts.contains(&host)).await;
-            };
-            tokio::select! {
-                _ = tokio::io::copy_bidirectional(&mut from, &mut to) => {}
-                () = gone => say(&format!("cut a connection to {host}")),
             }
         });
     }

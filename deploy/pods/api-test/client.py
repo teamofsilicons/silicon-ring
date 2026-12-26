@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 COPIES = os.environ.get("RING_COPIES", "http://ring-1:8080").split(",")
 INTERNAL = os.environ.get("RING_INTERNAL_COPIES", "http://ring-1:8081").split(",")
+IN_TURN = list(range(len(COPIES)))  # the copies that get requests when a test does not name one
 STAND_INS = os.environ.get("STAND_INS_HOST", "stand-ins")
 MEDIA_SECRET = os.environ["RING_MEDIA_SECRET"]
 LIVEKIT_KEY = os.environ["RING_LIVEKIT_API_KEY"]
@@ -66,7 +67,7 @@ def ring(method, route, who=None, body=None, query="", copy=None, headers=None, 
     global _turn
     with _lock:
         _turn += 1
-        base = COPIES[(_turn if copy is None else copy) % len(COPIES)]
+        base = COPIES[IN_TURN[_turn % len(IN_TURN)] if copy is None else copy % len(COPIES)]
     path = route
     for name, value in ids.items():
         path = path.replace("{" + name + "}", str(value))
