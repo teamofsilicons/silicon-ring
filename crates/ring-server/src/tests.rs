@@ -92,7 +92,9 @@ impl Stage {
     }
 
     async fn on(&self, device: &str) -> Auth {
-        authenticate(&self.app, &token(device), false).await.unwrap()
+        authenticate(&self.app, &token(device), false)
+            .await
+            .unwrap()
     }
 
     async fn call(&self) -> CreatedCall {
@@ -171,8 +173,10 @@ async fn of_two_devices_that_accept_at_once_one_gets_the_call() {
     };
     for _ in 0..5 {
         let ringid = stage.call().await.call.ringid;
-        let (first, second) =
-            tokio::join!(stage.accept(&ringid, "dev_2"), stage.accept(&ringid, "dev_3"));
+        let (first, second) = tokio::join!(
+            stage.accept(&ringid, "dev_2"),
+            stage.accept(&ringid, "dev_3")
+        );
         assert_ne!(first.is_ok(), second.is_ok());
         let refused = first.err().or(second.err()).unwrap();
         assert_eq!(refused.code, ring_proto::codes::INVITATION_NOT_RINGING);
@@ -199,7 +203,11 @@ async fn an_invitation_that_ran_out_while_no_server_ran_is_missed_once() {
     .unwrap();
     let rings = ring_proto::RINGING_SECONDS as i64 * 1000;
     assert!((rings - 5000..=rings).contains(&due), "{due}");
-    exec!(conn, "UPDATE timers SET due_at = 1 WHERE name LIKE 'expiry:%'").unwrap();
+    exec!(
+        conn,
+        "UPDATE timers SET due_at = 1 WHERE name LIKE 'expiry:%'"
+    )
+    .unwrap();
     drop(conn);
     // The server starts again.
     tokio::spawn(events::listen(stage.app.clone()));
@@ -284,13 +292,23 @@ async fn who_left_while_no_server_ran_is_noticed() {
 
     // Back in time.
     let two = "carbon:two:dev_2".to_string();
-    stage.in_room.lock().unwrap().as_mut().unwrap().push(two.clone());
-    engine::media_lost(app, &ringid, "two", &two, true).await.unwrap();
+    stage
+        .in_room
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .push(two.clone());
+    engine::media_lost(app, &ringid, "two", &two, true)
+        .await
+        .unwrap();
     assert_eq!(stage.state(&ringid).await, "active");
 
     // Or not.
     stage.in_room.lock().unwrap().as_mut().unwrap().pop();
-    engine::media_lost(app, &ringid, "two", &two, true).await.unwrap();
+    engine::media_lost(app, &ringid, "two", &two, true)
+        .await
+        .unwrap();
     assert_eq!(stage.state(&ringid).await, "ended");
     drop(conn);
     stage.end().await;
@@ -305,7 +323,12 @@ async fn a_call_goes_on_with_another_media_worker() {
     stage.worker("first").await;
     let ringid = stage.call().await.call.ringid;
     stage.accept(&ringid, "dev_2").await.unwrap();
-    assert!(stage.commands("first").await.contains(&"recorder.start".into()));
+    assert!(
+        stage
+            .commands("first")
+            .await
+            .contains(&"recorder.start".into())
+    );
 
     // Nobody moves anything while the worker is there.
     stage.worker("second").await;
@@ -313,14 +336,23 @@ async fn a_call_goes_on_with_another_media_worker() {
     assert!(stage.commands("second").await.is_empty());
 
     let mut conn = app.db.conn().await.unwrap();
-    exec!(conn, "UPDATE media_workers SET seen_at = 1 WHERE worker_id = 'first'").unwrap();
+    exec!(
+        conn,
+        "UPDATE media_workers SET seen_at = 1 WHERE worker_id = 'first'"
+    )
+    .unwrap();
     // A server that just started does not know yet who is gone.
     media::tend(app, false).await;
     assert!(stage.commands("second").await.is_empty());
     media::tend(app, true).await;
     assert_eq!(
         stage.commands("second").await,
-        ["recorder.start", "authority.changed", "authority.changed", "roster.changed"]
+        [
+            "recorder.start",
+            "authority.changed",
+            "authority.changed",
+            "roster.changed"
+        ]
     );
     assert!(stage.commands("first").await.is_empty());
 
@@ -330,7 +362,11 @@ async fn a_call_goes_on_with_another_media_worker() {
     engine::leave(app, &one, &ringid).await.unwrap();
     assert_eq!(stage.state(&ringid).await, "ended");
     stage.worker("third").await;
-    exec!(conn, "UPDATE media_workers SET seen_at = 1 WHERE worker_id = 'second'").unwrap();
+    exec!(
+        conn,
+        "UPDATE media_workers SET seen_at = 1 WHERE worker_id = 'second'"
+    )
+    .unwrap();
     media::tend(app, true).await;
     let due: Option<i64> = maybe!(
         conn,
@@ -355,11 +391,7 @@ async fn a_call_goes_on_with_another_media_worker() {
 struct Queries(Arc<AtomicUsize>);
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Queries {
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        _: tracing_subscriber::layer::Context<'_, S>,
-    ) {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         if event.metadata().target() == "sqlx::query" {
             self.0.fetch_add(1, Ordering::Relaxed);
         }

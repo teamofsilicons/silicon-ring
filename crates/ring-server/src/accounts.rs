@@ -808,7 +808,8 @@ mod tests {
         body: axum::body::Bytes,
     ) -> axum::response::Response {
         use axum::response::IntoResponse;
-        let form: HashMap<String, String> = url::form_urlencoded::parse(&body).into_owned().collect();
+        let form: HashMap<String, String> =
+            url::form_urlencoded::parse(&body).into_owned().collect();
         let sent = form["refresh_token"].clone();
         let key = headers["idempotency-key"].to_str().unwrap().to_string();
         let over = || {
@@ -858,9 +859,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });
-        let copy = |db| {
-            crate::app::testing::with(db, |config| config.accounts_url = url.clone())
-        };
+        let copy = |db| crate::app::testing::with(db, |config| config.accounts_url = url.clone());
         let one = copy(test.db.clone());
         let two = copy(crate::db::Db::new(&test.url, 5).unwrap());
         let mut conn = test.db.conn().await.unwrap();
