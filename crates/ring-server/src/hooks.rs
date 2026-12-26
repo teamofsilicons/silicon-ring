@@ -132,6 +132,15 @@ async fn accounts_event(
         }
         WebhookPayload::MembershipAccessRemoved(e) => {
             sessions::revoke_account(app, &e.uuid, "accounts_access_removed", occurred).await?;
+            let mut conn = app.db.conn().await?;
+            let gone = sessions::live_for_account(&mut conn, &e.uuid)
+                .await?
+                .is_empty();
+            drop(conn);
+            // A silicon's representative too, which speaks without a device.
+            if gone {
+                engine::withdraw(app, &e.uuid).await?;
+            }
             let mut tx = app.db.begin().await?;
             // Unless they came back since: this may be a late delivery.
             exec!(

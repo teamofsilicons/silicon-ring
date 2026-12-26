@@ -8,15 +8,18 @@ use axum::Json;
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use ring_proto::{AcceptCall, CreateCall, InviteToCall};
 use serde_json::json;
 use tower::ServiceExt;
 
 use crate::accounts::seal_refresh;
 use crate::app::{AppState, testing};
+use crate::calls::engine;
 use crate::db::testing::{TestDb, database};
-use crate::db::{exec, value};
-use crate::sessions;
+use crate::db::{exec, value, values};
+use crate::extract::{Auth, authenticate};
 use crate::util::{now_ms, sha256_hex};
+use crate::{events, sessions, timers};
 
 /// What the stand-ins are told, and what they were asked.
 #[derive(Default)]
@@ -142,6 +145,65 @@ impl Stage {
         seen
     }
 
+    async fn on(&self, device: &str) -> Auth {
+        authenticate(&self.copies[0], &token(device), false)
+            .await
+            .unwrap()
+    }
+
+    /// A call of all three that runs, and the work due on it gets done.
+    async fn call_of_three(&self) -> String {
+        let app = &self.copies[0];
+        tokio::spawn(events::listen(app.clone()));
+        tokio::spawn(timers::worker(app.clone()));
+        let one = self.on("dev_one").await;
+        let made: CreateCall = serde_json::from_value(json!({"to": "c:two"})).unwrap();
+        let ringid = engine::create(app, &one, made).await.unwrap().call.ringid;
+        let invited: InviteToCall = serde_json::from_value(json!({"to": "c:three"})).unwrap();
+        for device in ["dev_two", "dev_three"] {
+            if device == "dev_three" {
+                engine::invite(app, &one, &ringid, invited.clone())
+                    .await
+                    .unwrap();
+            }
+            let answer = AcceptCall::default();
+            engine::accept(app, &self.on(device).await, &ringid, answer)
+                .await
+                .unwrap();
+        }
+        assert_eq!(self.on_call(&ringid).await, ["one", "three", "two"]);
+        ringid
+    }
+
+    async fn on_call(&self, ringid: &str) -> Vec<String> {
+        let mut conn = self.test.db.conn().await.unwrap();
+        values!(
+            conn,
+            "SELECT account_uuid FROM participants WHERE ringid = $1 AND state = 'joined' ORDER BY account_uuid",
+            ringid
+        )
+        .unwrap()
+    }
+
+    /// How often LiveKit was asked to take this device out of the room, once that has happened `times`.
+    async fn taken_out(&self, device: &str, times: usize) -> usize {
+        let mut count = 0;
+        for _ in 0..50 {
+            count = {
+                let asked = self.told.asked.lock().unwrap();
+                asked
+                    .iter()
+                    .filter(|a| a.contains("/RemoveParticipant") && a.contains(device))
+                    .count()
+            };
+            if count >= times {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        count
+    }
+
     async fn end(self) {
         for copy in &self.copies {
             copy.stopping.cancel();
@@ -259,5 +321,57 @@ async fn after_a_sign_out_an_interface_shows_its_token_again() {
     .unwrap();
     assert_eq!(webhook_until, later);
     drop(conn);
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn whoever_loses_access_is_off_the_call_and_the_others_go_on() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let ringid = stage.call_of_three().await;
+    let answer = stage.message("evt_1", "membership.access_removed").await;
+    assert!(answer.is_success(), "{answer}");
+    assert_eq!(stage.on_call(&ringid).await, ["one", "three"]);
+    assert_eq!(stage.taken_out("dev_two", 1).await, 1);
+    // LiveKit still takes the token from before for a while.
+    let identity = crate::livekit::carbon_identity("two", "dev_two");
+    let app = &stage.copies[0];
+    engine::media_joined(app, &ringid, &identity).await.unwrap();
+    assert_eq!(stage.taken_out("dev_two", 2).await, 2);
+    let identity = crate::livekit::carbon_identity("three", "dev_three");
+    engine::media_joined(app, &ringid, &identity).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(stage.taken_out("dev_three", 0).await, 0);
+    assert_eq!(stage.taken_out("dev_one", 0).await, 0);
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn only_the_device_that_is_signed_out_leaves_the_call() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let ringid = stage.call_of_three().await;
+    let app = &stage.copies[0];
+    let mut conn = stage.test.db.conn().await.unwrap();
+    // Another device of `two`, which carries nothing.
+    exec!(
+        conn,
+        "INSERT INTO sessions (device_id, token_hash, account_uuid, created_at, last_seen_at, expires_at, signed_in_at)
+         VALUES ('dev_other', 'other', 'two', 1, 1, $1, 1)",
+        i64::MAX
+    )
+    .unwrap();
+    drop(conn);
+    sessions::revoke_session(app, "dev_other", "revoked_by_user", false)
+        .await
+        .unwrap();
+    assert_eq!(stage.on_call(&ringid).await, ["one", "three", "two"]);
+    sessions::revoke_session(app, "dev_two", "revoked_by_user", false)
+        .await
+        .unwrap();
+    assert_eq!(stage.on_call(&ringid).await, ["one", "three"]);
+    assert_eq!(stage.taken_out("dev_two", 1).await, 1);
     stage.end().await;
 }

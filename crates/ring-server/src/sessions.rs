@@ -730,7 +730,7 @@ pub async fn logout(State(app): State<AppState>, auth: Auth) -> ApiResult<Respon
     Ok(response)
 }
 
-/// Ends a session: no more requests, no more pushes, open sockets close. When `revoke_accounts`
+/// Ends a session: off its call, no more requests, no more pushes, open sockets close. When `revoke_accounts`
 /// is set, the device's Accounts sign-in is revoked too.
 pub async fn revoke_session(
     app: &AppState,
@@ -738,6 +738,8 @@ pub async fn revoke_session(
     reason: &str,
     revoke_accounts: bool,
 ) -> ApiResult<()> {
+    // First, because it is not tried again once the session is over.
+    crate::calls::engine::sign_out(app, device_id).await?;
     let mut tx = app.db.begin().await?;
     let sealed: Option<Option<Vec<u8>>> = maybe!(
         tx,

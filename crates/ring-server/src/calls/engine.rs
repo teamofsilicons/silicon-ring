@@ -18,7 +18,7 @@ use super::{
 };
 use crate::accounts;
 use crate::app::AppState;
-use crate::db::{self, Conn, Result, Tx, exec, maybe, value, values};
+use crate::db::{self, Conn, Result, Tx, exec, maybe, rows, value, values};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::Auth;
 use crate::livekit;
@@ -1599,6 +1599,23 @@ pub async fn media_joined(app: &AppState, ringid: &str, identity: &str) -> ApiRe
     if let Some((uuid, _)) = livekit::parse_carbon_identity(identity) {
         let mut conn = app.db.conn().await?;
         timers::cancel(&mut conn, &grace_timer(ringid, uuid)).await?;
+        // Whoever left may not come back with the token from before, which LiveKit takes for some
+        // minutes. Somebody who answers again has joined before they get a new one.
+        let left: bool = value!(
+            conn,
+            "SELECT EXISTS (SELECT 1 FROM participants p JOIN calls c USING (ringid)
+               WHERE p.ringid = $1 AND p.account_uuid = $2 AND p.state = 'left' AND c.state != 'ended')",
+            ringid,
+            uuid
+        )?;
+        if left {
+            let job = Job::RemoveFromRoom {
+                ringid: ringid.to_string(),
+                identity: identity.to_string(),
+            };
+            let name = remove_timer(ringid, identity);
+            timers::schedule(&mut conn, &name, Duration::ZERO, &job).await?;
+        }
     }
     Ok(())
 }
@@ -1955,10 +1972,60 @@ pub async fn representative_hangup(
     Ok(())
 }
 
-// ---- account deletion ----------------------------------------------------------------------------
+// ---- the end of a sign-in ------------------------------------------------------------------------
 
-/// Takes an account whose Ring account is being deleted off every live call: it leaves the calls
-/// it is on, invitations to or from it stop ringing, and a voicemail being left for it ends.
+/// Takes a device that is being signed out off the call it carries: its account leaves, and the
+/// device hears and says nothing more.
+pub async fn sign_out(app: &AppState, device_id: &str) -> ApiResult<()> {
+    let mut conn = app.db.conn().await?;
+    let found: Vec<(String, String)> = rows!(
+        conn,
+        "SELECT p.ringid, p.account_uuid FROM sessions s JOIN participants p USING (account_uuid) JOIN calls c USING (ringid)
+         WHERE s.device_id = $1 AND p.device_id = $1 AND p.state = 'joined' AND c.state IN ('ringing', 'active', 'voicemail')",
+        device_id
+    )?;
+    drop(conn);
+    for (ringid, uuid) in found {
+        let mut tx = app.db.begin().await?;
+        let Some(data) = lock(&mut tx, &ringid).await? else {
+            continue;
+        };
+        // The call may have ended, or moved to another device.
+        let carried = data
+            .participant(&uuid)
+            .is_some_and(|p| p.joined() && p.device_id.as_deref() == Some(device_id));
+        if data.call.state == CallState::Ended || !carried {
+            continue;
+        }
+        let mut fx = Effects::default();
+        put_out(&mut tx, &data, &uuid).await?;
+        leave_tx(&mut tx, &data, &uuid, &mut fx).await?;
+        fx.commit(app, tx, &ringid).await?;
+    }
+    Ok(())
+}
+
+/// Takes the device that carries the call for an account out of the room. One that leaves by itself
+/// goes on its own; one that may not be there any more is not waited for.
+async fn put_out(conn: &mut Conn, data: &CallData, uuid: &str) -> Result<()> {
+    let identity = data
+        .participant(uuid)
+        .filter(|p| p.joined())
+        .and_then(|p| p.media_identity.as_deref());
+    let Some(identity) = identity.filter(|i| livekit::parse_carbon_identity(i).is_some()) else {
+        return Ok(());
+    };
+    let ringid = data.call.ringid.as_str();
+    let job = Job::RemoveFromRoom {
+        ringid: ringid.to_string(),
+        identity: identity.to_string(),
+    };
+    timers::schedule(conn, &remove_timer(ringid, identity), Duration::ZERO, &job).await
+}
+
+/// Takes an account whose Ring account is being deleted, or whose access was removed, off every live
+/// call: it leaves the calls it is on, invitations to or from it stop ringing, and a voicemail being
+/// left for it ends.
 pub async fn withdraw(app: &AppState, uuid: &str) -> ApiResult<()> {
     let mut conn = app.db.conn().await?;
     let ringids: Vec<String> = values!(
@@ -1996,6 +2063,7 @@ async fn withdraw_tx(tx: &mut Tx, data: &CallData, uuid: &str, fx: &mut Effects)
     }
     let data = load(tx, ringid).await?.ok_or_else(ApiError::internal)?;
     if data.participant(uuid).is_some_and(|p| p.joined()) {
+        put_out(tx, &data, uuid).await?;
         return leave_tx(tx, &data, uuid, fx).await;
     }
     let callee = data.is_direct() && data.invitations.first().is_some_and(|i| i.to_uuid == uuid);
