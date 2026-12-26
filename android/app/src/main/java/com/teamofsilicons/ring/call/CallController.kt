@@ -635,10 +635,14 @@ class CallController(
             end(rt, DisconnectCause.LOCAL, "CALL ENDED")
             return publish()
         }
-        val text = if (rt.phase == CallPhase.Voicemail) "MESSAGE SENT" else "CALL ENDED"
-        leftCalls += ringid
-        end(rt, DisconnectCause.LOCAL, text)
+        end(rt, DisconnectCause.LOCAL, if (rt.phase == CallPhase.Voicemail) "MESSAGE SENT" else "CALL ENDED")
         publish()
+        leave(ringid)
+    }
+
+    /** Tells the server that this person left. From now on this device does not rejoin the call by itself. */
+    private fun leave(ringid: String) {
+        leftCalls += ringid
         scope.launch {
             for (attempt in 0 until 3) {
                 try {
@@ -1036,19 +1040,25 @@ class CallController(
                         return@launch
                     }
                 } catch (e: ApiException) {
-                    if (!e.isNetwork && !e.retryable) {
-                        runCatching { api.call(rt.ringid) }.onSuccess { onCallUpdated(it) }
-                        rt.rejoining = false
-                        if (rt.phase != CallPhase.Ended) end(rt, DisconnectCause.ERROR, "CONNECTION LOST")
-                        publish()
-                        return@launch
-                    }
+                    if (!e.isNetwork && !e.retryable) return@launch giveUp(rt)
                 }
             }
-            rt.rejoining = false
-            end(rt, DisconnectCause.ERROR, "CONNECTION LOST")
-            publish()
+            giveUp(rt)
         }
+    }
+
+    /**
+     * This device cannot come back. Unless the call ended or is on another device of this person by now, that is
+     * leaving it. LiveKit tells the server who is gone, but not when LiveKit itself is what broke.
+     */
+    private suspend fun giveUp(rt: Runtime) {
+        runCatching { api.call(rt.ringid) }.onSuccess { onCallUpdated(it) }
+        rt.rejoining = false
+        if (rt.phase != CallPhase.Ended) {
+            end(rt, DisconnectCause.ERROR, "CONNECTION LOST")
+            leave(rt.ringid)
+        }
+        publish()
     }
 
     private suspend fun loadTranscript(rt: Runtime) {
