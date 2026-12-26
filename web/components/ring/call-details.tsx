@@ -180,7 +180,7 @@ function CallDetails({ ringid }: { ringid: string }) {
           <>
             <Button variant="primary" loading={calling === 'audio'} disabled={Boolean(calling)} onClick={() => void callBack('audio')}>
               <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
-              Call {person.kind === 'silicon' || !person.display_name ? person.id : person.display_name.split(/\s+/)[0]}
+              {`Call ${person.kind === 'silicon' || !person.display_name ? person.id : person.display_name.split(/\s+/)[0]}`}
             </Button>
             {videoWith(person) ? (
               <Button variant="secondary" loading={calling === 'video'} disabled={Boolean(calling)} onClick={() => void callBack('video')}>

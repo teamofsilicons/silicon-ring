@@ -50,13 +50,13 @@
   white-space: nowrap;
 }
 
-/* Over everything but the incoming-call sheet and toasts, dialogs (z-index 50 and 51) included. */
+/* Over everything but the incoming-call sheet and toasts, dialogs included. */
 .frame {
   position: fixed;
   top: env(safe-area-inset-top);
   right: 0;
   left: 0;
-  z-index: 55;
+  z-index: calc(var(--layer-popover) - 1);
   display: flex;
   justify-content: center;
   padding: var(--space-group);

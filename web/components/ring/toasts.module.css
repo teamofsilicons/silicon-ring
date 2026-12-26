@@ -6,7 +6,7 @@
   right: 0;
   bottom: max(var(--ring-toast-clearance, 0px), env(safe-area-inset-bottom));
   left: 0;
-  z-index: 60;
+  z-index: var(--layer-toast);
   pointer-events: none;
 }
 
