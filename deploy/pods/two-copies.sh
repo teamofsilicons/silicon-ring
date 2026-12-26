@@ -502,7 +502,8 @@ lost() { # what happens, whether LiveKit asks its rooms, in how many seconds the
     check "the call goes on" on_call "$ringid" "$ada"
     call leave "$ringid" "$ada" 2>/dev/null
     wait_for 60 "the call is over" over "$ringid" "$ada"
-    least=90
+    # 34 s from before and 60 s after. A steady tone loses a few of these in the recording's codec.
+    least=85
   else
     sleep 15
     check "a new call server alone does not end the call" on_call "$ringid" "$ada"
