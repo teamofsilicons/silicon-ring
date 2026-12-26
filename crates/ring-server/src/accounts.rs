@@ -588,10 +588,13 @@ struct HeldToken {
     operation: Option<String>,
 }
 
+/// The sealed token, the hash of the one last sent, and the key it was sent with.
+type StoredToken = (Option<Vec<u8>>, Option<String>, Option<String>);
+
 impl HeldToken {
     async fn read(app: &App, device_id: &str) -> Result<Option<HeldToken>> {
         let mut conn = app.db.conn().await?;
-        let found: Option<(Option<Vec<u8>>, Option<String>, Option<String>)> = row!(
+        let found: Option<StoredToken> = row!(
             conn,
             "SELECT s.refresh_sealed, o.token_hash, o.operation_key FROM sessions s
              LEFT JOIN refresh_operations o ON o.device_id = s.device_id

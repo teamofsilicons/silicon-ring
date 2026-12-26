@@ -158,6 +158,7 @@ impl Db {
         Ok(applied >= newest)
     }
 
+    #[cfg(test)]
     pub async fn close(&self) {
         self.pool.close().await;
     }

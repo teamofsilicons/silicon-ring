@@ -52,10 +52,10 @@ pub async fn worker(app: AppState) {
             tracing::warn!(%error, "could not store which sockets are closed");
             app.hub.forget_later();
         }
-        if in_a_row >= SURE_AFTER {
-            if let Err(error) = clear_up(&app).await {
-                tracing::warn!(%error, "could not clear up after a copy that is gone");
-            }
+        if in_a_row >= SURE_AFTER
+            && let Err(error) = clear_up(&app).await
+        {
+            tracing::warn!(%error, "could not clear up after a copy that is gone");
         }
         crate::media::tend(&app, in_a_row >= SURE_AFTER).await;
     }

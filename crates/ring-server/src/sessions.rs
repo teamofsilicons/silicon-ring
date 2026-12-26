@@ -688,7 +688,7 @@ async fn web_callback_inner(
     let account = tokens.account.clone().ok_or("signin_failed")?;
     if account.kind.as_str() != "carbon" {
         if let Some(refresh) = &tokens.refresh_token {
-            accounts::spawn_revoke(&app, refresh.expose().to_string());
+            accounts::spawn_revoke(app, refresh.expose().to_string());
         }
         return Err("silicon_use_cli");
     }
@@ -1065,8 +1065,11 @@ pub struct PushTarget {
     pub environment: Option<String>,
 }
 
+/// `PushTarget` as it is stored, in the same order.
+type StoredTarget = (String, Option<String>, bool, String, String, Option<String>);
+
 pub async fn push_targets(conn: &mut Conn, uuid: &str) -> Result<Vec<PushTarget>> {
-    let found: Vec<(String, Option<String>, bool, String, String, Option<String>)> = rows!(
+    let found: Vec<StoredTarget> = rows!(
         conn,
         concat!(
             "SELECT s.device_id, s.platform, s.ring_enabled, p.kind, p.token, p.environment

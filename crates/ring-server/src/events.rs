@@ -191,9 +191,3 @@ fn woken(app: &AppState, wake: Wake) {
         Wake::Converted { to_key, made } => app.conversions.finish(&to_key, made),
     }
 }
-
-/// How many frames wait in the table for the hourly cleanup.
-#[cfg(test)]
-pub async fn stored(conn: &mut Conn) -> Result<i64> {
-    crate::db::value!(conn, "SELECT count(*) FROM event_frames")
-}
