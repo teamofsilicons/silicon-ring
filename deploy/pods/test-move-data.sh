@@ -8,7 +8,7 @@ run="ring-pods-move-$$"
 trap 'docker rm -fv "$run-postgres" "$run-s3" >/dev/null 2>&1 || true' EXIT
 
 docker run -d --name "$run-postgres" -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 \
-  postgres:17-alpine -c fsync=off >/dev/null
+  postgres:18-alpine -c fsync=off >/dev/null
 docker run -d --name "$run-s3" -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=ring-test \
   -p 127.0.0.1::9090 adobe/s3mock >/dev/null
 

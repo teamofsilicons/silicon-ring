@@ -521,7 +521,7 @@ def main():
     print(f"\n{len(PASSED)} checks passed, {len(FAILED)} failed, {len(routes)} addresses in the API")
     for what in FAILED:
         print(f"  failed: {what}")
-    sys.exit(bool(FAILED))
+    sys.exit(bool(FAILED) or not PASSED)
 
 
 if __name__ == "__main__":
