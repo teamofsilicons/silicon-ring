@@ -1,21 +1,19 @@
-//! The call recorder (`ring:recorder`): mixes every voice into one continuous 48 kHz WAV, compresses
-//! and uploads it when the call ends, and streams each carbon's authoritative track to Deepgram.
+//! The call recorder (`ring:recorder`): mixes every voice into one continuous recording, which goes
+//! to S3 in pieces while the call runs (see [`crate::pieces`]), and streams each carbon's
+//! authoritative track to Deepgram.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use ring_proto::internal::{FromMedia, RosterMember};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
-    audio::{self, Buffering, Clock, Feeds, Late, RECORD_RATE, WavWriter},
+    audio::{self, Buffering, Clock, Feeds, Late, RECORD_RATE},
+    pieces::{self, Recording},
     room::{self, Change},
     roster::{self, Roster},
+    services::{PATIENCE, patiently},
     stt,
     supervisor::{RecControl, Session, Supervisor},
 };
@@ -31,39 +29,55 @@ pub struct Params {
 const STT_QUEUE: usize = 500;
 /// The longest a new track's audio waits for its pre-roll before it is transcribed. It is in
 /// the recording either way: late audio is mixed in where it belongs.
-const PREROLL_HOLD: Duration = Duration::from_secs(4);
+pub const PREROLL_HOLD: Duration = Duration::from_secs(4);
+/// The longest wait before joining the room again after the connection to LiveKit failed.
+const MAX_REJOIN_DELAY: Duration = Duration::from_secs(10);
+
+/// Why a recorder stopped.
+enum Ended {
+    /// The call is over: ring-server said so, or its room was closed.
+    Over,
+    /// The call goes on with another worker's recorder, which this one's pieces are left to.
+    HandedOver,
+    /// The connection to LiveKit failed, and the call may well go on.
+    Lost(String),
+}
 
 pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Session<RecControl>) {
     tracing::info!(ringid = %params.ringid, "recorder starting");
-    let finished = match record(&supervisor, &params, &mut session).await {
-        Ok((path, duration_ms)) if duration_ms > 0 => {
-            match supervisor.services.store(&path, &params.s3_key).await {
-                Ok(bytes) => {
-                    let _ = std::fs::remove_file(&path);
-                    tracing::info!(ringid = %params.ringid, duration_ms, bytes, "recording uploaded");
-                    FromMedia::RecordingFinished {
-                        ringid: params.ringid.clone(),
-                        s3_key: Some(params.s3_key.clone()),
-                        duration_ms: Some(duration_ms),
-                        error: None,
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(ringid = %params.ringid, path = %path.display(), "recording kept locally: {e:#}");
-                    failed(&params.ringid, format!("{e:#}"))
-                }
+    let key = pieces::file_key(&params.s3_key);
+    if let Ended::HandedOver = record(&supervisor, &params, &key, &mut session).await {
+        tracing::info!(ringid = %params.ringid, "recorder left; another worker continues this recording");
+        return;
+    }
+    // This also finishes a recording whose worker died, when ring-server starts and stops a
+    // recorder for a call that is over.
+    let services = &supervisor.services;
+    let finished = match services.bucket() {
+        Ok(_) => {
+            patiently(PATIENCE, "finishing the recording", || {
+                pieces::finish(services, &key)
+            })
+            .await
+        }
+        Err(e) => Err(e),
+    };
+    supervisor.reporter.send(match finished {
+        Ok(Some(duration_ms)) if duration_ms > 0 => {
+            tracing::info!(ringid = %params.ringid, duration_ms, "recording stored");
+            FromMedia::RecordingFinished {
+                ringid: params.ringid.clone(),
+                s3_key: Some(key),
+                duration_ms: Some(duration_ms),
+                error: None,
             }
         }
-        Ok((path, _)) => {
-            let _ = std::fs::remove_file(&path);
-            failed(&params.ringid, "no audio was recorded".into())
-        }
+        Ok(_) => failed(&params.ringid, "no audio was recorded".into()),
         Err(e) => {
-            tracing::warn!(ringid = %params.ringid, "recorder failed: {e:#}");
+            tracing::error!(ringid = %params.ringid, "recording not finished, its pieces stay in S3: {e:#}");
             failed(&params.ringid, format!("{e:#}"))
         }
-    };
-    supervisor.reporter.send(finished);
+    });
 }
 
 fn failed(ringid: &str, error: String) -> FromMedia {
@@ -87,30 +101,16 @@ pub fn file_name(id: &str) -> String {
         .collect()
 }
 
-/// Records until stopped or the room goes away. A recording interrupted by a media failure
-/// is still finished and kept: a partial recording beats none.
+/// Records until the call is over or another worker has it, and stores all of it in pieces. When
+/// the connection to LiveKit fails, it joins the room again: what it has so far is kept, and the
+/// recording goes on from there.
 async fn record(
     supervisor: &Supervisor,
     p: &Params,
+    key: &str,
     session: &mut Session<RecControl>,
-) -> Result<(PathBuf, u64)> {
-    let (room, events) = room::join(
-        &supervisor.config.livekit_url,
-        &p.token,
-        room::Joining::Listener,
-        room::Cameras::Refused,
-    )
-    .await?;
-    if session.stop.is_cancelled() {
-        let _ = room.close().await;
-        anyhow::bail!("stopped before the recorder joined the call");
-    }
-    let path = supervisor
-        .config
-        .data_dir
-        .join("recordings")
-        .join(format!("{}.wav", file_name(&p.ringid)));
-    let mut wav = open_recording(&path)?;
+) -> Ended {
+    let mut recording = Recording::begin(supervisor.services.clone(), key, &supervisor.worker_id);
     let mut recorder = Recorder {
         supervisor,
         ringid: p.ringid.clone(),
@@ -118,35 +118,49 @@ async fn record(
         transcribers: HashMap::new(),
         retired: Vec::new(),
     };
-    let outcome = recorder.run(events, session, &mut wav).await;
-    let _ = room.close().await;
+    let mut delay = Duration::from_millis(500);
+    let ended = loop {
+        let joined = room::join(
+            &supervisor.config.livekit_url,
+            &p.token,
+            room::Joining::Listener,
+            room::Cameras::Refused,
+        )
+        .await;
+        let ended = match joined {
+            Ok((room, events)) => {
+                delay = Duration::from_millis(500);
+                let ended = recorder.run(events, session, &mut recording).await;
+                let _ = room.close().await;
+                ended
+            }
+            Err(e) => Ended::Lost(format!("{e:#}")),
+        };
+        let ended = if supervisor.shutdown.is_cancelled() {
+            Ended::HandedOver
+        } else if session.stop.is_cancelled() {
+            Ended::Over
+        } else {
+            ended
+        };
+        let Ended::Lost(reason) = ended else {
+            break ended;
+        };
+        tracing::warn!(ringid = %p.ringid, "the recorder is not in the call, joining again: {reason}");
+        let _ = tokio::time::timeout(delay, session.stop.cancelled()).await;
+        delay = (delay * 2).min(MAX_REJOIN_DELAY);
+    };
     recorder.close_transcribers().await;
-    if let Err(e) = &outcome {
-        tracing::warn!(ringid = %p.ringid, "recording interrupted: {e:#}");
-    }
-    tracing::info!(ringid = %p.ringid, duration_ms = wav.duration_ms(), "recording finished");
-    wav.finish()
-}
-
-/// Opens the call's recording file. One left behind by a worker that stopped without finishing
-/// it (a crash, then ring-server reissuing the recorder) is kept, and the call continues after it.
-fn open_recording(path: &Path) -> Result<WavWriter> {
-    if !path.exists() {
-        return WavWriter::create(path, RECORD_RATE);
-    }
-    let earlier = path.with_extension("earlier.wav");
-    std::fs::rename(path, &earlier)?;
-    let mut wav = WavWriter::create(path, RECORD_RATE)?;
-    match wav.append_file(&earlier) {
+    let samples = recording.samples();
+    match recording.close().await {
         Ok(()) => {
-            tracing::info!(path = %path.display(), duration_ms = wav.duration_ms(), "continuing an interrupted recording");
-            let _ = std::fs::remove_file(&earlier);
+            tracing::info!(ringid = %p.ringid, duration_ms = samples * 1000 / RECORD_RATE as u64, "recorder finished")
         }
         Err(e) => {
-            tracing::warn!(path = %earlier.display(), "could not continue an interrupted recording: {e:#}")
+            tracing::error!(ringid = %p.ringid, "part of the recording was not stored: {e:#}")
         }
     }
-    Ok(wav)
+    ended
 }
 
 struct Transcriber {
@@ -169,46 +183,51 @@ impl Recorder<'_> {
         &mut self,
         mut events: mpsc::UnboundedReceiver<livekit::RoomEvent>,
         session: &mut Session<RecControl>,
-        wav: &mut WavWriter,
-    ) -> Result<()> {
+        recording: &mut Recording,
+    ) -> Ended {
         let mut feeds = Feeds::new(RECORD_RATE, Buffering::RECORDING)
             .reporting(&self.ringid)
             .with_prerolls(self.supervisor.prerolls.clone(), &self.ringid, PREROLL_HOLD);
         let mut clock = Clock::new(RECORD_RATE);
-        // Where this run's timeline starts in the file, which may continue an earlier one.
-        let base = wav.samples();
+        // Where this timeline starts in the recording, which may continue after a lost connection.
+        let base = recording.samples();
         let mut tick = audio::tick_interval();
-        loop {
+        let ended = loop {
             tokio::select! {
-                _ = session.stop.cancelled() => break,
+                _ = session.stop.cancelled() => break Ended::Over,
                 _ = tick.tick() => {
                     for late in feeds.take_prerolls(&clock) {
-                        if let Err(e) = self.place(&feeds, late, base, wav) {
+                        if let Err(e) = self.place(&feeds, late, base, recording) {
                             tracing::warn!(ringid = %self.ringid, "pre-roll not recorded: {e:#}");
                         }
                     }
                     let position_ms = clock.position_ms();
                     let (n, pulled) = feeds.pull(&mut clock, usize::MAX);
                     if n > 0 {
-                        self.step(&feeds, &pulled, position_ms, n, wav)?;
+                        self.step(&feeds, &pulled, position_ms, n, recording);
                     }
                 }
                 Some(command) = session.control.recv() => self.command(command),
                 event = events.recv() => {
-                    let Some(event) = event else { break };
-                    if let Change::Ended | Change::Disconnected(_) = room::apply(&mut feeds, event, room::Cameras::Refused) {
-                        tracing::info!(ringid = %self.ringid, "the room ended");
-                        break;
+                    let Some(event) = event else { break Ended::Lost("the room closed".into()) };
+                    match room::apply(&mut feeds, event, room::Cameras::Refused) {
+                        Change::Ended => {
+                            tracing::info!(ringid = %self.ringid, "the room ended");
+                            break Ended::Over;
+                        }
+                        Change::Replaced => break Ended::HandedOver,
+                        Change::Disconnected(reason) => break Ended::Lost(reason),
+                        Change::None | Change::Left(_) => {}
                     }
                 }
             }
-        }
+        };
         // The jitter buffers still hold the last moments of the call.
         let (n, tail) = feeds.drain();
         if n > 0 {
-            self.step(&feeds, &tail, clock.position_ms(), n, wav)?;
+            self.step(&feeds, &tail, clock.position_ms(), n, recording);
         }
-        Ok(())
+        ended
     }
 
     fn command(&mut self, command: RecControl) {
@@ -230,24 +249,29 @@ impl Recorder<'_> {
         pulled: &HashMap<String, Vec<i32>>,
         position_ms: i64,
         n: usize,
-        wav: &mut WavWriter,
-    ) -> Result<()> {
+        recording: &mut Recording,
+    ) {
         let mut mix = vec![0i32; n];
         for (identity, samples) in pulled {
             if self.roster.audible(identity) {
                 audio::mix_into(&mut mix, samples);
             }
         }
-        wav.write(&audio::clip(&mix))?;
+        recording.write(&audio::clip(&mix));
         self.transcribe(feeds, pulled, position_ms, n);
-        Ok(())
     }
 
     /// Puts audio that belongs before what is already recorded where it belongs: a carbon's
     /// pre-roll, and their live audio held back while it was awaited. It also opens the
     /// carbon's transcript, unless their speech is already being transcribed from another
     /// device, whose stream cannot go back in time.
-    fn place(&mut self, feeds: &Feeds, late: Late, base: u64, wav: &mut WavWriter) -> Result<()> {
+    fn place(
+        &mut self,
+        feeds: &Feeds,
+        late: Late,
+        base: u64,
+        recording: &mut Recording,
+    ) -> Result<()> {
         if !self.roster.audible(&late.identity) {
             return Ok(());
         }
@@ -257,7 +281,7 @@ impl Recorder<'_> {
             return Ok(());
         };
         let start = late.start.max(0) as u64;
-        wav.mix_at(base + start, samples)?;
+        recording.mix_at(base + start, samples)?;
         let Some(uuid) = roster::carbon_account(&late.identity) else {
             return Ok(());
         };

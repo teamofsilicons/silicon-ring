@@ -6,16 +6,23 @@ use std::{path::Path, sync::Arc};
 use anyhow::{Context, Result, bail};
 use ring_proto::internal::FromMedia;
 
-use crate::{compress, recorder::file_name, supervisor::Supervisor};
+use crate::{
+    compress,
+    recorder::file_name,
+    services::{Services, patiently},
+    supervisor::Supervisor,
+};
 
 /// One at a time: an hour of audio is hundreds of megabytes as a WAV, and calls come first.
 static CONVERTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// How long to try to store a copy. The original stays, and ring-server asks again.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub async fn convert(supervisor: Arc<Supervisor>, from_key: String, to_key: String) {
     let _converting = CONVERTING.lock().await;
     let dir = supervisor
         .config
-        .data_dir
+        .scratch_dir
         .join("conversions")
         .join(file_name(&to_key));
     let result = run(&supervisor, &dir, &from_key, &to_key).await;
@@ -36,7 +43,7 @@ async fn run(supervisor: &Supervisor, dir: &Path, from_key: &str, to_key: &str) 
         services.download(from_key, &compressed).await?;
         let to = wav.clone();
         blocking(move || compress::to_wav(&compressed, &to)).await?;
-        return services.upload(&wav, to_key, "audio/wav").await;
+        return upload(services, &wav, to_key, "audio/wav").await;
     }
     services.download(from_key, &wav).await?;
     let (from, copy) = (wav.clone(), dir.join("check.wav"));
@@ -53,7 +60,14 @@ async fn run(supervisor: &Supervisor, dir: &Path, from_key: &str, to_key: &str) 
         Ok(made)
     })
     .await?;
-    services.upload(&made, to_key, compress::MIME).await
+    upload(services, &made, to_key, compress::MIME).await
+}
+
+async fn upload(services: &Services, path: &Path, key: &str, content_type: &str) -> Result<()> {
+    patiently(PATIENCE, "storing converted audio", || {
+        services.upload(path, key, content_type)
+    })
+    .await
 }
 
 async fn blocking<T: Send + 'static>(
