@@ -178,3 +178,38 @@ impl S3 {
             })
     }
 }
+
+#[cfg(test)]
+impl S3 {
+    /// The stand-in for S3 that `RING_TEST_S3_ENDPOINT` names. `None`, with a message, without one.
+    pub async fn stand_in() -> Option<S3> {
+        let Ok(endpoint) = std::env::var("RING_TEST_S3_ENDPOINT") else {
+            eprintln!("skipped: RING_TEST_S3_ENDPOINT names no S3 to test against");
+            return None;
+        };
+        let config = aws_sdk_s3::Config::builder()
+            .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+            .region(aws_sdk_s3::config::Region::new("us-east-1"))
+            .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                "test", "test", None, None, "test",
+            ))
+            .endpoint_url(endpoint)
+            .force_path_style(true)
+            .build();
+        Some(S3 {
+            client: aws_sdk_s3::Client::from_conf(config),
+            bucket: "ring-test".into(),
+        })
+    }
+
+    pub async fn put(&self, key: &str) {
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .body(b"audio".to_vec().into())
+            .send()
+            .await
+            .expect("stored a test file");
+    }
+}
