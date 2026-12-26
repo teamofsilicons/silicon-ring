@@ -342,6 +342,10 @@ async fn whoever_loses_access_is_off_the_call_and_the_others_go_on() {
     let identity = crate::livekit::carbon_identity("three", "dev_three");
     engine::media_joined(app, &ringid, &identity).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // Not somebody who is on the call, even when that was planned before they answered again.
+    engine::remove_from_room(app, &ringid, &identity)
+        .await
+        .unwrap();
     assert_eq!(stage.taken_out("dev_three", 0).await, 0);
     assert_eq!(stage.taken_out("dev_one", 0).await, 0);
     stage.end().await;

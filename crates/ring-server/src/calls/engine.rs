@@ -2005,6 +2005,22 @@ pub async fn sign_out(app: &AppState, device_id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// Takes a device out of a call's room, unless it carries the call by now (`Job::RemoveFromRoom`).
+pub async fn remove_from_room(app: &AppState, ringid: &str, identity: &str) -> ApiResult<()> {
+    let mut conn = app.db.conn().await?;
+    let carries: bool = value!(
+        conn,
+        "SELECT EXISTS (SELECT 1 FROM participants WHERE ringid = $1 AND media_identity = $2 AND state = 'joined')",
+        ringid,
+        identity
+    )?;
+    drop(conn);
+    if !carries && let Err(error) = app.livekit.remove_participant(ringid, identity).await {
+        tracing::debug!(%error, "the device was already gone from the room");
+    }
+    Ok(())
+}
+
 /// Takes the device that carries the call for an account out of the room. One that leaves by itself
 /// goes on its own; one that may not be there any more is not waited for.
 async fn put_out(conn: &mut Conn, data: &CallData, uuid: &str) -> Result<()> {

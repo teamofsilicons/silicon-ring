@@ -806,22 +806,25 @@ pub async fn revoke_account(
 /// Fails when Accounts gave no clear answer about one of them, so that the message comes again.
 ///
 /// Ring holds no refresh token of an Interface's, so it cannot tell whether that sign-in is the one
-/// that ended. An Interface therefore has to show a token that Accounts calls live now. By webhook it
-/// is told nothing more once the token Ring last saw expires, until it does.
+/// that ended. An Interface therefore has to show a token that Accounts calls live now, and to open its
+/// socket again. By webhook it is told nothing more once the token Ring last saw expires, until it does.
 pub async fn revoke_ended_sign_ins(
     app: &AppState,
     uuid: &str,
     signed_in_before: Option<i64>,
 ) -> ApiResult<()> {
-    let mut conn = app.db.conn().await?;
-    exec!(
-        conn,
+    let mut tx = app.db.begin().await?;
+    let interfaces: Vec<String> = db::values!(
+        tx,
         "UPDATE sessions SET webhook_until = LEAST(webhook_until, expires_at), expires_at = LEAST(expires_at, $2)
-         WHERE account_uuid = $1 AND interface",
+         WHERE account_uuid = $1 AND interface AND revoked_at IS NULL RETURNING device_id",
         uuid,
         now_ms()
     )?;
-    drop(conn);
+    for device in &interfaces {
+        events::revoke_device(&mut tx, device).await?;
+    }
+    tx.commit().await?;
     let mut unclear = false;
     for device in signed_in(app, uuid, signed_in_before).await? {
         match accounts::session_liveness(app, &device, uuid).await {

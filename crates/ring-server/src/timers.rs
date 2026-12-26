@@ -408,9 +408,7 @@ async fn perform(app: &AppState, job: Job, attempts: i64) -> ApiResult<Option<Du
             only_if_absent,
         } => engine::media_lost(app, &ringid, &uuid, &identity, only_if_absent).await?,
         Job::RemoveFromRoom { ringid, identity } => {
-            if let Err(error) = app.livekit.remove_participant(&ringid, &identity).await {
-                tracing::debug!(%error, "old device was already gone after handoff");
-            }
+            engine::remove_from_room(app, &ringid, &identity).await?;
         }
         Job::DeleteRoom { ringid } => return engine::delete_room(app, &ringid, attempts).await,
         Job::TranscriptBatch { ringid } => crate::transcript::send_batch(app, &ringid).await?,
