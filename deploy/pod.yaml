@@ -86,7 +86,10 @@ workers:
 
 env:
   RUST_LOG: What is logged, default info
-  RING_BIND: Where ring-server's public port listens, 0.0.0.0:8080
+  RING_BIND: Where ring-server's public port listens, default 0.0.0.0:8080
+  RING_INTERNAL_BIND: Where its port for our own pods listens, default 0.0.0.0:8081
+  RING_WORKER_THREADS: How many threads run ring-server, default 2
+  RING_DATABASE_CONNECTIONS: How many connections it opens to Postgres, default 5
   SILICON_RING_BACKEND_URL: Ring's own address, where web sign-in returns to
   SILICON_RING_URL: The site people open; its pages may call the server from the browser
   SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
@@ -132,6 +135,10 @@ secrets:
 
 optional:
   - RUST_LOG
+  - RING_BIND
+  - RING_INTERNAL_BIND
+  - RING_WORKER_THREADS
+  - RING_DATABASE_CONNECTIONS
   - SILICON_ACCOUNTS_URL
   - RING_ALLOWED_ORIGINS
   - RING_ACCOUNTS_APP_ID
@@ -145,12 +152,18 @@ optional:
   - LIVEKIT_REDIS_USE_TLS
   - LIVEKIT_REDIS_USERNAME
   - LIVEKIT_REDIS_PASSWORD
-
-# In practice nothing may reach real people or cost money.
-practice_stand_ins:
+  # Push. Leave these seven out in practice, so that nobody's phone rings: without them ring-server
+  # sends none, but it does not start with a made-up key.
   - RING_APNS_KEY_BASE64
+  - RING_APNS_KEY_ID
+  - RING_APNS_TEAM_ID
+  - RING_APNS_BUNDLE_ID
   - RING_FCM_SERVICE_ACCOUNT_BASE64
   - RING_VAPID_PRIVATE_KEY
+  - RING_VAPID_PUBLIC_KEY
+
+# In practice nothing may cost money. Any value will do.
+practice_stand_ins:
   - OPENAI_API_KEY
   - DEEPGRAM_API_KEY
 

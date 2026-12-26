@@ -8,7 +8,8 @@
 //!   pod-call ring-server                     ring-server's port 8081, directed by POST requests
 //!   pod-call listen URL HZ…                  what is in a WAV
 //!
-//! The LiveKit key pair and the media secret come from the environment, as for the real programs.
+//! The LiveKit key pair and the media secret come from the environment, as for the real programs. A
+//! person whose token comes from ring-server gets it as LIVEKIT_TOKEN. A track's name says its tone.
 
 use std::{
     collections::HashMap,
@@ -75,7 +76,7 @@ fn say(what: &str) {
     );
 }
 
-fn token(identity: &str, ring: &str, tone: Option<f64>, hidden: bool) -> Result<String> {
+fn token(identity: &str, ring: &str, hidden: bool) -> Result<String> {
     let key = std::env::var("RING_LIVEKIT_API_KEY").context("RING_LIVEKIT_API_KEY")?;
     let secret = std::env::var("RING_LIVEKIT_API_SECRET").context("RING_LIVEKIT_API_SECRET")?;
     let grants = VideoGrants {
@@ -89,7 +90,6 @@ fn token(identity: &str, ring: &str, tone: Option<f64>, hidden: bool) -> Result<
     };
     Ok(AccessToken::with_api_key(&key, &secret)
         .with_identity(identity)
-        .with_metadata(&tone.map(|hz| hz.to_string()).unwrap_or_default())
         .with_ttl(Duration::from_secs(6 * 3600))
         .with_grants(grants)
         .to_jwt()?)
@@ -151,11 +151,15 @@ impl Hearing {
 /// A person on a call: plays a tone, and says whom they hear and what happens to the connection.
 /// When LiveKit ends the connection for good, they join again, as Ring's apps do.
 async fn join(url: &str, ring: &str, name: &str, hz: f64, seconds: u64) -> Result<()> {
+    let token = match std::env::var("LIVEKIT_TOKEN") {
+        Ok(token) => token,
+        Err(_) => token(name, ring, false)?,
+    };
     let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
     let heard: Arc<Mutex<HashMap<String, Hearing>>> = Arc::default();
     while tokio::time::Instant::now() < until {
         let started = Instant::now();
-        let connected = Room::connect(url, &token(name, ring, Some(hz), false)?, {
+        let connected = Room::connect(url, &token, {
             let mut options = RoomOptions::default();
             options.auto_subscribe = true;
             options
@@ -174,7 +178,7 @@ async fn join(url: &str, ring: &str, name: &str, hz: f64, seconds: u64) -> Resul
             started.elapsed().as_secs_f64(),
             room.maybe_sid().map_or_else(String::new, |s| s.to_string())
         ));
-        let tone = tokio::spawn(play(publish(&room).await?, hz));
+        let tone = tokio::spawn(play(publish(&room, hz).await?, hz));
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
@@ -183,11 +187,11 @@ async fn join(url: &str, ring: &str, name: &str, hz: f64, seconds: u64) -> Resul
             match event {
                 Some(RoomEvent::TrackSubscribed {
                     track: RemoteTrack::Audio(track),
+                    publication,
                     participant,
-                    ..
                 }) => {
                     let who = participant.identity().to_string();
-                    let Ok(hz) = participant.metadata().parse() else {
+                    let Ok(hz) = publication.name().parse() else {
                         continue;
                     };
                     let heard = heard.clone();
@@ -219,14 +223,17 @@ async fn join(url: &str, ring: &str, name: &str, hz: f64, seconds: u64) -> Resul
     Ok(())
 }
 
-async fn publish(room: &Room) -> Result<NativeAudioSource> {
-    let options = AudioSourceOptions {
+async fn publish(room: &Room, hz: f64) -> Result<NativeAudioSource> {
+    let source = AudioSourceOptions {
         echo_cancellation: false,
         noise_suppression: false,
         auto_gain_control: false,
     };
-    let source = NativeAudioSource::new(options, RATE, 1, 100);
-    let track = LocalAudioTrack::create_audio_track("tone", RtcAudioSource::Native(source.clone()));
+    let source = NativeAudioSource::new(source, RATE, 1, 100);
+    let track = LocalAudioTrack::create_audio_track(
+        &hz.to_string(),
+        RtcAudioSource::Native(source.clone()),
+    );
     let options = TrackPublishOptions {
         source: TrackSource::Microphone,
         dtx: false,
@@ -294,7 +301,7 @@ async fn hear(
 
 /// Joins without sound and tells what LiveKit answered.
 async fn node(url: &str, ring: &str) -> Result<()> {
-    let token = token("observer", ring, None, true)?;
+    let token = token("observer", ring, true)?;
     let (client, answer, _events) =
         livekit_signaling::SignalClient::connect(url, &token, Default::default(), None).await?;
     let node = answer.server_info.unwrap_or_default().node_id;
@@ -374,7 +381,7 @@ async fn start(
     State(server): State<Server>,
     Path((worker, ringid)): Path<(String, String)>,
 ) -> StatusCode {
-    match token("ring:recorder", &ringid, None, true) {
+    match token("ring:recorder", &ringid, true) {
         Ok(token) => record(&server, &worker, ringid, token),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }

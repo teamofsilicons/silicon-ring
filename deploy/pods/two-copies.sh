@@ -14,7 +14,8 @@
 # reaches a call, it does so over LiveKit's private address.
 #
 # `pod-call ring-server` stands in for ring-server's inner port, so that this test can tell the
-# workers what to do. Two copies of ring-server itself are tested by api-test/run.sh.
+# workers what to do. Only the part "server" uses the real one. It is not run by default until
+# ring-server is in the image: add it to PARTS. Its API is tested by api-test/run.sh.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -37,6 +38,7 @@ clean_up() {
   fi
   docker ps -aq --filter "name=^$run-" | xargs docker rm -fv >/dev/null 2>&1 || true
   docker network rm "$run-inside" "$run-outside" >/dev/null 2>&1 || true
+  docker volume rm "$run-files" >/dev/null 2>&1 || true
   exit "$result"
 }
 trap clean_up EXIT
@@ -179,22 +181,25 @@ usage() {
   docker stats --no-stream --format '    {{.Name}} {{.MemUsage}} {{.CPUPerc}}' |
     grep -E 'livekit|media' | sed "s/$run-//"
 }
-recording() { # copy, ring, least seconds, longest gap, hz…: what is in the finished recording
+recording() { # copy, ring, least seconds, hz…: what is in the finished recording
   curl -fs -X POST "$ring/test/convert/$(worker_of "$1")/$2"
   wait_for 60 "the recording of $2 becomes a WAV" converted "$2" || return 1
+  listen "http://s3:9090/ring-test/test/converted/$2.wav" "${@:3}"
+}
+listen() { # URL, least seconds, hz…: which tones are in a WAV. With 0 seconds it only shows them.
   local result heard hole
-  result=$(docker run --rm --network "$run-inside" "$client" listen \
-    "http://s3:9090/ring-test/test/converted/$2.wav" "${@:5}" 2>&1)
+  result=$(docker run --rm --network "$run-inside" "$client" listen "$1" "${@:3}" 2>&1)
   echo "  in the recording:"
   echo "$result" | sed 's/^/    /'
-  for hz in "${@:5}"; do
+  [ "$2" -gt 0 ] || return 0
+  for hz in "${@:3}"; do
     heard=$(echo "$result" | sed -n "s/^$hz Hz: \([0-9]*\)\..*/\1/p")
     hole=$(echo "$result" | sed -n "s/^$hz Hz: .* longest gap \([0-9]*\)\..*/\1/p")
-    [ "$3" -gt 0 ] || continue # only to see what is there
-    if [ "${heard:-0}" -ge "$3" ] && [ "${hole:-9999}" -le "$4" ]; then
-      ok "$hz Hz is in it for at least $3 s, without a gap of more than $4 s"
+    # Another worker's part begins with the moment it needs to hear everybody.
+    if [ "${heard:-0}" -ge "$2" ] && [ "${hole:-9999}" -lt 3 ]; then
+      ok "$hz Hz is in it for at least $2 s, without a gap of 3 s"
     else
-      bad "$hz Hz should be in it for at least $3 s, without a gap of more than $4 s"
+      bad "$hz Hz should be in it for at least $2 s, without a gap of 3 s"
     fi
   done
 }
@@ -246,7 +251,7 @@ recording_part() {
   stop_recording 2 rec
   wait_for 60 "the recording is finished" finished rec
   said | grep 'recording.finished' | grep '"rec"' | sed 's/^/    /'
-  recording 2 rec 45 0 500 900
+  recording 2 rec 45 500 900
   local left
   left=$(curl -fs "http://127.0.0.1:$(port s3 9090)/ring-test?list-type=2&prefix=test/pieces/" | grep -c '<Key>' || true)
   if [ "$left" = 0 ]; then ok "no pieces are left"; else bad "pieces are left"; fi
@@ -269,7 +274,7 @@ orphaned() {
   media 2
   curl -fs -X POST "$ring/test/finish/$(worker_of 2)/orphaned"
   wait_for 60 "the recording is finished" finished orphaned && ok "the recording is finished"
-  recording 2 orphaned 8 0 500 900
+  recording 2 orphaned 8 500 900
 }
 
 # ── A call that lasts longer than a stopping worker may wait ──────────────────────────────────────
@@ -289,7 +294,7 @@ limit() {
   wait_for 60 "the call ends" stopped limit-a
   stop_recording 2 limit
   wait_for 60 "the recording is finished" finished limit && ok "the recording is finished"
-  recording 2 limit 45 0 500 900
+  recording 2 limit 45 500 900
   docker rm -f "$run-media-4" >/dev/null
 }
 
@@ -320,7 +325,87 @@ server_away() {
   people away
   stop_recording 1 away
   wait_for 60 "the recording is finished" finished away && ok "the recording is finished"
-  recording 1 away 45 0 500
+  recording 1 away 45 500
+}
+
+# ── The same with the real ring-server ────────────────────────────────────────────────────────────
+real_server() { # starts it with nothing kept but Postgres and S3
+  pod ring --network "$run-inside" --network-alias ring -p 127.0.0.1::8080 "${settings[@]}" "$image" serve
+  start ring
+  wait_for 60 "ring-server starts" curl -fs "http://127.0.0.1:$(port ring 8080)/readyz"
+}
+call() { # step, …: a step of call.py
+  docker run --rm --network "$run-inside" -v "$run-files:/test:ro" -w /test -e RING_COPIES=http://ring:8080 \
+    -e RING_MEDIA_SECRET=test-media-secret-test "${keys[@]}" -e RING_ACCOUNTS_WEBHOOK_SECRET=test-webhook-secret \
+    -e PYTHONDONTWRITEBYTECODE=1 python:3.13-alpine python call.py "$@"
+}
+guest() { # name, hz, seconds, token: a person whose token comes from ring-server
+  docker run -d --name "$run-real-$1" --network "$run-outside" -e LIVEKIT_TOKEN="$4" "$client" \
+    join ws://livekit:7880 "$ringid" "$1" "$2" "$3" >/dev/null
+}
+server() {
+  say "server: the real ring-server is killed during a call and starts again after 30 s"
+  docker rm -f "$run-ring" >/dev/null
+  settings=(
+    -e DATABASE_URL="postgres://postgres:test@postgres:5432/ring" "${keys[@]}"
+    -e SILICON_RING_BACKEND_URL=http://ring:8080 -e SILICON_RING_URL=http://ring:8080
+    -e SILICON_ACCOUNTS_BACKEND_URL=http://stand-ins:8090 -e SILICON_TING_BACKEND_URL=http://stand-ins:8091
+    -e RING_ALLOW_INSECURE_HTTP=1 -e RING_LIVEKIT_URL=http://livekit:7880
+    -e RING_LIVEKIT_PUBLIC_URL=ws://livekit:7880 -e RING_MEDIA_SECRET=test-media-secret-test
+    -e RING_ACCOUNTS_APP_SECRET=test-app-secret -e RING_ACCOUNTS_WEBHOOK_SECRET=test-webhook-secret
+    -e RING_ENCRYPTION_KEY="$(printf '0%.0s' $(seq 63))1"
+    -e RING_S3_BUCKET=ring-test -e RING_S3_PREFIX=test/ -e AWS_ENDPOINT_URL_S3=http://s3:9090
+    -e AWS_REGION=us-east-1 -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test
+  )
+  docker run -d --name "$run-postgres" --network "$run-inside" --network-alias postgres \
+    -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ring postgres:18-alpine >/dev/null
+  # Copied in, not mounted: the machine that runs Docker may not see this folder.
+  docker volume create "$run-files" >/dev/null
+  docker create --name "$run-files" -v "$run-files:/test" python:3.13-alpine >/dev/null
+  docker cp -q deploy/pods/api-test/. "$run-files:/test"
+  docker cp -q deploy/pods/call.py "$run-files:/test"
+  docker run -d --name "$run-stand-ins" --network "$run-inside" --network-alias stand-ins \
+    -v "$run-files:/test:ro" -w /test -e PYTHONDONTWRITEBYTECODE=1 python:3.13-alpine python stand_ins.py >/dev/null
+  wait_for 60 "Postgres starts" docker exec "$run-postgres" pg_isready -U postgres -d ring -h 127.0.0.1
+  docker run --rm --network "$run-inside" --read-only "${settings[@]}" "$image" migrate ||
+    { bad "ring-server migrate"; return 1; }
+  real_server || return 1
+  wait_for 60 "ring-media connects" ready media-1
+
+  local ringid ada bob eve ada_identity bob_identity ada_token bob_token eve_token
+  eval "$(call start)"
+  [ -n "$ringid" ] || { bad "a call starts"; return 1; }
+  guest ada 500 110 "$ada_token"
+  guest bob 900 110 "$bob_token"
+  guest eve 1300 35 "$eve_token"
+  wait_for 20 "Ada hears Bob" hears real-ada "$bob_identity" && ok "Ada hears Bob"
+  sleep 10
+  docker kill "$run-ring" >/dev/null
+  docker rm -f "$run-ring" >/dev/null
+  echo "  $(date -u +%H:%M:%S) ring-server is gone"
+  sleep 30
+  check "Eve hung up meanwhile" stopped real-eve
+  real_server
+  echo "  $(date -u +%H:%M:%S) ring-server is back"
+  wait_for 30 "ring-media connects again" ready media-1 && ok "ring-media connected again"
+  eve_left() { call people "$ringid" "$ada" 2>/dev/null | grep -q 'c:eve=left'; }
+  wait_for 60 "ring-server notices that Eve left" eve_left && ok "ring-server noticed that Eve left"
+  echo "  now: $(call people "$ringid" "$ada" 2>&1)"
+  wait_for 90 "the call ends" stopped real-ada
+  wait_for 90 "the call ends" stopped real-bob
+  people real
+  no_gap real ada "$bob_identity"
+  no_gap real bob "$ada_identity"
+  call leave "$ringid" "$ada" "$bob" 2>/dev/null
+  local url
+  if url=$(call recording "$ringid" "$ada" 2>/dev/null); then
+    ok "the recording is ready"
+    listen "$url" 85 500 900
+  else
+    bad "the recording is not ready"
+  fi
+  docker rm -f "$run-ring" >/dev/null
+  ring_server
 }
 
 # ── An update during a call ───────────────────────────────────────────────────────────────────────
@@ -360,7 +445,7 @@ update() {
   people old
   stop_recording 1 old
   wait_for 60 "the recording of the first call is finished" finished old
-  recording 3 old 80 0 500 900
+  recording 3 old 80 500 900
   wait_for 60 "ring-media 1 ends after its call" stopped media-1 && ok "ring-media 1 ended after its call"
   wait_for 60 "LiveKit $host ends after its call" stopped "livekit-$host" &&
     ok "LiveKit $host ended after its call"
@@ -389,7 +474,7 @@ killed() {
   people killed
   stop_recording "$worker" killed
   wait_for 60 "the recording is finished" finished killed
-  recording "$worker" killed 0 9998 500 900
+  recording "$worker" killed 0 500 900
   livekit "$host"
 }
 
@@ -425,7 +510,7 @@ valkey_part() { # ring, command…
   people "$1"
   stop_recording "$worker" "$1"
   wait_for 60 "the recording is finished" finished "$1"
-  recording "$worker" "$1" 0 9998 500 900 1300
+  recording "$worker" "$1" 0 500 900 1300
 }
 media_copy() { # a ring-media copy that is ready
   for n in 1 2 3; do
@@ -438,7 +523,7 @@ set +e
 for part in $parts; do
   case "$part" in
     recording) recording_part ;;
-    hear | orphaned | limit | server_away | update | killed | emptied | restarted) "$part" ;;
+    hear | orphaned | limit | server_away | server | update | killed | emptied | restarted) "$part" ;;
     *) echo "no part is called $part" && exit 2 ;;
   esac
 done
