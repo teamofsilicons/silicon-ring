@@ -46,6 +46,8 @@ needs:
       # goes into the archive class after a day, playback/ expires after a day. No other prefix may
       # be archived, and pieces/, voicemail/ and kept/ must never expire: a piece can be the only
       # copy of what was said.
+  aws:
+    - "s3:RestoreObject"                  # ring-server brings a recording back from the archive
   udp: ["7882-7892", 3478]                # LiveKit: sound and video, and TURN
   tcp: [7881]                             # LiveKit: sound and video where UDP is blocked
   # These go straight from people's devices to the server that has their call, not through the load
@@ -65,9 +67,9 @@ workers:
     size: { cpu: 1000m, memory: 512Mi, memory_limit: 2Gi, tmp: 16Mi }
     scale: { min: 1, max: 1 }             # per call server: one server normally, two during an update
     # It has no /healthz on 8080. Port 7880 answers "OK" at /, but not while Valkey is away, although
-    # its calls go on then. So a failed answer must never stop it; a check that the port is open is
-    # enough.
-    health: false
+    # its calls go on then. So a failed answer must never stop it, only a closed port. A LiveKit that
+    # hangs keeps its port open, so this does not notice that.
+    health: port
     # Approved by the co-CTO, although the general limit is 660: after SIGTERM it takes no new calls
     # and ends when its last call does. Nobody waits for that; new copies take over at once.
     stop_seconds: 18000

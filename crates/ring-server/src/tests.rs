@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use ring_proto::{AcceptCall, CreateCall, CreatedCall};
+use ring_proto::{AcceptCall, CreateCall, CreatedCall, InviteToCall};
 use tower::ServiceExt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -16,7 +16,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::app::{AppState, testing};
 use crate::calls::engine;
 use crate::db::testing::{TestDb, database};
-use crate::db::{exec, maybe, value, values};
+use crate::db::{exec, maybe, row, value, values};
 use crate::extract::{Auth, authenticate};
 use crate::util::{now_ms, sha256_hex};
 use crate::{events, media, router, timers};
@@ -110,6 +110,85 @@ impl Stage {
         engine::create(&self.app, &self.on("dev_1").await, request)
             .await
             .unwrap()
+    }
+
+    /// The silicons `three` and `four`, signed in on `cli_3` and `cli_4`, talk with each other.
+    async fn silicons_talk(&self) -> String {
+        let mut conn = self.app.db.conn().await.unwrap();
+        for (uuid, device) in [("three", "cli_3"), ("four", "cli_4")] {
+            exec!(
+                conn,
+                "INSERT INTO accounts (uuid, id, kind, on_ring, profile_checked_at, lookup_checked_at, updated_at)
+                 VALUES ($1, 'si:' || $1, 'silicon', TRUE, $2, $2, 1)",
+                uuid,
+                now_ms()
+            )
+            .unwrap();
+            crate::settings::ensure_row(&mut conn, uuid).await.unwrap();
+            exec!(
+                conn,
+                "INSERT INTO sessions (device_id, token_hash, account_uuid, platform, created_at, last_seen_at, expires_at, signed_in_at)
+                 VALUES ($1, $2, $3, 'cli', 1, $4, $5, 1)",
+                device,
+                sha256_hex(token(device).as_bytes()),
+                uuid,
+                now_ms(),
+                i64::MAX
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let request = CreateCall {
+            to: "si:four".into(),
+            video: false,
+            start: None,
+            context: None,
+            context_mode: None,
+            approval_id: None,
+        };
+        let made = engine::create(&self.app, &self.on("cli_3").await, request)
+            .await
+            .unwrap();
+        let ringid = made.call.ringid;
+        assert_eq!(
+            engine::limit_silicons(&self.app, &ringid).await.unwrap(),
+            None
+        );
+        self.accept(&ringid, "cli_4").await.unwrap();
+        ringid
+    }
+
+    /// Moves everything that happened on a call into the past.
+    async fn later(&self, ringid: &str, by: Duration) {
+        let mut conn = self.app.db.conn().await.unwrap();
+        for sql in [
+            "UPDATE calls SET answered_at = answered_at - $2 WHERE ringid = $1",
+            "UPDATE participants SET left_at = left_at - $2 WHERE ringid = $1",
+            "UPDATE transcript_entries SET at = at - $2 WHERE ringid = $1",
+        ] {
+            let by = by.as_millis() as i64;
+            exec!(conn, sqlx::AssertSqlSafe(sql), ringid, by).unwrap();
+        }
+    }
+
+    async fn says(&self, ringid: &str, text: &str) {
+        let mut conn = self.app.db.conn().await.unwrap();
+        let kind = ring_proto::EntryKind::Speech;
+        let nothing = serde_json::json!({});
+        crate::transcript::append(&mut conn, ringid, kind, None, Some(text), nothing, None)
+            .await
+            .unwrap();
+    }
+
+    /// Whether somebody will look how long silicons talk on this call.
+    async fn silicons_watched(&self, ringid: &str) -> bool {
+        let mut conn = self.app.db.conn().await.unwrap();
+        value!(
+            conn,
+            "SELECT EXISTS (SELECT 1 FROM timers WHERE name = 'silicons:' || $1)",
+            ringid
+        )
+        .unwrap()
     }
 
     async fn accept(&self, ringid: &str, device: &str) -> crate::error::ApiResult<()> {
@@ -345,6 +424,135 @@ async fn a_carbon_the_recorder_misses_is_off_the_call_whatever_livekit_says() {
     engine::drop_carbon(app, &ringid, "two", two).await.unwrap();
     assert_eq!(stage.entries(&ringid, "left").await, 1);
     drop(conn);
+    stage.end().await;
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn silicons_talk_with_each_other_for_half_an_hour() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let app = &stage.app;
+    stage.worker("first").await;
+    let ringid = stage.silicons_talk().await;
+    for _ in 0..7 {
+        let next = engine::limit_silicons(app, &ringid).await.unwrap().unwrap();
+        assert!(next > 4 * MINUTE && next <= 5 * MINUTE, "{next:?}");
+        stage.later(&ringid, 4 * MINUTE).await;
+        stage.says(&ringid, "And another thing.").await;
+    }
+    // 28 minutes: the end comes before the silence would count.
+    let next = engine::limit_silicons(app, &ringid).await.unwrap().unwrap();
+    assert!(next > MINUTE && next <= 2 * MINUTE, "{next:?}");
+    assert_eq!(stage.state(&ringid).await, "active");
+    assert!(stage.silicons_watched(&ringid).await);
+
+    stage.later(&ringid, 2 * MINUTE).await;
+    stage.says(&ringid, "And one more.").await;
+    assert_eq!(engine::limit_silicons(app, &ringid).await.unwrap(), None);
+    assert_eq!(stage.state(&ringid).await, "ended");
+    assert_eq!(stage.entries(&ringid, "note").await, 1);
+    assert!(!stage.silicons_watched(&ringid).await);
+    let mut conn = app.db.conn().await.unwrap();
+    let (reason, recording): (String, String) = row!(
+        conn,
+        "SELECT end_reason, recording_status FROM calls WHERE ringid = $1",
+        &ringid
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((&*reason, &*recording), ("completed", "processing"));
+    let on_it: i64 = value!(
+        conn,
+        "SELECT (SELECT count(*) FROM participants WHERE state = 'joined') + (SELECT count(*) FROM silicon_reservations)"
+    )
+    .unwrap();
+    assert_eq!(on_it, 0);
+    let commands = stage.commands("first").await;
+    assert!(commands.contains(&"recorder.stop".into()), "{commands:?}");
+    assert!(commands.contains(&"call.closed".into()), "{commands:?}");
+    drop(conn);
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn silicons_that_say_nothing_are_off_the_call_after_five_minutes() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let ringid = stage.silicons_talk().await;
+    stage.later(&ringid, 6 * MINUTE).await;
+    stage.says(&ringid, "Are you still there?").await;
+    stage.later(&ringid, 4 * MINUTE).await;
+    let mut conn = stage.app.db.conn().await.unwrap();
+    let due = "UPDATE timers SET due_at = 1 WHERE name LIKE 'silicons:%'";
+    assert_eq!(exec!(conn, due).unwrap(), 1);
+    tokio::spawn(events::listen(stage.app.clone()));
+    tokio::spawn(timers::worker(stage.app.clone()));
+    let mut left: i64 = 0;
+    for _ in 0..100 {
+        left = value!(
+            conn,
+            "SELECT due_at - ring_now() FROM timers WHERE name LIKE 'silicons:%'"
+        )
+        .unwrap();
+        if left > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!((50_000..=60_000).contains(&left), "{left}");
+    assert_eq!(stage.state(&ringid).await, "active");
+
+    stage.later(&ringid, MINUTE).await;
+    exec!(conn, due).unwrap();
+    stage.app.timers.wake(Duration::ZERO);
+    for _ in 0..100 {
+        if stage.state(&ringid).await == "ended" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(stage.state(&ringid).await, "ended");
+    drop(conn);
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn a_carbon_on_the_call_has_all_the_time_they_want() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let app = &stage.app;
+    let ringid = stage.silicons_talk().await;
+    let three = stage.on("cli_3").await;
+    let to = InviteToCall { to: "c:one".into() };
+    engine::invite(app, &three, &ringid, to).await.unwrap();
+    stage.accept(&ringid, "dev_1").await.unwrap();
+    stage.later(&ringid, 600 * MINUTE).await;
+    assert_eq!(engine::limit_silicons(app, &ringid).await.unwrap(), None);
+    assert_eq!(stage.state(&ringid).await, "active");
+
+    // Alone again, the silicons have their time from now on.
+    let mut conn = app.db.conn().await.unwrap();
+    exec!(conn, "DELETE FROM timers WHERE name LIKE 'silicons:%'").unwrap();
+    drop(conn);
+    let one = stage.on("dev_1").await;
+    engine::leave(app, &one, &ringid).await.unwrap();
+    assert!(stage.silicons_watched(&ringid).await);
+    let next = engine::limit_silicons(app, &ringid).await.unwrap().unwrap();
+    assert!(next > 4 * MINUTE, "{next:?}");
+    // One of them goes: nobody is left to talk with.
+    engine::leave(app, &three, &ringid).await.unwrap();
+    assert_eq!(stage.state(&ringid).await, "ended");
+    assert_eq!(stage.entries(&ringid, "note").await, 0);
+
+    // Between carbons nobody looks at the time.
+    let ringid = stage.call().await.call.ringid;
+    stage.accept(&ringid, "dev_2").await.unwrap();
+    assert!(!stage.silicons_watched(&ringid).await);
     stage.end().await;
 }
 
