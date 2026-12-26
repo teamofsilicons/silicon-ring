@@ -5,6 +5,7 @@ members = [
     "crates/ring-core",
     "crates/ring-server",
     "crates/ring-media",
+    "crates/ring-move-data",
     "crates/ring-cli",
     "crates/ring-ffi",
 ]
