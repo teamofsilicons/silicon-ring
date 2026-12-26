@@ -60,9 +60,13 @@ docker cp -q "$here/." "$name-files:/test"
 docker cp -q "$router" "$name-files:/test/router.rs"
 start stand-ins "${python[@]}" -v "$name:/test:ro" python:3.13-alpine python stand_ins.py
 
+# RING_ALLOW_INSECURE_HTTP is only for the stand-ins, which have no certificates.
 settings=(
   -e TRUSTED_PROXY_NETWORKS="${proxies%,}"
   -e DATABASE_URL="postgres://postgres:test@postgres:5432/ring"
+  -e RING_ALLOW_INSECURE_HTTP=1
+  -e SILICON_RING_BACKEND_URL=http://ring-1:8080
+  -e SILICON_RING_URL=http://site:3000
   -e SILICON_ACCOUNTS_BACKEND_URL=http://stand-ins:8090
   -e SILICON_TING_BACKEND_URL=http://stand-ins:8091
   -e RING_LIVEKIT_URL=http://stand-ins:8092
