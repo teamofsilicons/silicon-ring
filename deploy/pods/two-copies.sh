@@ -3,25 +3,28 @@
 # real calls on them: people who play a tone and say whom they hear. Copies get SIGTERM, are killed
 # or replaced during a call, and Valkey loses everything. Needs Docker only.
 #
-#   deploy/pods/two-copies.sh                          builds the image and the test client first
-#   deploy/pods/two-copies.sh IMAGE CLIENT             uses these (Dockerfile: ring, ring-pod-call)
-#   PARTS="hear update" deploy/pods/two-copies.sh …    only these parts (see the end of this file)
+#   deploy/pods/two-copies.sh IMAGE [CLIENT]
+#   PARTS="hear update" deploy/pods/two-copies.sh IMAGE    only these parts (see the end of this file)
+#
+# CLIENT is the image of the test client (pod-call). Without it, it is built from this folder first,
+# which takes some minutes the first time. It never becomes part of IMAGE.
 #
 # There are two networks, as there will be: "outside", where people's devices are and where LiveKit
 # has its public addresses, and "inside" for everything else. ring-media is only inside, so if it
 # reaches a call, it does so over LiveKit's private address.
 #
-# Until the new ring-server is in, `pod-call ring-server` stands in for its inner port and the part
-# "server" is left out. That part is api-test/run.sh, which tests ring-server's own two copies.
-set -euo pipefail
+# `pod-call ring-server` stands in for ring-server's inner port, so that this test can tell the
+# workers what to do. Two copies of ring-server itself are tested by api-test/run.sh.
+set -eu
 cd "$(dirname "$0")/../.."
 
 run=ring-pods-$$
-image=${1:-}
+image=${1:?"say which image to test"}
 client=${2:-}
 parts=${PARTS:-hear recording orphaned update killed emptied restarted}
 key=test-key
 secret=test-secret-test-secret-test-secret
+checked=0
 failures=0
 
 clean_up() {
@@ -39,7 +42,10 @@ clean_up() {
 trap clean_up EXIT
 
 say() { printf '\n%s == %s\n' "$(date -u +%H:%M:%S)" "$*"; }
-ok() { echo "  ok: $*"; }
+ok() {
+  echo "  ok: $*"
+  checked=$((checked + 1))
+}
 bad() {
   echo "  FAILED: $*"
   failures=$((failures + 1))
@@ -56,10 +62,9 @@ wait_for() { # seconds, what, command…
   return 1
 }
 
-if [ -z "$image" ]; then
-  image=ring client=ring-pod-call
-  docker build -t "$image" .
-  docker build -t "$client" --target pod-call .
+if [ -z "$client" ]; then
+  client=ring-pod-call
+  docker build -q -t "$client" --target pod-call .
 fi
 echo "image: $(docker image inspect --format '{{.Size}}' "$image" | awk '{printf "%.0f MB", $1 / 1e6}')"
 
@@ -142,6 +147,7 @@ hosted() { # ring: "node turn-addresses", asked by somebody outside
 host_of() { # ring: which of our LiveKit copies has the call
   local node
   node=$(hosted "$1" | cut -d' ' -f1)
+  [ -n "$node" ] || return 1
   for n in 1 2 3 4 5 6 7 8 9; do
     docker inspect "$run-livekit-$n" >/dev/null 2>&1 || continue
     if [ "$(node_of $n)" = "$node" ]; then echo $n; return 0; fi
@@ -357,18 +363,15 @@ media_copy() { # a ring-media copy that is ready
   done
 }
 
-server() {
-  say "server: ring-server's own two copies"
-  if deploy/pods/api-test/run.sh "$image"; then ok "the API test"; else bad "the API test"; fi
-}
-
+# From here on a failure is counted, and the rest is still tested.
+set +e
 for part in $parts; do
   case "$part" in
     recording) recording_part ;;
-    hear | orphaned | update | killed | emptied | restarted | server) "$part" ;;
+    hear | orphaned | update | killed | emptied | restarted) "$part" ;;
     *) echo "no part is called $part" && exit 2 ;;
   esac
 done
 
-say "done, $failures failed"
-[ "$failures" -eq 0 ]
+say "done: $checked checks passed, $failures failed"
+[ "$failures" -eq 0 ] && [ "$checked" -gt 0 ]

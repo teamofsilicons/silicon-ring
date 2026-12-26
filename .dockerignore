@@ -4,6 +4,7 @@
 !Cargo.lock
 !crates
 !deploy/pods/livekit.yaml
+!deploy/pods/pod-call
 !docs/interface.md
 **/.env*
 **/target

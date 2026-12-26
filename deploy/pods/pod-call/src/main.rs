@@ -1,6 +1,7 @@
 //! The other ends of a call, for `deploy/pods/two-copies.sh`: people who play a tone and say whom
 //! they hear, a stand-in for ring-server's inner port, and a check of a finished recording. It is
-//! never part of the image that runs.
+//! never part of the image that runs, and outside the workspace, so that its own image is built
+//! again only when it changes.
 //!
 //!   pod-call join URL RING NAME HZ SECONDS   a person on a call
 //!   pod-call node URL RING                   which LiveKit copy has the call, and its TURN address
@@ -37,7 +38,7 @@ use livekit::{
     },
 };
 use livekit_api::access_token::{AccessToken, VideoGrants};
-use ring_proto::internal::{FromMedia, ToMedia};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 const RATE: u32 = 48_000;
@@ -313,7 +314,7 @@ struct Server(Arc<Mutex<Inner>>);
 
 #[derive(Default)]
 struct Inner {
-    workers: HashMap<String, mpsc::UnboundedSender<ToMedia>>,
+    workers: HashMap<String, mpsc::UnboundedSender<Value>>,
     said: Vec<String>,
 }
 
@@ -323,7 +324,7 @@ impl Server {
         self.0.lock().unwrap().said.push(line);
     }
 
-    fn send(&self, worker: &str, command: ToMedia) -> StatusCode {
+    fn send(&self, worker: &str, command: Value) -> StatusCode {
         let sent = self
             .0
             .lock()
@@ -359,8 +360,8 @@ async fn said(State(server): State<Server>) -> String {
 }
 
 async fn webhook(State(server): State<Server>, body: String) {
-    let event: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
+    let event: Value = serde_json::from_str(&body).unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     server.note(format!(
         "livekit {} {} {}",
         text(&event["event"]),
@@ -389,13 +390,13 @@ async fn finish(
 
 fn record(server: &Server, worker: &str, ringid: String, token: String) -> StatusCode {
     // Whoever is not a carbon with a device is heard anyway: nobody is transcribed here.
-    let s3_key = format!("test/calls/{ringid}.m4a");
-    let command = ToMedia::RecorderStart {
-        ringid,
-        token,
-        roster: Vec::new(),
-        s3_key,
-    };
+    let command = json!({
+        "type": "recorder.start",
+        "ringid": ringid,
+        "token": token,
+        "roster": [],
+        "s3_key": format!("test/calls/{ringid}.m4a"),
+    });
     server.send(worker, command)
 }
 
@@ -403,17 +404,18 @@ async fn stop(
     State(server): State<Server>,
     Path((worker, ringid)): Path<(String, String)>,
 ) -> StatusCode {
-    server.send(&worker, ToMedia::RecorderStop { ringid })
+    server.send(&worker, json!({"type": "recorder.stop", "ringid": ringid}))
 }
 
 async fn convert(
     State(server): State<Server>,
     Path((worker, ring)): Path<(String, String)>,
 ) -> StatusCode {
-    let command = ToMedia::AudioConvert {
-        from_key: format!("test/calls/{ring}.m4a"),
-        to_key: format!("test/converted/{ring}.wav"),
-    };
+    let command = json!({
+        "type": "audio.convert",
+        "from_key": format!("test/calls/{ring}.m4a"),
+        "to_key": format!("test/converted/{ring}.wav"),
+    });
     server.send(&worker, command)
 }
 
@@ -438,19 +440,17 @@ async fn worker(server: Server, mut socket: WebSocket) {
     loop {
         tokio::select! {
             Some(command) = outgoing.recv() => {
-                let Ok(text) = serde_json::to_string(&command) else { continue };
-                if socket.send(Message::Text(text.into())).await.is_err() { break }
+                if socket.send(Message::Text(command.to_string().into())).await.is_err() { break }
             }
             message = socket.recv() => match message {
-                Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
-                    Ok(FromMedia::Hello { worker_id, draining, active_rings, .. }) => {
-                        server.note(format!("{worker_id} hello draining={draining} {active_rings:?}"));
-                        id = worker_id;
+                Some(Ok(Message::Text(text))) => {
+                    let message: Value = serde_json::from_str(&text).unwrap_or_default();
+                    if message["type"] == "hello" {
+                        id = message["worker_id"].as_str().unwrap_or_default().to_owned();
                         server.0.lock().unwrap().workers.insert(id.clone(), commands.clone());
                     }
-                    Ok(_) => server.note(format!("{id} {text}")),
-                    Err(e) => server.note(format!("{id} said something else: {e}")),
-                },
+                    server.note(format!("{id} {text}"));
+                }
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => break,
             }

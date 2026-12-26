@@ -6,7 +6,7 @@
 
 FROM livekit/livekit-server:v1.13.10 AS livekit
 
-FROM rust:1.98-bookworm AS build
+FROM rust:1.98-bookworm AS tools
 # webrtc-sys compiles its C++ against the libc++ inside libwebrtc.a, which needs clang 21 or later,
 # and includes GLib's headers. Neither GLib nor X11 is needed to run what comes out.
 RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
@@ -16,26 +16,32 @@ RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gp
     && rm -rf /var/lib/apt/lists/*
 ENV CC=clang-21 CXX=clang++-21
 # libwebrtc, in a step of its own, so that a change in Ring does not download it again. The release
-# is webrtc-sys-build's WEBRTC_TAG in Cargo.lock's version of it.
+# is the WEBRTC_TAG of the webrtc-sys-build in Cargo.lock.
 ENV WEBRTC_TAG=webrtc-89d790b LK_CUSTOM_WEBRTC=/webrtc/linux-arm64-release
 RUN curl -fsSL --retry 5 --retry-all-errors -o /tmp/webrtc.zip \
       "https://github.com/livekit/rust-sdks/releases/download/$WEBRTC_TAG/webrtc-linux-arm64-release.zip" \
     && unzip -q /tmp/webrtc.zip -d /webrtc && chmod -R a+rX /webrtc && rm /tmp/webrtc.zip
 WORKDIR /src
-COPY . .
-# Until ring-server's move to Postgres is in, `--build-arg SERVER=` leaves it out.
-ARG SERVER="-p silicon-ring-server"
-RUN cargo build --release --locked -p silicon-ring-media -p silicon-ring-move-data $SERVER \
-    && install -d /out \
-    && find target/release -maxdepth 1 -type f -name 'ring-*' ! -name '*.d' -exec install -t /out {} +
 
-FROM build AS build-pod-call
-RUN cargo build --release --locked -p silicon-ring-media --example pod-call \
-    && install -D -t /out target/release/examples/pod-call
+# The test client. Its own step and its own Cargo.lock: a change in Ring does not build it again.
+FROM tools AS build-pod-call
+COPY deploy/pods/pod-call .
+RUN cargo build --release --locked && install -D -t /out target/release/pod-call && rm -rf target
 
 FROM gcr.io/distroless/cc-debian12:nonroot AS pod-call
 COPY --from=build-pod-call /out/pod-call /pod-call
 ENTRYPOINT ["/pod-call"]
+
+FROM tools AS build
+COPY Cargo.toml Cargo.lock ./
+COPY docs/interface.md docs/
+COPY crates crates
+# Until ring-server's move to Postgres is in, `--build-arg SERVER=` leaves it out.
+ARG SERVER="-p silicon-ring-server"
+RUN cargo build --release --locked -p silicon-ring-media -p silicon-ring-move-data $SERVER \
+    && install -d /out \
+    && find target/release -maxdepth 1 -type f -name 'ring-*' ! -name '*.d' -exec install -t /out {} + \
+    && rm -rf target
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=livekit /livekit-server /livekit-server
