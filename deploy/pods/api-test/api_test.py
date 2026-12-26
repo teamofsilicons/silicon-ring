@@ -277,12 +277,12 @@ def two_people_call():
     check("the first device hears that the call moved", a.wait("call.handoff"), a.messages[-2:])
     check("its sound leaves the room", until(lambda: [call, W.ada.sound] in control(8092)["removed"]), control(8092)["removed"])
 
-    for who in (W.ada2, bob):
+    for who in (bob, W.ada2):
         status(f"leave {who.id}", ring("POST", "/v1/calls/{ringid}/leave", who, {}, ringid=call), 200)
     check("the call ends for the caller", a.wait("call.ended") or a2.wait("call.ended"), a.messages[-2:])
     status("leaving twice", ring("POST", "/v1/calls/{ringid}/leave", bob, {}, ringid=call), 200, 403, 409, 410)
     status("answering a call that is over", ring("POST", "/v1/calls/{ringid}/accept", W.bob, {}, ringid=call), 409, 410, 404)
-    ready = until(lambda: (lambda r: r if (r.json or {}).get("status") == "ready" else None)(ring("GET", "/v1/calls/{ringid}/recording", W.ada, ringid=call)), 10)
+    ready = until(lambda: (lambda r: r if (r.json or {}).get("status") == "ready" else None)(ring("GET", "/v1/calls/{ringid}/recording", W.ada, headers=OPUS, ringid=call)), 10)
     if check(
         "the recording is ready", ready,
         ready or [[m["type"] for m in worker.messages[-8:]] for worker in W.media],
