@@ -1123,10 +1123,12 @@ async fn handle(app: &AppState, worker_id: &str, message: FromMedia) -> ApiResul
             let stored = s3_key.is_some() && error.is_none();
             if !stored {
                 let mut conn = app.db.conn().await?;
+                // One spoken from text is no call's work, so any worker may have it.
                 let ringid: Option<String> = maybe!(
                     conn,
-                    "SELECT ringid FROM voicemails WHERE voicemail_id = $1",
-                    &voicemail_id
+                    "SELECT ringid FROM voicemails WHERE voicemail_id = $1 AND NOT EXISTS (SELECT 1 FROM media_jobs WHERE key = $2)",
+                    &voicemail_id,
+                    synthesis(&voicemail_id)
                 )?;
                 drop(conn);
                 if let Some(ringid) = ringid
