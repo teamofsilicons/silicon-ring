@@ -7,7 +7,7 @@ import time
 from http.client import HTTPException
 
 from api_test import FAILED, PASSED, Person, W, check, status, until
-from client import Media, control, joins, ring
+from client import COPIES, Media, control, joins, ring
 
 # A request that died with the server blocks its Idempotency-Key for up to two minutes.
 RETRY_FOR = 150
@@ -34,8 +34,9 @@ def attempt(*args, **more):
 
 
 def alive():
-    answer = attempt("GET", "/readyz")
-    return answer is not None and answer.status == 200
+    """How many copies are ready."""
+    answers = [attempt("GET", "/readyz", copy=copy) for copy in range(len(COPIES))]
+    return sum(answer is not None and answer.status == 200 for answer in answers)
 
 
 class Writer(threading.Thread):
@@ -75,7 +76,7 @@ def outage(what):
     if what == "killed":
         # Ben's phone goes while nobody listens to LiveKit's webhook.
         control(8092, {"leave": [W.second, W.ben.sound]})
-    check(f"{what}: it is back", until(alive, 120))
+    check(f"{what}: it is back", until(lambda: alive() == len(COPIES), 120))
 
 
 def everything_is_there(when):
