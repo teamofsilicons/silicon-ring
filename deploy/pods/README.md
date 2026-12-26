@@ -152,15 +152,22 @@ The load balancer cuts the connections to an old copy much earlier. That is only
 `/rtc`; sound and video do not use it. The device connects again through a new copy, which passes
 everything on to the old one.
 
-### Not proven yet
+### When something dies
 
-`two-copies.sh` tests most of this, but it has not run to its end yet:
+`two-copies.sh` holds real calls on two copies of LiveKit and ring-media, whose ports are ports of the
+machine, as on the call servers. On GitHub on 26 December 2026, everything it checks passed:
 
-- calls on two copies of LiveKit and ring-media, and an update during a call
-- a killed LiveKit, and a Valkey that was restarted or lost everything
-- LiveKit behind ports of the call server, devices that only get through with TURN, and a cut `/rtc`
-- recordings while ring-server is away
-- LiveKit 1.14.1 with the installed iPhone and Android apps. Make one call with each.
+| What happens | What people on the call notice |
+|---|---|
+| An update during a call | nothing. Everybody hears everybody, the recording has it all, and a new call is on a new copy |
+| The load balancer cuts a device's connection | nothing; it connects again through another copy |
+| ring-server is gone for 30 seconds | nothing. It then notices who left meanwhile |
+| A ring-media copy is killed | nothing; another one goes on with the recording |
+| A LiveKit copy is killed | silence of 3 and 11 seconds, then the call goes on, on the other copy |
+| LiveKit's Valkey starts again and is empty | nothing. But while two LiveKit copies run, somebody who joins that call later can end up alone: this happened in one of two tries. New calls work |
+| A device gets through only with TURN | nothing |
+
+Not proven yet: LiveKit 1.14.1 with the installed iPhone and Android apps. Make one call with each.
 
 ## Testing
 
@@ -171,10 +178,11 @@ everything on to the old one.
 - `move-test.sh` moves a made-up database of Ring 1.3.0 with every kind of record, starts the server
   on the copy and reads everything back through the API. `RING_SERVER` and `RING_MOVE_DATA` name two
   images, or two Linux programs, when there is no image with both.
-- `two-copies.sh` is the follow-up call proof. It holds real calls on two copies of LiveKit and
-  ring-media, with read-only disks. It needs a test client (`pod-call/`), which it builds from this
-  folder if it is not there. With `PARTS="hear update"` it runs only these parts. Most parts use a
-  stand-in for ring-server, so that the test decides what the workers do; the part `server` uses
+- `two-copies.sh` holds real calls on two copies of LiveKit and ring-media, with read-only disks,
+  behind a stand-in for the load balancer. Docker must run on the same machine, because it gives that
+  machine one more address for each LiveKit copy. It needs a test client (`pod-call/`), which it builds
+  from this folder if it is not there. With `PARTS="hear update"` it runs only these parts. Most parts
+  use a stand-in for ring-server, so that the test decides what the workers do; the part `server` uses
   the real one. It takes long, so it runs separately in the pod workflow and does not block the
   required gate.
 
