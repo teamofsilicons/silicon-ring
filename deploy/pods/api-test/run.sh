@@ -158,6 +158,7 @@ docker logs "$name-restart" 2>&1
 
 echo "=== single copies die, and an update replaces them all"
 docker rm -f -v "${names[@]}" >/dev/null
+docker restart "$name-stand-ins" >/dev/null   # it forgets the one-time codes that were used
 docker exec "$name-postgres" createdb -U postgres several
 settings+=(-e DATABASE_URL="postgres://postgres:test@postgres:5432/several")   # the later one counts
 new=("${ring[@]}")

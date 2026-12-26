@@ -14,6 +14,8 @@
 # of its own, which belongs to the machine that runs Docker, as on the real servers. So if ring-media
 # reaches a call, it does so over LiveKit's private address. (With a second network card for the
 # public address LiveKit would mix the two up at some starts, and nobody would hear anything.)
+# Callers connect to a load balancer, which gives them one copy after the other. Sound and video then
+# go straight to the copy that has the call.
 # In the part "alone" no other LiveKit copy can help, and one finds out its public address itself.
 #
 # `pod-call ring-server` stands in for ring-server's inner port, so that this test can tell the
@@ -116,6 +118,21 @@ ring_server() {
 }
 ring_server
 
+# Outside, "livekit" is this load balancer. Inside, it is every copy, as in the cluster.
+pod balancer --network "$run-inside" -p 127.0.0.1::7000 "$client" balancer
+docker network connect --alias livekit "$run-outside" "$run-balancer"
+start balancer
+balanced=                    # the LiveKit copies that get new connections
+balance() {
+  # shellcheck disable=SC2086 # one word for each copy
+  curl -fs --retry 5 --retry-all-errors -X POST \
+    "http://127.0.0.1:$(port balancer 7000)/hosts/$(printf ',livekit-%s' $balanced | cut -c2-)"
+}
+unbalance() {                # number: this copy gets no new ones from now on
+  balanced=$(echo " $balanced " | sed "s/ $1 / /")
+  balance
+}
+
 livekit_pod() { # number, docker-run-options…
   pod "livekit-$1" --network "$run-inside" --network-alias "livekit-$1" \
     -e LIVEKIT_KEYS="$key: $secret" -e LIVEKIT_WEBHOOK_API_KEY=$key \
@@ -130,20 +147,10 @@ livekit() { # number, docker-run-options…: starts a LiveKit copy with a public
   start "livekit-$1"
   wait_for 30 "LiveKit $1 starts" curl -fs "http://127.0.0.1:$(port "livekit-$1" 7880)/"
   balanced="$balanced $1"
+  balance
 }
-balanced=                    # the copies that get new connections, as a load balancer would choose them
-unbalance() {                # number: this one gets none any more
-  balanced=$(echo " $balanced " | sed "s/ $1 / /")
-}
-url() { # [LiveKit copy]: where a caller connects. Without a copy, chance decides.
-  local copy=${1:-}
-  if [ -z "$copy" ]; then
-    # shellcheck disable=SC2086
-    set -- $balanced
-    shift $((RANDOM % $#))
-    copy=$1
-  fi
-  echo "ws://$net.1$copy:7880"
+url() { # [LiveKit copy]: where a caller connects. Without a copy, the load balancer chooses it.
+  if [ -n "${1:-}" ]; then echo "ws://$net.1$1:7880"; else echo ws://livekit:7880; fi
 }
 node_of() { # number: the name LiveKit gave this copy
   docker logs "$run-livekit-$1" 2>&1 | grep 'starting LiveKit server' | tail -1 |
@@ -405,7 +412,7 @@ server() {
   docker run --rm --network "$run-inside" --read-only "${settings[@]}" "$image" migrate ||
     { bad "ring-server migrate"; return 1; }
   real_server || return 1
-  wait_for 60 "ring-media connects" ready media-1
+  wait_for 60 "ring-media connects" media_copy
 
   local ringid ada bob eve ada_identity bob_identity ada_token bob_token eve_token
   eval "$(call start)"
@@ -422,7 +429,7 @@ server() {
   check "Eve hung up meanwhile" stopped real-eve
   real_server
   echo "  $(date -u +%H:%M:%S) ring-server is back"
-  wait_for 30 "ring-media connects again" ready media-1 && ok "ring-media connected again"
+  wait_for 30 "ring-media connects again" media_copy && ok "ring-media connected again"
   eve_left() { call people "$ringid" "$ada" 2>/dev/null | grep -q 'c:eve=left'; }
   wait_for 60 "ring-server notices that Eve left" eve_left && ok "ring-server noticed that Eve left"
   echo "  now: $(call people "$ringid" "$ada" 2>&1)"
@@ -452,24 +459,23 @@ balancer() {
   local host other
   host=$(host_of cut)
   other=$(copies | grep -v "^$host\$" | head -1)
-  pod balancer --network "$run-inside" -p 127.0.0.1::7000 "$client" \
-    balancer "livekit-$host" "livekit-$other"
-  docker network connect --alias balancer "$run-outside" "$run-balancer"
-  start balancer
-  caller cut b 900 70 ws://balancer:7880
+  unbalance "$other"
+  person cut b 900 70
   wait_for 15 "a hears b" hears cut-a b
   wait_for 15 "b hears a" hears cut-b a
   echo "  the call is on LiveKit $host, and b's connection too"
   docker kill -s TERM "$run-livekit-$host" >/dev/null
-  unbalance "$host"
+  balanced=$other
+  balance
   sleep 5
-  echo "  $(date -u +%H:%M:%S) cutting b's connection to LiveKit $host"
+  echo "  $(date -u +%H:%M:%S) cutting the connections to LiveKit $host"
   curl -fs -X POST "http://127.0.0.1:$(port balancer 7000)/cut/livekit-$host"
   wait_for 90 "the call ends" stopped cut-a
   people cut
-  log balancer | sed 's/^/    balancer: /'
+  after_cut() { log balancer | sed "1,/cut a connection to livekit-$host/d"; }
+  after_cut | sed 's/^/    balancer: /'
   if log cut-b | grep -q Reconnecting; then ok "b lost the connection"; else bad "b did not lose the connection"; fi
-  if log balancer | grep -q "a connection to livekit-$other"; then
+  if after_cut | grep -q "a connection to livekit-$other"; then
     ok "b connected again through LiveKit $other"
   else
     bad "b did not connect again through LiveKit $other"
@@ -478,7 +484,7 @@ balancer() {
   no_gap cut b a
   wait_for 60 "LiveKit $host ends after its call" stopped "livekit-$host" &&
     ok "LiveKit $host ended after its call"
-  docker rm -f "$run-balancer" "$run-livekit-$host" >/dev/null
+  docker rm -f "$run-livekit-$host" >/dev/null
   livekit "$host"
 }
 
@@ -628,6 +634,7 @@ media_copy() { # a ring-media copy that is ready
   for n in 1 2 3; do
     if docker inspect "$run-media-$n" >/dev/null 2>&1 && ready "media-$n" >/dev/null 2>&1; then echo $n; return; fi
   done
+  return 1
 }
 
 # From here on a failure is counted, and the rest is still tested.
