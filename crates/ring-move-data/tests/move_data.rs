@@ -18,7 +18,8 @@ use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection, Row};
 const VERSION_5: &str = include_str!("version_5.sql");
 const VERSION_6: &str = include_str!("../src/version_6.sql");
 const PEOPLE: &str = include_str!("people.sql");
-const POSTGRES: &str = include_str!("../../ring-server/migrations/0001_records.sql");
+/// Everything `ring-server migrate` runs, so that a later migration is tested too.
+const MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ring-server/migrations");
 /// Nothing the command prints may hold this.
 const PRIVATE: &str = "a private sentence";
 
@@ -94,7 +95,19 @@ impl New {
         };
         let url = format!("{}/{name}{query}", server.rsplit_once('/').unwrap().0);
         let mut conn = PgConnection::connect(&url).await.unwrap();
-        sqlx::raw_sql(POSTGRES).execute(&mut conn).await.unwrap();
+        let mut migrations: Vec<PathBuf> = fs::read_dir(MIGRATIONS)
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .collect();
+        migrations.sort();
+        assert!(migrations.len() >= 2);
+        for file in migrations {
+            let sql = fs::read_to_string(file).unwrap();
+            sqlx::raw_sql(AssertSqlSafe(sql))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
         Some(New { url, name, conn })
     }
 
@@ -119,10 +132,10 @@ impl New {
             .unwrap()
     }
 
-    /// Every table's contents, so that a test can say "nothing changed".
-    async fn everything(&mut self) -> BTreeMap<String, String> {
+    /// Every moved table's contents, so that a test can say "nothing changed".
+    async fn everything(&mut self) -> BTreeMap<&'static str, String> {
         let mut all = BTreeMap::new();
-        for table in tables(&mut self.conn).await {
+        for table in tables() {
             let sql = format!(
                 "SELECT COALESCE(md5(string_agg(t::text, '|' ORDER BY t::text COLLATE \"C\")), '') FROM {table} t"
             );
@@ -145,13 +158,14 @@ impl New {
     }
 }
 
-async fn tables(conn: &mut PgConnection) -> Vec<String> {
-    sqlx::query_scalar(
-        "SELECT table_name::text FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1",
-    )
-    .fetch_all(conn)
-    .await
-    .unwrap()
+/// The old database's tables. Postgres has more: what ring-server's copies share.
+fn tables() -> Vec<&'static str> {
+    let names = VERSION_5.lines().filter_map(|line| {
+        line.strip_prefix("CREATE TABLE ")?
+            .split_once(' ')
+            .map(|(name, _)| name)
+    });
+    names.collect()
 }
 
 fn command(from: &Path, url: &str, flags: &[&str]) -> Command {
@@ -503,8 +517,9 @@ async fn the_check_finds_a_difference_in_every_column() {
     moves(&old.path(), &new.url, &[]);
     let columns = sqlx::query(
         "SELECT table_name::text, column_name::text, data_type::text FROM information_schema.columns
-          WHERE table_schema = 'public' ORDER BY table_name, ordinal_position",
+          WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY table_name, ordinal_position",
     )
+    .bind(tables())
     .fetch_all(&mut new.conn)
     .await
     .unwrap();
@@ -724,7 +739,7 @@ fn kept_files_go_to_s3_and_stay_where_they_are() {
             .arg(dir.path())
             .args(flags)
             .envs([
-                ("AWS_ENDPOINT_URL", endpoint.as_str()),
+                ("AWS_ENDPOINT_URL_S3", endpoint.as_str()),
                 ("AWS_ACCESS_KEY_ID", "test"),
                 ("AWS_SECRET_ACCESS_KEY", "test"),
                 ("AWS_REGION", "us-east-1"),

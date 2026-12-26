@@ -176,7 +176,9 @@ async fn client() -> Client {
     }
     let config = config.load().await;
     // Only a test server has an address of its own, and it knows its buckets by path.
-    let paths = config.endpoint_url().is_some();
+    let paths = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
+        .iter()
+        .any(|name| setting(name).is_some());
     Client::from_conf(
         aws_sdk_s3::config::Builder::from(&config)
             .force_path_style(paths)

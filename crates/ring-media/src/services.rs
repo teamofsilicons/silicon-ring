@@ -92,7 +92,9 @@ impl Services {
                 }
                 let config = loader.load().await;
                 // Only a test server has an address of its own, and it knows its buckets by path.
-                let paths = config.endpoint_url().is_some();
+                let paths = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
+                    .iter()
+                    .any(|name| std::env::var(name).is_ok_and(|url| !url.trim().is_empty()));
                 aws_sdk_s3::Client::from_conf(
                     aws_sdk_s3::config::Builder::from(&config)
                         .force_path_style(paths)
