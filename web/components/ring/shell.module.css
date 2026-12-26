@@ -30,7 +30,8 @@
   width: 100%;
   max-width: var(--ring-page-width);
   margin: 0 auto;
-  padding: var(--space-section) var(--space-inset) calc(var(--ring-tabbar-height) + var(--space-screen) + env(safe-area-inset-bottom));
+  /* The top leaves room for the card that offers a call to this browser, here and in the wide layout. */
+  padding: var(--space-block) var(--space-inset) calc(var(--ring-tabbar-height) + var(--space-screen) + env(safe-area-inset-bottom));
 }
 
 .shell[data-call-screen] .content {
@@ -130,7 +131,7 @@
   position: fixed;
   right: var(--space-inset);
   bottom: calc(var(--ring-tabbar-height) + env(safe-area-inset-bottom) + var(--space-inset));
-  z-index: 20;
+  z-index: var(--layer-sticky);
 }
 
 .tabbar {
@@ -138,7 +139,7 @@
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 20;
+  z-index: var(--layer-sticky);
   display: grid;
   height: calc(var(--ring-tabbar-height) + env(safe-area-inset-bottom));
   grid-template-columns: repeat(3, 1fr);
@@ -221,7 +222,7 @@
   }
 
   .content {
-    padding: var(--space-page) var(--space-block) var(--space-page);
+    padding: calc(var(--space-page) + var(--space-inset)) var(--space-block) var(--space-page);
   }
 }
 

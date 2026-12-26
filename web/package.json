@@ -11,7 +11,7 @@
     "lint": "node scripts/assets.mjs && eslint --max-warnings=0 . && silicon-ui-check"
   },
   "dependencies": {
-    "@teamofsilicons/silicon-ui": "0.2.0",
+    "@teamofsilicons/silicon-ui": "0.10.0",
     "livekit-client": "2.22.4",
     "lucide-react": "^1.47.0",
     "marked": "18.1.1",
