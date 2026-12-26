@@ -2,10 +2,9 @@
 //!
 //! A device takes a call with `POST /v1/calls/{ringid}/media` (`engine::media`). This is the other
 //! direction: a device offers the call to another, which then takes it the same way. An offer moves
-//! nothing by itself; the call stays where it is until the other device takes it.
+//! nothing by itself; the call stays where it is until the other device takes it. Offers are rows, so
+//! the other device may be connected to another copy of this server.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -13,58 +12,63 @@ use ring_proto::{
     Call, CallState, Event, HANDOFF_OFFER_SECONDS, HandoffOffer, OfferedHandoff, codes,
 };
 
-use super::{device_ref, engine::load_for, load_rendered};
+use super::{device_ref, engine, render};
 use crate::app::AppState;
+use crate::db::{Conn, Result, exec, maybe, values};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::Auth;
-use crate::sessions;
 use crate::util::{now_ms, time};
+use crate::{copies, events, ratelimit, sessions};
 
-/// Offers standing right now, one per person and call. Calls do not outlive the server process, so
-/// neither do these.
-#[derive(Default)]
-pub struct Offers {
-    standing: Mutex<HashMap<(String, String), HandoffOffer>>,
+// ---- offers standing right now, one per person and call ----------------------------------------
+
+async fn put(conn: &mut Conn, uuid: &str, offer: &HandoffOffer) -> Result<()> {
+    exec!(
+        conn,
+        "INSERT INTO handoff_offers (ringid, account_uuid, to_device, offer, expires_at) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (ringid, account_uuid) DO UPDATE SET to_device = excluded.to_device, offer = excluded.offer,
+           expires_at = excluded.expires_at",
+        &offer.ringid,
+        uuid,
+        &offer.to.device_id,
+        serde_json::to_string(offer).unwrap_or_default(),
+        offer.expires_at.millis()
+    )?;
+    Ok(())
 }
 
-impl Offers {
-    fn put(&self, uuid: &str, offer: HandoffOffer) {
-        let mut standing = self.standing.lock().unwrap_or_else(|p| p.into_inner());
-        let now = now_ms();
-        standing.retain(|_, o| o.expires_at.millis() > now);
-        standing.insert((offer.ringid.clone(), uuid.to_string()), offer);
-    }
-
-    /// Removes the person's offer on this call, returning it if it still stood.
-    pub fn take(&self, ringid: &str, uuid: &str) -> Option<HandoffOffer> {
-        self.standing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&(ringid.to_string(), uuid.to_string()))
-            .filter(|o| o.expires_at.millis() > now_ms())
-    }
-
-    pub fn call_ended(&self, ringid: &str) {
-        self.standing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retain(|(r, _), _| r != ringid);
-    }
-
-    /// Offers to this device, for one that connects after the offer was made (a push woke it).
-    fn to_device(&self, uuid: &str, device_id: &str) -> Vec<HandoffOffer> {
-        let now = now_ms();
-        self.standing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .filter(|((_, owner), o)| {
-                owner == uuid && o.to.device_id == device_id && o.expires_at.millis() > now
-            })
-            .map(|(_, o)| o.clone())
-            .collect()
-    }
+/// Removes the person's offer on this call. Returns whether it still stood.
+pub async fn take(conn: &mut Conn, ringid: &str, uuid: &str) -> Result<bool> {
+    let expires_at: Option<i64> = maybe!(
+        conn,
+        "DELETE FROM handoff_offers WHERE ringid = $1 AND account_uuid = $2 RETURNING expires_at",
+        ringid,
+        uuid
+    )?;
+    Ok(expires_at.is_some_and(|at| at > now_ms()))
 }
+
+pub async fn call_ended(conn: &mut Conn, ringid: &str) -> Result<()> {
+    exec!(conn, "DELETE FROM handoff_offers WHERE ringid = $1", ringid)?;
+    Ok(())
+}
+
+/// Offers to this device, for one that connects after the offer was made (a push woke it).
+async fn to_device(conn: &mut Conn, uuid: &str, device_id: &str) -> Result<Vec<HandoffOffer>> {
+    let offers: Vec<String> = values!(
+        conn,
+        "SELECT offer FROM handoff_offers WHERE account_uuid = $1 AND to_device = $2 AND expires_at > $3 ORDER BY ringid",
+        uuid,
+        device_id,
+        now_ms()
+    )?;
+    Ok(offers
+        .iter()
+        .filter_map(|offer| serde_json::from_str(offer).ok())
+        .collect())
+}
+
+// ---- HTTP --------------------------------------------------------------------------------------
 
 /// `POST /v1/calls/{ringid}/handoff`
 pub async fn offer(
@@ -79,10 +83,9 @@ pub async fn offer(
         ));
     }
     let uuid = auth.uuid();
-    app.limiter
-        .check(&format!("handoff:{uuid}"), 20, Duration::from_secs(60))?;
-    let _guard = app.call_locks.lock(ringid).await;
-    let data = load_for(app, ringid, uuid)?;
+    ratelimit::check(app, &format!("handoff:{uuid}"), 20, Duration::from_secs(60)).await?;
+    let mut tx = app.db.begin().await?;
+    let data = engine::lock_for(&mut tx, ringid, uuid).await?;
     match data.call.state {
         CallState::Ended => return Err(ApiError::call_ended()),
         CallState::Voicemail => return Err(ApiError::conflict("This call is in voicemail.")),
@@ -98,24 +101,18 @@ pub async fn offer(
         return Err(ApiError::conflict("The call is already on that device."));
     }
     let from_id = carrying.unwrap_or_else(|| auth.device_id().to_string());
-    let (target, reachable, from, to) = app.db.with(|c| -> rusqlite::Result<_> {
-        let target = sessions::live_for_account(c, uuid)?
-            .into_iter()
-            .find(|s| s.device_id == device_id);
-        let reachable = app.hub.is_online(device_id)
-            || sessions::push_targets(c, uuid)?
-                .iter()
-                .any(|t| t.device_id == device_id && t.kind != ring_proto::PushKind::ApnsVoip);
-        Ok((
-            target,
-            reachable,
-            device_ref(c, &from_id)?,
-            device_ref(c, device_id)?,
-        ))
-    })?;
-    if target.is_none() {
+    let known = sessions::live_for_account(&mut tx, uuid)
+        .await?
+        .iter()
+        .any(|s| s.device_id == device_id);
+    if !known {
         return Err(ApiError::not_found("Device"));
     }
+    let reachable = !copies::online(&mut tx, &[device_id]).await?.is_empty()
+        || sessions::push_targets(&mut tx, uuid)
+            .await?
+            .iter()
+            .any(|t| t.device_id == device_id && t.kind != ring_proto::PushKind::ApnsVoip);
     if !reachable {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -126,20 +123,18 @@ pub async fn offer(
     }
     let offer = HandoffOffer {
         ringid: ringid.to_string(),
-        from,
-        to,
+        from: device_ref(&mut tx, &from_id).await?,
+        to: device_ref(&mut tx, device_id).await?,
         expires_at: time(now_ms() + HANDOFF_OFFER_SECONDS as i64 * 1000),
     };
-    app.offers.put(uuid, offer.clone());
-    drop(_guard);
-    let (data, call) = load_rendered(app, ringid, uuid)?.ok_or_else(ApiError::internal)?;
-    app.hub.send_account(
-        uuid,
-        &Event::CallHandoffOffered {
-            call: call.clone(),
-            offer: offer.clone(),
-        },
-    );
+    put(&mut tx, uuid, &offer).await?;
+    let call = render(&data, uuid);
+    let event = Event::CallHandoffOffered {
+        call: call.clone(),
+        offer: offer.clone(),
+    };
+    events::send(&mut tx, uuid, &event).await?;
+    tx.commit().await?;
     crate::push::handoff(app, &data, uuid, &offer);
     tracing::info!(ringid, "call offered to another device");
     Ok(OfferedHandoff { call, offer })
@@ -149,37 +144,39 @@ pub async fn offer(
 /// one turns it down.
 pub async fn withdraw(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<Call> {
     let uuid = auth.uuid();
-    load_for(app, ringid, uuid)?;
-    if app.offers.take(ringid, uuid).is_some() {
-        let by = app.db.with(|c| device_ref(c, auth.device_id()))?;
-        app.hub.send_account(
-            uuid,
-            &Event::CallHandoffWithdrawn {
-                ringid: ringid.to_string(),
-                by,
-            },
-        );
+    let mut tx = app.db.begin().await?;
+    let data = engine::lock_for(&mut tx, ringid, uuid).await?;
+    if take(&mut tx, ringid, uuid).await? {
+        let event = Event::CallHandoffWithdrawn {
+            ringid: ringid.to_string(),
+            by: device_ref(&mut tx, auth.device_id()).await?,
+        };
+        events::send(&mut tx, uuid, &event).await?;
     }
-    Ok(load_rendered(app, ringid, uuid)?
-        .ok_or_else(ApiError::internal)?
-        .1)
+    tx.commit().await?;
+    Ok(render(&data, uuid))
 }
 
 /// What a device that just connected should hear about: the offers made to it while it was away.
-pub fn waiting(app: &AppState, uuid: &str, device_id: &str) -> Vec<Event> {
-    app.offers
-        .to_device(uuid, device_id)
-        .into_iter()
-        .filter_map(|offer| {
-            let (_, call) = load_rendered(app, &offer.ringid, uuid).ok().flatten()?;
-            Some(Event::CallHandoffOffered { call, offer })
+pub async fn waiting(app: &AppState, uuid: &str, device_id: &str) -> Result<Vec<Event>> {
+    let mut conn = app.db.conn().await?;
+    let offers = to_device(&mut conn, uuid, device_id).await?;
+    let ringids: Vec<&str> = offers.iter().map(|o| o.ringid.as_str()).collect();
+    let calls = super::load_many(&mut conn, &ringids).await?;
+    Ok(calls
+        .iter()
+        .zip(&offers)
+        .map(|(data, offer)| Event::CallHandoffOffered {
+            call: render(data, uuid),
+            offer: offer.clone(),
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::testing::database;
     use ring_proto::DeviceRef;
 
     fn device(id: &str) -> DeviceRef {
@@ -200,26 +197,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn one_offer_per_person_and_call() {
-        let offers = Offers::default();
-        offers.put("one", offer("ring_1", "dev_b", 60_000));
-        offers.put("two", offer("ring_1", "dev_c", 60_000));
-        offers.put("one", offer("ring_1", "dev_d", 60_000));
-        assert!(offers.to_device("one", "dev_b").is_empty());
-        assert_eq!(offers.to_device("one", "dev_d").len(), 1);
-        assert!(offers.to_device("two", "dev_d").is_empty());
-        assert_eq!(offers.take("ring_1", "one").unwrap().to.device_id, "dev_d");
-        assert!(offers.take("ring_1", "one").is_none());
-        offers.call_ended("ring_1");
-        assert!(offers.take("ring_1", "two").is_none());
-    }
-
-    #[test]
-    fn an_expired_offer_is_gone() {
-        let offers = Offers::default();
-        offers.put("one", offer("ring_1", "dev_b", -1));
-        assert!(offers.to_device("one", "dev_b").is_empty());
-        assert!(offers.take("ring_1", "one").is_none());
+    #[tokio::test]
+    async fn one_offer_per_person_and_call() {
+        let Some(test) = database().await else { return };
+        let mut conn = test.db.conn().await.unwrap();
+        let c = &mut *conn;
+        exec!(
+            c,
+            "INSERT INTO calls (ringid, state, created_by, created_at) VALUES ('ring_1', 'active', 'one', 1)"
+        )
+        .unwrap();
+        put(c, "one", &offer("ring_1", "dev_b", 60_000)).await.unwrap();
+        put(c, "two", &offer("ring_1", "dev_c", 60_000)).await.unwrap();
+        put(c, "one", &offer("ring_1", "dev_d", 60_000)).await.unwrap();
+        assert!(to_device(c, "one", "dev_b").await.unwrap().is_empty());
+        assert_eq!(to_device(c, "one", "dev_d").await.unwrap().len(), 1);
+        assert!(to_device(c, "two", "dev_d").await.unwrap().is_empty());
+        assert!(take(c, "ring_1", "one").await.unwrap());
+        assert!(!take(c, "ring_1", "one").await.unwrap());
+        call_ended(c, "ring_1").await.unwrap();
+        assert!(!take(c, "ring_1", "two").await.unwrap());
+        // One that ran out is as good as none.
+        put(c, "one", &offer("ring_1", "dev_b", -1)).await.unwrap();
+        assert!(to_device(c, "one", "dev_b").await.unwrap().is_empty());
+        assert!(!take(c, "ring_1", "one").await.unwrap());
+        drop(conn);
+        test.remove().await;
     }
 }
