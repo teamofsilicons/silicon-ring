@@ -48,6 +48,11 @@ impl Roster {
             .filter(|m| m.kind == AccountKind::Carbon)
     }
 
+    /// The device that carries the call for this account, if the server has named one.
+    pub fn authority(&self, account_uuid: &str) -> Option<&str> {
+        self.authority.get(account_uuid).map(String::as_str)
+    }
+
     /// Whether audio from `identity` belongs in a mix: for a carbon, only its authoritative
     /// device. Identities the roster does not know yet (a participant who joined moments before
     /// the roster update) are heard.

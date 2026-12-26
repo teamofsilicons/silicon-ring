@@ -42,11 +42,12 @@ webhook:
     - http://ring:8081/internal/livekit/webhook
 
 room:
-  # Rooms are created by ring-server; a silicon-to-silicon call can ring for 60 s before anyone
-  # joins, so empty rooms must outlive the ringing window.
+  # ring-server creates the rooms and says how long LiveKit keeps one without a carbon. These two
+  # count when LiveKit creates a room itself, because Valkey has lost it. Recorders do not count as
+  # somebody, and one reports after 3 minutes that nobody came back, so it must stay longer than that.
   auto_create: true
-  empty_timeout: 180
-  departure_timeout: 30
+  empty_timeout: 600
+  departure_timeout: 60
   enabled_codecs:
     - mime: audio/opus
     - mime: audio/red
@@ -57,6 +58,11 @@ room:
 
 audio:
   active_red_encoding: true
+
+api:
+  # Who is in a room is asked of the room itself. Otherwise it is read from Valkey, and there a LiveKit
+  # that crashed leaves everybody who was on a call: ring-server would never notice that they are gone.
+  enable_psrpc_for_get_list_participants: true
 
 logging:
   level: info

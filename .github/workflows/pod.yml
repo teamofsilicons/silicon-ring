@@ -4,6 +4,10 @@ name: Pod
 # included. Started by hand, or by a push to the branch next/pods; nothing is uploaded or deployed.
 on:
   workflow_dispatch:
+    inputs:
+      parts:
+        description: Which calls to test, as in two-copies.sh (empty means all)
+        default: ""
   push:
     branches: [next/pods]
 
@@ -184,5 +188,7 @@ jobs:
       - name: Calls on two copies (follow-up)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 35
+        timeout-minutes: 50
+        env:
+          PARTS: ${{ inputs.parts }}
         run: CLIENT=ring-pod-call deploy/pods/two-copies.sh ring

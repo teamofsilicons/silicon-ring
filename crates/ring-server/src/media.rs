@@ -1094,6 +1094,18 @@ async fn handle(app: &AppState, worker_id: &str, message: FromMedia) -> ApiResul
             }
             Ok(())
         }
+        FromMedia::CarbonAbsent {
+            ringid,
+            account_uuid,
+            identity,
+        } => {
+            // LiveKit is not asked: after a crash it still names whoever was there before. Such a call
+            // would stay open for ever, with a silicon that talks to nobody and is busy for others.
+            if has(app, worker_id, &ringid).await? {
+                engine::drop_carbon(app, &ringid, &account_uuid, &identity).await?;
+            }
+            Ok(())
+        }
         FromMedia::MessageDelivered { message_id, .. } => {
             crate::transcript::message_delivered(app, &message_id).await
         }

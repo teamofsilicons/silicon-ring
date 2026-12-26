@@ -2,7 +2,7 @@
 api-test/, and prints what the script needs next.
 
   call.py start                    Ada calls Bob, and Eve joins them: the call, and everybody's sign-in, identity and token
-  call.py people RING SIGN-IN      who is joined and who left
+  call.py people RING SIGN-IN      the call's state, and who is joined and who left
   call.py recording RING SIGN-IN   waits until the recording is ready, prints its address
   call.py leave RING SIGN-IN…      these people hang up
 """
@@ -34,7 +34,7 @@ def start():
 
 def people(ringid, sign_in):
     call = ring("GET", "/v1/calls/{ringid}", sign_in, ringid=ringid).json
-    tell(" ".join(f"{p['account']['id']}={p['state']}" for p in call["participants"]))
+    tell(" ".join([call["state"], *(f"{p['account']['id']}={p['state']}" for p in call["participants"])]))
 
 
 def recording(ringid, sign_in):

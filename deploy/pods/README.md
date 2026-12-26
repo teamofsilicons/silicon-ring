@@ -164,6 +164,8 @@ machine, as on the call servers. On GitHub on 26 December 2026, everything it ch
 | ring-server is gone for 30 seconds | nothing. It then notices who left meanwhile |
 | A ring-media copy is killed | nothing; another one goes on with the recording |
 | A LiveKit copy is killed | silence of 3 and 11 seconds, then the call goes on, on the other copy |
+| Every call server is gone, and a new one starts | silence until then. Then the call and its recording go on. The recording lacks up to 30 seconds from before |
+| The same, but nobody comes back to the call | the call ends within 3 and a half minutes |
 | LiveKit's Valkey starts again and is empty | nothing. But while two LiveKit copies run, somebody who joins that call later can end up alone: this happened in one of two tries. New calls work |
 | A device gets through only with TURN | nothing |
 
@@ -182,8 +184,8 @@ Not proven yet: LiveKit 1.14.1 with the installed iPhone and Android apps. Make 
   behind a stand-in for the load balancer. Docker must run on the same machine, because it gives that
   machine one more address for each LiveKit copy. It needs a test client (`pod-call/`), which it builds
   from this folder if it is not there. With `PARTS="hear update"` it runs only these parts. Most parts
-  use a stand-in for ring-server, so that the test decides what the workers do; the part `server` uses
-  the real one. It takes long, so it runs separately in the pod workflow and does not block the
+  use a stand-in for ring-server, so that the test decides what the workers do; the parts `server`
+  and `crashed` use the real one. It takes long, so it runs separately in the pod workflow and does not block the
   required gate.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
@@ -224,6 +226,9 @@ The records hold only file names, with their prefix, never a bucket, region or a
 ## What surprises people
 
 - **A lost LiveKit copy** is noticed by devices within seconds, but the call's state was in it.
+- LiveKit closes a room when nobody is in it for a while, and it does not count recorders and
+  representatives. After LiveKit itself had to start again, they are back before the people. So
+  ring-server gives each room a time longer than any call (`crates/ring-server/src/livekit.rs`).
 - LiveKit's port 7880 answers "Not Ready" at `/` while Valkey is away, although its calls go on. A
   health check on that address would end them.
 - LiveKit prefers the copy a call is already on, even one that is stopping. So somebody who joins an

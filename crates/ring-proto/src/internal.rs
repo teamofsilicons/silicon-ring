@@ -180,6 +180,14 @@ pub enum FromMedia {
         ringid: String,
         silicon_uuid: String,
     },
+    /// The recorder is on the call and has not seen this carbon there for minutes, on any device.
+    /// `identity` is the device that carries the call for them, as far as ring-media knows.
+    #[serde(rename = "carbon.absent")]
+    CarbonAbsent {
+        ringid: String,
+        account_uuid: String,
+        identity: String,
+    },
     #[serde(rename = "message.delivered")]
     MessageDelivered { ringid: String, message_id: String },
     #[serde(rename = "recording.finished")]

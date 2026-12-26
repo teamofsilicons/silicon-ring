@@ -19,15 +19,15 @@
 # In the part "alone" no other LiveKit copy can help, and one finds out its public address itself.
 #
 # `pod-call ring-server` stands in for ring-server's inner port, so that this test can tell the
-# workers what to do. Only the part "server" uses the real one. It is not run by default until
-# ring-server is in the image: add it to PARTS. Its API is tested by api-test/run.sh.
+# workers what to do. Only the parts "server" and "crashed" use the real one. Its API is tested by
+# api-test/run.sh.
 set -eu
 cd "$(dirname "$0")/../.."
 
 run=ring-pods-$$
 image=${1:?"say which image to test"}
 client=${2:-}
-parts=${PARTS:-hear recording orphaned limit server_away balancer alone update killed emptied restarted}
+parts=${PARTS:-hear recording orphaned limit server_away balancer alone update killed emptied restarted server crashed}
 key=test-key
 secret=test-secret-test-secret-test-secret
 checked=0
@@ -382,12 +382,16 @@ call() { # step, …: a step of call.py
     -e PYTHONDONTWRITEBYTECODE=1 python:3.13-alpine python call.py "$@"
 }
 guest() { # name, hz, seconds, token: a person whose token comes from ring-server
+  docker rm -f "$run-real-$1" >/dev/null 2>&1
   docker run -d --name "$run-real-$1" --network "$run-outside" -e LIVEKIT_TOKEN="$4" "$client" \
     join "$(url)" "$ringid" "$1" "$2" "$3" >/dev/null
 }
-server() {
-  say "server: the real ring-server is killed during a call and starts again after 30 s"
+whole_ring() { # the real ring-server with all it needs, in place of the stand-in
   docker rm -f "$run-ring" >/dev/null
+  if [ -n "${settings:-}" ]; then
+    real_server && wait_for 60 "ring-media connects" media_copy
+    return
+  fi
   settings=(
     -e DATABASE_URL="postgres://postgres:test@postgres:5432/ring" "${keys[@]}"
     -e SILICON_RING_BACKEND_URL=http://ring:8080 -e SILICON_RING_URL=http://ring:8080
@@ -411,9 +415,11 @@ server() {
   wait_for 60 "Postgres starts" docker exec "$run-postgres" pg_isready -U postgres -d ring -h 127.0.0.1
   docker run --rm --network "$run-inside" --read-only "${settings[@]}" "$image" migrate ||
     { bad "ring-server migrate"; return 1; }
-  real_server || return 1
-  wait_for 60 "ring-media connects" media_copy
-
+  real_server && wait_for 60 "ring-media connects" media_copy
+}
+server() {
+  say "server: the real ring-server is killed during a call and starts again after 30 s"
+  whole_ring || return 1
   local ringid ada bob eve ada_identity bob_identity ada_token bob_token eve_token
   eval "$(call start)"
   [ -n "$ringid" ] || { bad "a call starts"; return 1; }
@@ -449,6 +455,76 @@ server() {
   docker rm -f "$run-ring" >/dev/null
   ring_server
 }
+
+# ── Every call server is lost ─────────────────────────────────────────────────────────────────────
+crashed() {
+  lost "the people come back, but later than the recorder" true
+  # Two things end a call to which nobody comes back, and each has to do it without the other.
+  lost "nobody comes back, and ring-server sees that in LiveKit's rooms" true 120
+  # By default LiveKit reads who is there from Valkey, so it names the dead.
+  lost "nobody comes back, and the recorder misses them" false 260
+  docker rm -f "$run-ring" "$run-livekit-3" "$run-media-3" >/dev/null
+  balanced=
+  ring_server
+  livekit 1
+  livekit 2
+  media 1
+  media 2
+}
+lost() { # what happens, whether LiveKit asks its rooms, in how many seconds the call has to end by itself
+  say "crashed: every call server is lost during a call, and $1"
+  whole_ring || return 1
+  local ringid ada bob eve ada_identity bob_identity ada_token bob_token began url result heard least=30
+  eval "$(call start)"
+  [ -n "$ringid" ] || { bad "a call starts"; return 1; }
+  call leave "$ringid" "$eve" 2>/dev/null
+  guest ada 500 200 "$ada_token"
+  guest bob 900 200 "$bob_token"
+  wait_for 20 "Ada hears Bob" hears real-ada "$bob_identity" && ok "Ada hears Bob"
+  sleep 60
+  # All at once and without a word: LiveKit, ring-media, and the phones, which never say that they left.
+  docker ps -q --filter "name=^$run-(livekit|media|real)-" | xargs docker kill >/dev/null
+  docker ps -aq --filter "name=^$run-(livekit|media)-" | xargs docker rm -f >/dev/null
+  balanced=
+  echo "  $(date -u +%H:%M:%S) all call servers are gone"
+  sleep 30
+  livekit 3 -e LIVEKIT_API_ENABLE_PSRPC_FOR_GET_LIST_PARTICIPANTS="$2"
+  media 3
+  began=$SECONDS
+  echo "  $(date -u +%H:%M:%S) a new one runs, with another address"
+  sleep 15
+  if [ "$2" = true ]; then docker restart "$run-ring" >/dev/null; fi
+  if [ -z "${3:-}" ]; then
+    guest ada 500 100 "$ada_token"
+    guest bob 900 100 "$bob_token"
+    wait_for 20 "Ada hears Bob again" hears real-ada "$bob_identity" && ok "Ada hears Bob again"
+    sleep 60
+    check "the call goes on" on_call "$ringid" "$ada"
+    call leave "$ringid" "$ada" 2>/dev/null
+    wait_for 60 "the call is over" over "$ringid" "$ada"
+    least=90
+  else
+    sleep 15
+    check "a new call server alone does not end the call" on_call "$ringid" "$ada"
+    if wait_for "$3" "the call ends by itself" over "$ringid" "$ada"; then
+      ok "the call ended by itself $((SECONDS - began)) s after the new server was there"
+    fi
+  fi
+  echo "  now: $(call people "$ringid" "$ada" 2>&1)"
+  if url=$(call recording "$ringid" "$ada" 2>/dev/null); then
+    ok "the recording is ready"
+    result=$(docker run --rm --network "$run-inside" "$client" listen "$url" 500 900 2>&1)
+    echo "$result" | sed 's/^/    /'
+    for hz in 500 900; do
+      heard=$(echo "$result" | sed -n "s/^$hz Hz: \([0-9]*\)\..*/\1/p")
+      if [ "${heard:-0}" -ge "$least" ]; then ok "$hz Hz is in it for $heard s"; else bad "$hz Hz is in it for only ${heard:-0} s"; fi
+    done
+  else
+    bad "the recording is not ready"
+  fi
+}
+on_call() { [ "$(call people "$1" "$2" 2>/dev/null | grep -o '=joined' | wc -l)" -eq 2 ]; }
+over() { call people "$1" "$2" 2>/dev/null | grep -q '^ended '; }
 
 # ── The load balancer does not wait five hours ────────────────────────────────────────────────────
 balancer() {
@@ -642,7 +718,7 @@ set +e
 for part in $parts; do
   case "$part" in
     recording) recording_part ;;
-    hear | orphaned | limit | server_away | server | balancer | alone | update | killed | emptied | restarted) "$part" ;;
+    hear | orphaned | limit | server_away | server | crashed | balancer | alone | update | killed | emptied | restarted) "$part" ;;
     *) echo "no part is called $part" && exit 2 ;;
   esac
 done
