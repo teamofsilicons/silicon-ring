@@ -739,7 +739,7 @@ fn kept_files_go_to_s3_and_stay_where_they_are() {
             .arg(dir.path())
             .args(flags)
             .envs([
-                ("AWS_ENDPOINT_URL", endpoint.as_str()),
+                ("AWS_ENDPOINT_URL_S3", endpoint.as_str()),
                 ("AWS_ACCESS_KEY_ID", "test"),
                 ("AWS_SECRET_ACCESS_KEY", "test"),
                 ("AWS_REGION", "us-east-1"),
