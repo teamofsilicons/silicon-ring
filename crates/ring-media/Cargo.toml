@@ -31,3 +31,9 @@ anyhow = "1"
 uuid.workspace = true
 tokio-util = { version = "0.7", features = ["rt"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+
+# For examples/pod-call.rs, the other ends of a call in deploy/pods/two-copies.sh.
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["ws"] }
+livekit-api.workspace = true
+livekit-signaling = "0.1.6"

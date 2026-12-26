@@ -20,6 +20,7 @@ use crate::{
 
 pub struct Params {
     pub ringid: String,
+    /// Empty when the call is over and only its recording has to be finished.
     pub token: String,
     pub roster: Vec<RosterMember>,
     pub s3_key: String,
@@ -46,12 +47,14 @@ enum Ended {
 pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Session<RecControl>) {
     tracing::info!(ringid = %params.ringid, "recorder starting");
     let key = pieces::file_key(&params.s3_key);
-    if let Ended::HandedOver = record(&supervisor, &params, &key, &mut session).await {
+    // Without a token there is no call to join any more: its worker died before it could finish the
+    // recording, and only that is left to do.
+    if !params.token.is_empty()
+        && let Ended::HandedOver = record(&supervisor, &params, &key, &mut session).await
+    {
         tracing::info!(ringid = %params.ringid, "recorder left; another worker continues this recording");
         return;
     }
-    // This also finishes a recording whose worker died, when ring-server starts and stops a
-    // recorder for a call that is over.
     let services = &supervisor.services;
     let finished = match services.bucket() {
         Ok(_) => {

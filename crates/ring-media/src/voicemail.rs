@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use ring_proto::internal::FromMedia;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
