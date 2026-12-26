@@ -179,12 +179,26 @@ usage() {
   docker stats --no-stream --format '    {{.Name}} {{.MemUsage}} {{.CPUPerc}}' |
     grep -E 'livekit|media' | sed "s/$run-//"
 }
-recording() { # copy, ring, hz…: what is in the finished recording, made a WAV by that copy
+recording() { # copy, ring, least seconds, longest gap, hz…: what is in the finished recording
   curl -fs -X POST "$ring/test/convert/$(worker_of "$1")/$2"
-  wait_for 30 "the recording of $2 becomes a WAV" sh -c "curl -fs $ring/test/said | grep -q 'converted/$2.wav'"
-  docker run --rm --network "$run-inside" "$client" listen \
-    "http://s3:9090/ring-test/test/converted/$2.wav" "${@:3}"
+  wait_for 60 "the recording of $2 becomes a WAV" converted "$2" || return 1
+  local result heard hole
+  result=$(docker run --rm --network "$run-inside" "$client" listen \
+    "http://s3:9090/ring-test/test/converted/$2.wav" "${@:5}" 2>&1)
+  echo "  in the recording:"
+  echo "$result" | sed 's/^/    /'
+  for hz in "${@:5}"; do
+    heard=$(echo "$result" | sed -n "s/^$hz Hz: \([0-9]*\)\..*/\1/p")
+    hole=$(echo "$result" | sed -n "s/^$hz Hz: .* longest gap \([0-9]*\)\..*/\1/p")
+    [ "$3" -gt 0 ] || continue # only to see what is there
+    if [ "${heard:-0}" -ge "$3" ] && [ "${hole:-9999}" -le "$4" ]; then
+      ok "$hz Hz is in it for at least $3 s, without a gap of more than $4 s"
+    else
+      bad "$hz Hz should be in it for at least $3 s, without a gap of more than $4 s"
+    fi
+  done
 }
+converted() { said | grep -q "converted/$1.wav"; }
 finished() { said | grep -q "\"recording.finished\",\"ringid\":\"$1\""; }
 
 livekit 1
@@ -232,7 +246,7 @@ recording_part() {
   stop_recording 2 rec
   wait_for 60 "the recording is finished" finished rec
   said | grep 'recording.finished' | grep '"rec"' | sed 's/^/    /'
-  recording 2 rec 500 900 | sed 's/^/    /'
+  recording 2 rec 45 0 500 900
   local left
   left=$(curl -fs "http://127.0.0.1:$(port s3 9090)/ring-test?list-type=2&prefix=test/pieces/" | grep -c '<Key>' || true)
   if [ "$left" = 0 ]; then ok "no pieces are left"; else bad "pieces are left"; fi
@@ -255,7 +269,7 @@ orphaned() {
   media 2
   curl -fs -X POST "$ring/test/finish/$(worker_of 2)/orphaned"
   wait_for 60 "the recording is finished" finished orphaned && ok "the recording is finished"
-  recording 2 orphaned 500 900 | sed 's/^/    /'
+  recording 2 orphaned 8 0 500 900
 }
 
 # ── ring-server is away for half a minute ─────────────────────────────────────────────────────────
@@ -285,7 +299,7 @@ server_away() {
   people away
   stop_recording 1 away
   wait_for 60 "the recording is finished" finished away && ok "the recording is finished"
-  recording 1 away 500 900 | sed 's/^/    /'
+  recording 1 away 45 0 500
 }
 
 # ── An update during a call ───────────────────────────────────────────────────────────────────────
@@ -325,7 +339,7 @@ update() {
   people old
   stop_recording 1 old
   wait_for 60 "the recording of the first call is finished" finished old
-  recording 3 old 500 900 | sed 's/^/    /'
+  recording 3 old 80 0 500 900
   wait_for 60 "ring-media 1 ends after its call" stopped media-1 && ok "ring-media 1 ended after its call"
   wait_for 60 "LiveKit $host ends after its call" stopped "livekit-$host" &&
     ok "LiveKit $host ended after its call"
@@ -354,7 +368,7 @@ killed() {
   people killed
   stop_recording "$worker" killed
   wait_for 60 "the recording is finished" finished killed
-  recording "$worker" killed 500 900 | sed 's/^/    /'
+  recording "$worker" killed 0 9998 500 900
   livekit "$host"
 }
 
@@ -390,7 +404,7 @@ valkey_part() { # ring, command…
   people "$1"
   stop_recording "$worker" "$1"
   wait_for 60 "the recording is finished" finished "$1"
-  recording "$worker" "$1" 500 900 1300 | sed 's/^/    /'
+  recording "$worker" "$1" 0 9998 500 900 1300
 }
 media_copy() { # a ring-media copy that is ready
   for n in 1 2 3; do
