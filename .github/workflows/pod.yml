@@ -49,12 +49,28 @@ jobs:
           key: pod-server
           cache-on-failure: true
 
-      - name: move-data
-        run: cargo test --locked -p silicon-ring-move-data
+      - name: Build the server
+        id: build
+        run: cargo build --locked -p silicon-ring-server
+
+      # An image with only the server, so that this does not wait for the whole one, which takes long.
+      - name: Every API call, and a server that is killed
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          cp target/debug/ring-server "$RUNNER_TEMP/image"
+          printf '%s\n' 'FROM gcr.io/distroless/cc-debian13:nonroot' 'COPY ring-server /ring-server' \
+            'ENTRYPOINT ["/ring-server"]' 'CMD ["serve"]' > "$RUNNER_TEMP/image/Dockerfile"
+          docker build -q -t ring-server-only "$RUNNER_TEMP/image"
+          deploy/pods/api-test/run.sh ring-server-only
 
       - name: Server
         if: ${{ !cancelled() }}
         run: cargo test --locked -p silicon-ring-proto -p silicon-ring-server
+
+      - name: move-data
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p silicon-ring-move-data
 
   media:
     name: Media worker

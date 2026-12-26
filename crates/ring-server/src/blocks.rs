@@ -61,6 +61,10 @@ pub async fn put(
     // Whoever calls or invites the blocker holds the other side of this lock: the call is either
     // stored by now, and found below, or it will see the block.
     lock_account(&mut tx, auth.uuid()).await?;
+    // Its Ring account was deleted while this request ran: nothing may stay behind.
+    if crate::deletion::gone(&mut tx, auth.uuid()).await? {
+        return Err(ApiError::session_expired());
+    }
     exec!(
         tx,
         "INSERT INTO blocks (blocker_uuid, blocked_uuid, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
