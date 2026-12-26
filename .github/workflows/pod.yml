@@ -1,8 +1,9 @@
 name: Pod
 
-# Checks the work on running Ring in pods, on the machines the pods will have (ARM). Only for the
-# branch next/pods; nothing is uploaded or deployed.
+# Checks Ring in pods on the machines the pods will have (ARM), the media worker and real calls
+# included. Started by hand, or by a push to the branch next/pods; nothing is uploaded or deployed.
 on:
+  workflow_dispatch:
   push:
     branches: [next/pods]
 
