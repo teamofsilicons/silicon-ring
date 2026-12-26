@@ -6,6 +6,8 @@
 #
 #   deploy/pods/api-test/run.sh IMAGE
 #   COPIES=2 deploy/pods/api-test/run.sh IMAGE     several copies side by side, which take turns
+#
+# IMAGE may also be the program itself: a file built for Linux and this machine's processor.
 set -euo pipefail
 
 image=${1:?"say which image to test"}
@@ -58,6 +60,11 @@ docker volume create "$name" >/dev/null
 docker create --name "$name-files" -v "$name:/test" python:3.13-alpine >/dev/null
 docker cp -q "$here/." "$name-files:/test"
 docker cp -q "$router" "$name-files:/test/router.rs"
+ring=("$image")
+if [ -f "$image" ]; then
+  docker cp -q "$image" "$name-files:/test/ring-server"
+  ring=(-v "$name:/test:ro" --entrypoint /test/ring-server gcr.io/distroless/cc-debian13:nonroot)
+fi
 start stand-ins "${python[@]}" -v "$name:/test:ro" python:3.13-alpine python stand_ins.py
 
 # RING_ALLOW_INSECURE_HTTP is only for the stand-ins, which have no certificates.
@@ -85,9 +92,9 @@ settings=(
 )
 
 wait_for Postgres docker exec "$name-postgres" pg_isready -U postgres -d ring -h 127.0.0.1
-docker run --rm --name "$name-migrate" --network "$name" --read-only "${settings[@]}" "$image" migrate
+docker run --rm --name "$name-migrate" --network "$name" --read-only "${settings[@]}" "${ring[@]}" migrate
 start_ring() { # copy
-  start "ring-$1" --read-only --tmpfs /tmp --memory 256m --cpus 0.5 "${settings[@]}" "$image" serve
+  start "ring-$1" --read-only --tmpfs /tmp --memory 256m --cpus 0.5 "${settings[@]}" "${ring[@]}" serve
 }
 ask() { docker exec "$name-stand-ins" python -c "import urllib.request as u; u.urlopen('$1', timeout=2)"; }
 

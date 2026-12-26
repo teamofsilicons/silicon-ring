@@ -643,7 +643,7 @@ async fn web_callback_inner(
     app: &AppState,
     headers: &HeaderMap,
     q: WebCallbackQuery,
-) -> Result<(Session, String), &'static str> {
+) -> std::result::Result<(Session, String), &'static str> {
     let sealed = cookie(headers, LOGIN_COOKIE)
         .and_then(b64url_decode)
         .ok_or("login_expired")?;
