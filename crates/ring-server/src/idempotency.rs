@@ -217,3 +217,88 @@ pub async fn layer(State(app): State<AppState>, request: Request, next: Next) ->
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::testing::database;
+
+    #[test]
+    fn a_long_path_fits_the_index_and_keeps_its_account() {
+        let short = scope("a", "POST", "/v1/calls", "key-0001");
+        assert_eq!(short, "a:POST:/v1/calls:key-0001");
+        let path = format!("/v1/calls/{}/invite", "x".repeat(5000));
+        let long = scope("a", "POST", &path, "key-0001");
+        assert!(long.len() < 100 && long.starts_with("a:"));
+        assert_ne!(long, scope("a", "POST", &path, "key-0002"));
+    }
+
+    #[tokio::test]
+    async fn only_one_of_many_runs() {
+        let Some(test) = database().await else { return };
+        let mut tries = tokio::task::JoinSet::new();
+        for _ in 0..12 {
+            let db = test.db.clone();
+            tries.spawn(async move {
+                let mut conn = db.conn().await.unwrap();
+                claim(&mut conn, "a:k", "h", 1_000).await.unwrap()
+            });
+        }
+        let found = tries.join_all().await;
+        let mine = found.iter().filter(|f| **f == Found::Mine(1_000)).count();
+        let running = found.iter().filter(|f| **f == Found::Running).count();
+        assert_eq!((mine, running), (1, 11));
+        test.remove().await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_kept_and_a_failure_is_not() {
+        let Some(test) = database().await else { return };
+        let mut c = test.db.conn().await.unwrap();
+        assert_eq!(claim(&mut c, "a:k", "h", 1).await.unwrap(), Found::Mine(1));
+        finish(&mut c, "a:k", 1, StatusCode::CONFLICT, b"no")
+            .await
+            .unwrap();
+        assert_eq!(claim(&mut c, "a:k", "h", 2).await.unwrap(), Found::Mine(2));
+        finish(&mut c, "a:k", 2, StatusCode::CREATED, b"yes")
+            .await
+            .unwrap();
+        let answered = Found::Answered(201, b"yes".to_vec());
+        assert_eq!(claim(&mut c, "a:k", "h", 3).await.unwrap(), answered);
+        assert_eq!(claim(&mut c, "a:k", "x", 3).await.unwrap(), Found::Other);
+        let later = 3 + RETENTION_MS;
+        assert_eq!(
+            claim(&mut c, "a:k", "x", later).await.unwrap(),
+            Found::Mine(later)
+        );
+        drop(c);
+        test.remove().await;
+    }
+
+    #[tokio::test]
+    async fn a_run_that_never_finished_is_replaced_after_two_minutes() {
+        let Some(test) = database().await else { return };
+        let mut c = test.db.conn().await.unwrap();
+        assert_eq!(claim(&mut c, "a:k", "h", 1).await.unwrap(), Found::Mine(1));
+        let still = ABANDONED_MS + 1;
+        assert_eq!(
+            claim(&mut c, "a:k", "h", still).await.unwrap(),
+            Found::Running
+        );
+        let over = ABANDONED_MS + 2;
+        assert_eq!(
+            claim(&mut c, "a:k", "h", over).await.unwrap(),
+            Found::Mine(over)
+        );
+        // The first one was only slow. Its answer changes nothing any more, good or bad.
+        for status in [StatusCode::OK, StatusCode::CONFLICT] {
+            finish(&mut c, "a:k", 1, status, b"late").await.unwrap();
+            assert_eq!(
+                claim(&mut c, "a:k", "h", over).await.unwrap(),
+                Found::Running
+            );
+        }
+        drop(c);
+        test.remove().await;
+    }
+}
