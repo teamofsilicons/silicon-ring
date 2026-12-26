@@ -64,6 +64,14 @@ jobs:
           docker build -q -t ring-server-only "$RUNNER_TEMP/image"
           deploy/pods/api-test/run.sh ring-server-only
 
+      - name: The move from 1.3.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cargo build --locked -p silicon-ring-move-data
+          mkdir -p "$RUNNER_TEMP/image"
+          cp target/debug/ring-server "$RUNNER_TEMP/image/server"
+          RING_SERVER="$RUNNER_TEMP/image/server" RING_MOVE_DATA=target/debug/ring-move-data deploy/pods/move-test.sh
+
       - name: Server
         if: ${{ !cancelled() }}
         run: cargo test --locked -p silicon-ring-proto -p silicon-ring-server

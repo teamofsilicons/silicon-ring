@@ -9,7 +9,7 @@ image=${1:?"say which image to test"}
 cd "$(dirname "$0")" || exit 1
 
 result=0
-for test in two-copies.sh api-test/run.sh; do
+for test in api-test/run.sh move-test.sh two-copies.sh; do
   echo "=== $test"
   if [ ! -f "$test" ]; then
     echo "$test is missing, so this image is not tested"
