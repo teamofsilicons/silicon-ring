@@ -30,6 +30,10 @@ OPUS = {"X-Ring-Supports": "opus_audio"}
 CONTEXT = "Scout looks after the garden. 🌱\nIt never promises a date."
 HELLO = "Hi everybody, नमस्ते, 你好, שלום 👋🏽"
 QUOTED = 'She said "tomorrow"\nand hung up \\ really'
+UNCHANGED = (
+    ("accounts", "pfp_url"), ("calls", "recording_key"), ("voicemails", "audio_key"), ("pending_files", "key"),
+    ("sessions", "token_hash"), ("push_tokens", "token"), ("ting_subscriptions", "subscription_id"),
+)  # fmt: skip
 OUTBOX = {"to": "si:scout", "note": "queued before the move"}
 CHANGE = {"voice": "vesper"}
 CHANGED = {"answered": "before the move"}
@@ -317,10 +321,21 @@ def make():
     with open(f"{FOLDER}/media/recordings/{failed}.wav", "wb") as file:
         file.write(b"RIFF, a sound that was never stored")
 
-    for (table,) in old.db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall():
-        assert old.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], f"no {table} in the made-up database"
+    # One question for both databases, asked without ring-move-data: how many rows, and which links and file names.
+    tables = [name for (name,) in old.db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+    question = " UNION ALL ".join([
+        *(f"SELECT '{table}: ' || count(*) FROM {table}" for table in tables),
+        *(f"SELECT '{table}.{column}: ' || {column} FROM {table} WHERE {column} IS NOT NULL" for table, column in UNCHANGED),
+    ])  # fmt: skip
+    answer = sorted(line for (line,) in old.db.execute(question))
+    empty = [line for line in answer if line.endswith(": 0")]
+    assert len(tables) == 26 and not empty, f"nothing in the made-up database for {empty}"
     old.db.commit()
     old.db.close()
+    with open(f"{FOLDER}/same.sql", "w") as file:
+        file.write(question + ";\n")
+    with open(f"{FOLDER}/same.txt", "w") as file:
+        file.writelines(line + "\n" for line in answer)
     with open(f"{FOLDER}/made.json", "w") as file:
         json.dump({**old.made, "now": NOW}, file)
     print("made a database with every kind of record")
