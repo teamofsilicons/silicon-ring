@@ -7,7 +7,7 @@
 #   install-release.sh rollback --secret-id ARN --bucket BUCKET [--to ID] [--restore-db] [--region R]
 #   install-release.sh status
 #
-# Layout: /opt/ring/releases/<id>/{bin,web,deploy,RELEASE.json}, /opt/ring/current and
+# Layout: /opt/ring/releases/<id>/{bin,deploy,RELEASE.json}, /opt/ring/current and
 # /opt/ring/previous symlinks, pinned Caddy and LiveKit under /opt/ring/tools/<name>-<version>/
 # (linked into each release's bin/), state in /var/lib/ring, snapshots in /var/backups/ring.
 set -euo pipefail
@@ -26,7 +26,6 @@ readonly DATA=/var/lib/ring
 readonly BACKUPS=/var/backups/ring
 readonly KEEP_RELEASES=5
 readonly KEEP_SNAPSHOTS=10
-readonly WEB_HOST=ring.teamofsilicons.com
 readonly API_HOST=backend.ring.teamofsilicons.com
 readonly UNITS=(livekit.service ring-server.service ring-media.service caddy.service ring-backup.service ring-backup.timer)
 readonly MANAGED=(/etc/ring/server.env /etc/ring/media.env /etc/livekit/livekit.yaml /etc/caddy/Caddyfile)
@@ -90,7 +89,7 @@ fetch_release() {
 import pathlib, sys, tarfile
 archive, destination = sys.argv[1:]
 root = pathlib.Path(destination)
-allowed = {'bin', 'web', 'deploy', 'RELEASE.json'}
+allowed = {'bin', 'deploy', 'RELEASE.json'}
 with tarfile.open(archive, 'r:gz') as tar:
     members = tar.getmembers()
     for m in members:
@@ -98,7 +97,7 @@ with tarfile.open(archive, 'r:gz') as tar:
         if m.name.startswith('/') or '..' in parts or not parts or parts[0] not in allowed or not (m.isfile() or m.isdir()):
             raise SystemExit(f'unexpected entry in the release archive: {m.name}')
     tar.extractall(root, members=members)
-required = ['RELEASE.json', 'bin/ring-server', 'bin/ring-media', 'web/index.html', 'deploy/Caddyfile',
+required = ['RELEASE.json', 'bin/ring-server', 'bin/ring-media', 'deploy/Caddyfile',
             'deploy/livekit.yaml.tmpl', 'deploy/install-release.sh', 'deploy/render-config.py', 'deploy/backup.py',
             'deploy/systemd/ring-server.service', 'deploy/systemd/ring-media.service', 'deploy/systemd/livekit.service',
             'deploy/systemd/caddy.service', 'deploy/systemd/ring-backup.service', 'deploy/systemd/ring-backup.timer']
@@ -181,8 +180,7 @@ media_stable() {
 
 https_ok() {
   http_ok --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/healthz" &&
-    http_ok --resolve "$WEB_HOST:443:127.0.0.1" "https://$WEB_HOST/" &&
-    http_ok --resolve "$WEB_HOST:443:127.0.0.1" "https://$WEB_HOST/v1/meta"
+    http_ok --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/v1/meta"
 }
 
 file_sum() { if [[ -e "$1" ]]; then sha256sum "$(readlink -f "$1")" | cut -d' ' -f1; fi; }

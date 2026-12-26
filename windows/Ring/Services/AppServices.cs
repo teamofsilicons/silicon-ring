@@ -19,9 +19,7 @@ public enum ConnectionStatus
 public sealed class AppServices
 {
     public const string AppUserModelId = "TeamOfSilicons.Ring";
-    public const string ProductionApiUrl = "https://backend.ring.teamofsilicons.com";
     public const string SourceUrl = "https://github.com/teamofsilicons/silicon-ring";
-    public const string PrivacyUrl = "https://ring.teamofsilicons.com/privacy";
 
     private RealtimeConnection? _realtime;
     private StoredSession? _session;
@@ -33,7 +31,7 @@ public sealed class AppServices
     {
         Dispatcher = dispatcher;
         Preferences = Preferences.Load();
-        Api = CreateApi(ResolveApiUrl(null));
+        Api = CreateApi(ChosenServer);
         Calls = new CallCoordinator(this);
     }
 
@@ -108,32 +106,15 @@ public sealed class AppServices
     /// <summary>Local changes (read, deleted) refresh the lists and badge without waiting for the server.</summary>
     public void NotifyVoicemailsChanged() => VoicemailsChanged?.Invoke();
 
-    /// <summary>
-    /// The API origin: a session stays bound to the server that issued it; otherwise the server
-    /// chosen on the sign-in screen, then RING_API_URL (development), then production.
-    /// </summary>
-    public string ResolveApiUrl(string? sessionUrl)
-    {
-        if (!string.IsNullOrWhiteSpace(sessionUrl))
-        {
-            return sessionUrl;
-        }
-        if (!string.IsNullOrWhiteSpace(Preferences.ApiUrl))
-        {
-            return Preferences.ApiUrl!.Trim();
-        }
-        var env = Environment.GetEnvironmentVariable("RING_API_URL");
-        return string.IsNullOrWhiteSpace(env) ? ProductionApiUrl : env.Trim();
-    }
+    /// <summary>The server to sign in to.</summary>
+    private string ChosenServer => Endpoints.ChosenBackend(Preferences.ApiUrl) ?? Endpoints.RingBackend;
+
+    /// <summary>Where the privacy policy is: on the pages that go with this server.</summary>
+    public string PrivacyUrl => Endpoints.Privacy(Meta?.WebUrl);
 
     private RingApiClient CreateApi(string apiUrl)
     {
-        if (!Uri.TryCreate(apiUrl.Trim().TrimEnd('/') + "/", UriKind.Absolute, out var baseUri) ||
-            (baseUri.Scheme != Uri.UriSchemeHttps && baseUri.Scheme != Uri.UriSchemeHttp))
-        {
-            baseUri = new Uri(ProductionApiUrl + "/");
-        }
-        var api = new RingApiClient(baseUri, UserAgent);
+        var api = new RingApiClient(new Uri((Endpoints.Normalize(apiUrl) ?? Endpoints.RingBackend) + "/"), UserAgent);
         api.Unauthorized += (_, _) => Post(() => _ = SignOutLocallyAsync("Your session ended. Sign in again."));
         return api;
     }
@@ -153,7 +134,9 @@ public sealed class AppServices
     public void Restore()
     {
         var stored = SessionStore.Load();
-        if (stored is null)
+        // A session belongs to the server that issued it: when another one is chosen, sign in again.
+        var chosen = Endpoints.ChosenBackend(Preferences.ApiUrl);
+        if (stored is null || Endpoints.Normalize(stored.ApiUrl) is not { } issuer || (chosen is not null && chosen != issuer))
         {
             SetConnection(ConnectionStatus.SignedOut);
             return;
@@ -162,17 +145,18 @@ public sealed class AppServices
         _ = RefreshProfileAsync(registerDevice: false);
     }
 
-    /// <summary>The server's change, for development. Only allowed while signed out.</summary>
+    /// <summary>Saves another server, for companies that run their own. Only allowed while signed out.</summary>
     public void UseServer(string? apiUrl)
     {
         if (IsSignedIn)
         {
             return;
         }
-        Preferences.ApiUrl = string.IsNullOrWhiteSpace(apiUrl) || apiUrl.Trim() == ProductionApiUrl ? null : apiUrl.Trim();
+        var server = Endpoints.Normalize(apiUrl);
+        Preferences.ApiUrl = server == Endpoints.RingBackend ? null : server;
         Preferences.Save();
         Api.Dispose();
-        Api = CreateApi(ResolveApiUrl(null));
+        Api = CreateApi(ChosenServer);
         Meta = null;
     }
 
@@ -191,7 +175,7 @@ public sealed class AppServices
         }
         catch (ApiException)
         {
-            // Offline or an older server; sign-in falls back to the production Accounts URL.
+            // Offline or an older server; sign-in falls back to the default Accounts pages.
         }
         return Meta;
     }
@@ -199,7 +183,7 @@ public sealed class AppServices
     public async Task SignInAsync(CancellationToken ct)
     {
         var meta = Meta ?? await LoadMetaAsync();
-        var accountsUrl = meta?.AccountsUrl ?? "https://accounts.teamofsilicons.com";
+        var accountsUrl = meta?.AccountsUrl ?? Endpoints.AccountsPages;
         var grant = await SignInFlow.RunAsync(Api, accountsUrl, Environment.MachineName, ct);
 
         var stored = new StoredSession

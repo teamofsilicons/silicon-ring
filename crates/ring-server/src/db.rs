@@ -433,6 +433,23 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (ringid, account_uuid)
     );
     "#,
+    // 6: which Accounts a sign-in came from.
+    r#"
+    -- The Accounts server that issued this sign-in. NULL is from before this column, when it was
+    -- always Team of Silicons' own.
+    ALTER TABLE sessions ADD COLUMN accounts_backend TEXT;
+    -- 1 while this server uses another Accounts than that one: the sign-in does not count, and its
+    -- refresh token is sent nowhere. Set when the server starts (`sessions::bind_to_accounts`).
+    ALTER TABLE sessions ADD COLUMN other_accounts INTEGER NOT NULL DEFAULT 0;
+
+    -- Uploaded profile photos moved with Accounts' backend. A saved link is otherwise re-read only
+    -- when somebody looks that person up, so people in old calls would lose their photo.
+    UPDATE accounts
+       SET pfp_url = 'https://backend.accounts.teamofsilicons.com/v1/photos/'
+                     || substr(pfp_url, length('https://accounts.teamofsilicons.com/v1/photos/') + 1)
+     WHERE substr(pfp_url, 1, length('https://accounts.teamofsilicons.com/v1/photos/'))
+           = 'https://accounts.teamofsilicons.com/v1/photos/';
+    "#,
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -449,4 +466,63 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         tracing::info!(version, "applied database migration");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_photos_move_with_the_accounts_backend() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        let photos = [
+            (
+                "https://accounts.teamofsilicons.com/v1/photos/a.png?v=2",
+                "https://backend.accounts.teamofsilicons.com/v1/photos/a.png?v=2",
+            ),
+            (
+                "https://iris.teamofsilicons.com/x.png",
+                "https://iris.teamofsilicons.com/x.png",
+            ),
+            (
+                "https://accounts.example.com/v1/photos/a.png",
+                "https://accounts.example.com/v1/photos/a.png",
+            ),
+        ];
+        for (index, (before, _)) in photos.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO accounts (uuid, id, kind, pfp_url, updated_at) VALUES (?1, ?1, 'carbon', ?2, 0)",
+                rusqlite::params![index.to_string(), before],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO accounts (uuid, id, kind, updated_at) VALUES ('none', 'none', 'carbon', 0)",
+            [],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        for (index, (_, after)) in photos.iter().enumerate() {
+            let saved: String = conn
+                .query_row(
+                    "SELECT pfp_url FROM accounts WHERE uuid = ?1",
+                    [index.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(&saved, after);
+        }
+        let none: Option<String> = conn
+            .query_row(
+                "SELECT pfp_url FROM accounts WHERE uuid = 'none'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(none, None);
+    }
 }

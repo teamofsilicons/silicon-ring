@@ -50,7 +50,7 @@ fun SignInScreen(message: String?, busy: Boolean, onSignIn: () -> Unit, graph: A
             Modifier.align(Alignment.Center).widthIn(max = 420.dp).fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Five taps on the mark open the developer server setting.
+            // Five taps on the mark open the server setting, for companies that run their own Ring.
             RingMark(
                 88.dp,
                 Modifier.semantics { contentDescription = "Ring" }.clickable(remember { MutableInteractionSource() }, null) {

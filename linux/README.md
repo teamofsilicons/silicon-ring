@@ -141,9 +141,9 @@ docker run --rm -v "$PWD":/src -v ring-linux-cargo:/usr/local/cargo/registry \
 ## Running
 
 ```sh
-ring-desktop                    # production API
-RING_API_URL=http://192.168.29.75:8765 ring-desktop   # a development ring-server
-ring-desktop --api-url URL      # same, as an option
+ring-desktop                    # Team of Silicons' own Ring
+ring-desktop --ring-backend-url URL                  # another Ring server
+SILICON_RING_BACKEND_URL=URL ring-desktop            # same
 ring-desktop --background       # start hidden (what autostart runs); exits if not signed in
 ring-desktop --new-call         # open the dialer
 ring-desktop com.teamofsilicons.ring:/call/<ringid>   # open a call, as a link does
@@ -152,8 +152,8 @@ ring-desktop --media-plugins    # list the GStreamer plugins behind the sounds a
 RUST_LOG=ring_desktop=debug ring-desktop
 ```
 
-The default server is `DEFAULT_API_URL` in `crates/ring-core/src/lib.rs`, the privacy page is in
-`src/ui/recording.rs`, and the Accounts page comes from the server's `/v1/meta`.
+Every address is in `crates/ring-proto/src/endpoints.rs`. The server's `/v1/meta` names the pages of Ring and
+of Accounts.
 
 Under Xvfb, set `GSK_RENDERER=cairo` to take screenshots (`xwd` cannot see GL-rendered frames
 there). Logs go to stderr only and never contain tokens or conversation text. Preferences live in

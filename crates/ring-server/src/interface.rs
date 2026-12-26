@@ -254,12 +254,16 @@ fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiR
     let device = device_id(uuid, install);
     let now = now_ms();
     let webhook_until = now + WEBHOOK_AFTER_TOKEN_MS;
+    let accounts = &app.config.accounts_url;
     app.db.tx(|tx| -> ApiResult<()> {
         if crate::deletion::gone(tx, uuid)? {
             return Err(ApiError::forbidden(
                 "This account deleted its Ring account.",
             )
-            .hint("Sign in to Ring itself to start again: the Ring apps, https://ring.teamofsilicons.com or the ring CLI."));
+            .hint(format!(
+                "Sign in to Ring itself to start again: the Ring apps, {} or the ring CLI.",
+                app.config.web_url
+            )));
         }
         match sessions::by_device(tx, &device)? {
             Some(row) if row.account_uuid != uuid => return Err(ApiError::internal()),
@@ -268,8 +272,9 @@ fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiR
                 Some(_) => {
                     tx.execute(
                         "UPDATE sessions SET revoked_at = NULL, revoke_reason = NULL, signed_in_at = ?2, last_seen_at = ?2,
-                           introspected_at = ?2, expires_at = ?3, webhook_until = ?4, interface = 1 WHERE device_id = ?1",
-                        params![device, now, checked.expires_at, webhook_until],
+                           introspected_at = ?2, expires_at = ?3, webhook_until = ?4, interface = 1,
+                           accounts_backend = ?5, other_accounts = 0 WHERE device_id = ?1",
+                        params![device, now, checked.expires_at, webhook_until, accounts],
                     )?;
                 }
                 None => {
@@ -290,8 +295,8 @@ fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiR
                 }
                 tx.execute(
                     "INSERT INTO sessions (device_id, token_hash, account_uuid, name, ring_enabled, created_at, last_seen_at,
-                       expires_at, signed_in_at, introspected_at, webhook_until, interface)
-                     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6, ?5, ?5, ?7, 1)",
+                       expires_at, signed_in_at, introspected_at, webhook_until, interface, accounts_backend)
+                     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6, ?5, ?5, ?7, 1, ?8)",
                     params![
                         device,
                         no_token_hash(uuid, install),
@@ -299,7 +304,8 @@ fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiR
                         DEVICE_NAME,
                         now,
                         checked.expires_at,
-                        webhook_until
+                        webhook_until,
+                        accounts
                     ],
                 )?;
                 tracing::info!(device_id = %device, "interface device created");

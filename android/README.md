@@ -37,10 +37,10 @@ Outputs: `app/build/outputs/apk/debug/app-debug.apk` and `app/build/outputs/apk/
 | debug | `http://192.168.29.75:8765` (the dev Mac on the LAN) | allowed only for `192.168.29.75`, `10.0.2.2`, `127.0.0.1`, `localhost` (`app/src/debug/res/xml/network_security_config.xml`) |
 | release | `https://backend.ring.teamofsilicons.com` | never |
 
-Change it in Settings > About > Server, or on the sign-in screen by tapping the Ring mark five
-times. A session belongs to one server, so changing it signs out.
-
-The addresses are build settings in `app/build.gradle.kts`: the server, and the Accounts and privacy pages.
+Every address is in `app/src/main/java/com/teamofsilicons/ring/data/Endpoints.kt` (the debug one in
+`app/build.gradle.kts`). Companies that run their own Ring change the server in Settings > About >
+Server, or on the sign-in screen by tapping the Ring mark five times. A session belongs to one
+server, so changing it signs out.
 
 ## How it works
 
@@ -71,8 +71,8 @@ The addresses are build settings in `app/build.gradle.kts`: the server, and the 
    (Android 14+: Settings > Apps > Ring > Notifications > Full-screen notifications).
 4. Some vendors (Xiaomi, OPPO, Samsung) stop FCM for apps they put to sleep: set Ring's battery use
    to Unrestricted.
-5. Call it from a silicon: `silicon-accounts login --app ring -q | ring login --slt-stdin --api-url http://192.168.29.75:8765`
-   then `ring call init c:<you> --api-url http://192.168.29.75:8765`. With the screen off the call
+5. Call it from a silicon: `silicon-accounts login --app ring -q | ring login --slt-stdin --ring-backend-url http://localhost:8765`
+   then `ring call init c:<you> --ring-backend-url http://localhost:8765`. With the screen off the call
    should wake the phone into the incoming-call screen; unlocked, it shows as a heads-up CallStyle
    notification.
 

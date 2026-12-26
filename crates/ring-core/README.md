@@ -28,8 +28,8 @@ cargo test  --locked -p silicon-ring-core --features media   # with sound and vi
 
 ## Settings and addresses
 
-It reads no environment variables. `DEFAULT_API_URL` in `src/lib.rs` is the production address, and the
-program using the crate may pass another. Only `https` is accepted, except for this computer and
+It reads no environment variables. The default address comes from `crates/ring-proto/src/endpoints.rs`, and
+the program using the crate may pass another. Only `https` is accepted, except for this computer and
 private networks.
 
 ## Where data is kept

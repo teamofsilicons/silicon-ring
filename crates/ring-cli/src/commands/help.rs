@@ -3,6 +3,7 @@
 use std::process::Stdio;
 
 use clap::CommandFactory;
+use ring_proto::endpoints::{ACCOUNTS_PAGES, APPS_PAGES, RING_PAGES};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
@@ -16,11 +17,11 @@ const REPOSITORY: &str = "teamofsilicons/silicon-ring";
 pub fn accounts(ctx: &Ctx) -> CliResult<()> {
     let info = json!({
         "app_id": "ring",
-        "accounts_url": "https://accounts.teamofsilicons.com",
-        "apps_url": "https://apps.teamofsilicons.com/apps/ring",
+        "accounts_url": ACCOUNTS_PAGES.choose(None, None),
+        "apps_url": format!("{}/apps/ring", APPS_PAGES.choose(None, None)),
         "api_url": ctx.origin()?,
         "api_version": ring_proto::API_VERSION,
-        "docs": "https://ring.teamofsilicons.com/docs",
+        "docs": format!("{}/docs", RING_PAGES.choose(None, None)),
         "source": format!("https://github.com/{REPOSITORY}"),
         "rust_package": "silicon-ring-core",
         "version": env!("CARGO_PKG_VERSION"),

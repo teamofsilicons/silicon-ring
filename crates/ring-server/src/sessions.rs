@@ -8,7 +8,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use ring_proto::{
     Account, AccountKind, CarbonLogin, Device, DevicePatch, DeviceUpdate, Event, Items, Me,
-    Platform, PushEnvironment, PushInfo, PushKind, PushRegistration, Session, SiliconLogin, limits,
+    Platform, PushEnvironment, PushInfo, PushKind, PushRegistration, Session, SiliconLogin,
+    endpoints, limits,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -66,11 +67,11 @@ pub fn parse_platform(s: &str) -> Option<Platform> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
 }
 
-const SESSION_COLUMNS: &str = "s.device_id, s.account_uuid, s.name, s.platform, s.app_version, s.ring_enabled, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at, s.interface, s.app";
+const SESSION_COLUMNS: &str = "s.device_id, s.account_uuid, s.name, s.platform, s.app_version, s.ring_enabled, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at, s.interface, s.app, s.other_accounts";
 
-/// A session still in use: not revoked, and either not expired or an Interface's that asked to be
+/// A session still in use: not revoked, from the Accounts this server uses, and either not expired or an Interface's that asked to be
 /// told about calls by webhook. `?2` is now.
-const LIVE: &str = "s.revoked_at IS NULL AND (s.expires_at > ?2 OR (s.webhook_until > ?2
+const LIVE: &str = "s.revoked_at IS NULL AND s.other_accounts = 0 AND (s.expires_at > ?2 OR (s.webhook_until > ?2
      AND EXISTS (SELECT 1 FROM push_tokens w WHERE w.device_id = s.device_id AND w.kind = 'webhook')))";
 
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
@@ -85,10 +86,33 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
         created_at: row.get(6)?,
         last_seen_at: row.get(7)?,
         expires_at: row.get(8)?,
-        revoked_at: row.get(9)?,
+        // A sign-in with another Accounts counts as ended before any sign-in with this one.
+        revoked_at: if row.get::<_, i64>(12)? != 0 {
+            Some(0)
+        } else {
+            row.get(9)?
+        },
         interface: row.get::<_, i64>(10)? != 0,
         app: row.get(11)?,
     })
+}
+
+/// Sorts the sign-ins by the Accounts that issued them. After this server is pointed at another
+/// Accounts, everyone signs in again and no old token goes to the new one. Pointing it back brings
+/// the old sign-ins back.
+pub fn bind_to_accounts(conn: &Connection, accounts_url: &str) -> rusqlite::Result<()> {
+    let other = conn.execute(
+        "UPDATE sessions SET other_accounts = (COALESCE(accounts_backend, ?2) != ?1)
+         WHERE other_accounts != (COALESCE(accounts_backend, ?2) != ?1)",
+        params![accounts_url, endpoints::ACCOUNTS_BACKEND.default],
+    )?;
+    if other > 0 {
+        tracing::warn!(
+            sessions = other,
+            "this server changed Silicon Accounts; only sign-ins with the current one count"
+        );
+    }
+    Ok(())
 }
 
 pub fn by_token_hash(
@@ -196,9 +220,10 @@ fn create_session(
         let stored = accounts::upsert_from_login(tx, account)?;
         tx.execute(
             "INSERT INTO sessions (device_id, token_hash, account_uuid, name, platform, ring_enabled, created_at, last_seen_at,
-               expires_at, refresh_sealed, signed_in_at, introspected_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6, ?7, ?8, ?6, ?6)",
-            params![device_id, sha256_hex(token.as_bytes()), stored.uuid, name, platform.map(|p| p.as_str()), now, expires_at, sealed],
+               expires_at, refresh_sealed, signed_in_at, introspected_at, accounts_backend)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6, ?7, ?8, ?6, ?6, ?9)",
+            params![device_id, sha256_hex(token.as_bytes()), stored.uuid, name, platform.map(|p| p.as_str()), now, expires_at, sealed,
+                app.config.accounts_url],
         )?;
         crate::settings::ensure_row(tx, &stored.uuid)?;
         if stored.kind == AccountKind::Silicon {
@@ -312,7 +337,10 @@ pub async fn silicon_login(
             ring_proto::codes::CARBON_USE_APP,
             "The ring CLI is for silicons.",
         )
-        .hint("Carbons use the Ring apps or https://ring.teamofsilicons.com."));
+        .hint(format!(
+            "Carbons use the Ring apps or {}.",
+            app.config.web_url
+        )));
     }
     let (session, stored) = create_session(
         &app,
@@ -444,11 +472,7 @@ fn safe_next(next: Option<&str>) -> String {
 }
 
 pub fn cookie_attrs(app: &App, path: &str, max_age: i64) -> String {
-    let secure = if app.config.web_secure {
-        "; Secure"
-    } else {
-        ""
-    };
+    let secure = if app.config.secure { "; Secure" } else { "" };
     format!("Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
 }
 
@@ -473,7 +497,8 @@ pub async fn web_start(
     );
     let url = app
         .accounts
-        .authorize_url(&app.config.web_callback_uri(), &state, &pkce);
+        .authorize_url(&app.config.web_callback_uri(), &state, &pkce)
+        .await;
     let cookie = format!(
         "{LOGIN_COOKIE}={}; {}",
         b64url(&sealed),
@@ -622,7 +647,11 @@ pub async fn revoke_session(app: &AppState, device_id: &str, reason: &str, revok
     let now = now_ms();
     let sealed = app.db.tx(|tx| -> rusqlite::Result<Option<Vec<u8>>> {
         let sealed: Option<Option<Vec<u8>>> = tx
-            .query_row("SELECT refresh_sealed FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL", [device_id], |r| r.get(0))
+            .query_row(
+                "SELECT CASE WHEN other_accounts = 0 THEN refresh_sealed END FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL",
+                [device_id],
+                |r| r.get(0),
+            )
             .optional()?;
         tx.execute(
             "UPDATE sessions SET revoked_at = ?2, revoke_reason = ?3, refresh_sealed = NULL WHERE device_id = ?1 AND revoked_at IS NULL",
@@ -974,4 +1003,61 @@ pub fn push_targets(conn: &Connection, uuid: &str) -> rusqlite::Result<Vec<PushT
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OURS: &str = endpoints::ACCOUNTS_BACKEND.default;
+    const THEIRS: &str = "https://backend.accounts.example";
+
+    fn database() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (uuid, id, kind, updated_at) VALUES ('someone', 'c:someone', 'carbon', 1)",
+            [],
+        )
+        .unwrap();
+        for (device, accounts) in [
+            ("old", None),
+            ("ours", Some(OURS)),
+            ("theirs", Some(THEIRS)),
+        ] {
+            conn.execute(
+                "INSERT INTO sessions (device_id, token_hash, account_uuid, ring_enabled, created_at, last_seen_at,
+                   expires_at, refresh_sealed, signed_in_at, accounts_backend) VALUES (?1, ?1, 'someone', 1, 1, 1, ?2, x'00', 1, ?3)",
+                params![device, i64::MAX, accounts],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    fn live(conn: &Connection) -> Vec<String> {
+        let mut devices: Vec<String> = live_for_account(conn, "someone")
+            .unwrap()
+            .into_iter()
+            .map(|s| s.device_id)
+            .collect();
+        devices.sort();
+        devices
+    }
+
+    /// A sign-in counts only with the Accounts that issued it, and one from before that was
+    /// recorded is Team of Silicons'.
+    #[test]
+    fn a_sign_in_belongs_to_the_accounts_that_issued_it() {
+        let conn = database();
+        bind_to_accounts(&conn, OURS).unwrap();
+        assert_eq!(live(&conn), ["old", "ours"]);
+        bind_to_accounts(&conn, THEIRS).unwrap();
+        assert_eq!(live(&conn), ["theirs"]);
+        let old = by_token_hash(&conn, "old").unwrap().unwrap().0;
+        assert_eq!(old.revoked_at, Some(0));
+        bind_to_accounts(&conn, OURS).unwrap();
+        assert_eq!(live(&conn), ["old", "ours"]);
+        assert_eq!(by_device(&conn, "old").unwrap().unwrap().revoked_at, None);
+    }
 }

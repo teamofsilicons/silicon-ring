@@ -6,7 +6,8 @@
   "scripts": {
     "assets": "node scripts/assets.mjs",
     "dev": "node scripts/assets.mjs && node scripts/next.mjs dev --hostname 127.0.0.1 --port 1420",
-    "build": "node scripts/assets.mjs && node scripts/next.mjs build && node scripts/csp.mjs",
+    "build": "node scripts/assets.mjs && node scripts/next.mjs build",
+    "start": "node scripts/next.mjs start --hostname 127.0.0.1 --port 1420",
     "typecheck": "node scripts/assets.mjs && tsc --noEmit",
     "lint": "node scripts/assets.mjs && eslint --max-warnings=0 . && silicon-ui-check"
   },

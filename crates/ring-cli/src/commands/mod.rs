@@ -12,6 +12,7 @@ mod watch;
 use std::io::Read;
 
 use ring_core::Client;
+use ring_proto::endpoints::RING_BACKEND;
 use serde_json::json;
 
 use crate::cli::{Command, Group};
@@ -23,7 +24,8 @@ pub use help::print_help;
 /// Options every command shares.
 pub struct Ctx {
     pub json: bool,
-    api_url: Option<String>,
+    /// The value of --ring-backend-url.
+    backend_url: Option<String>,
     idempotency_key: Option<String>,
 }
 
@@ -35,19 +37,26 @@ pub struct SignedIn {
 }
 
 impl Ctx {
-    pub fn new(json: bool, api_url: Option<String>, idempotency_key: Option<String>) -> Self {
-        // An empty RING_API_URL means "not set", as it does for most tools.
-        let api_url = api_url.filter(|url| !url.trim().is_empty());
+    pub fn new(json: bool, backend_url: Option<String>, idempotency_key: Option<String>) -> Self {
         Ctx {
             json,
-            api_url,
+            backend_url,
             idempotency_key,
         }
     }
 
-    /// The origin named by --api-url or RING_API_URL, normalized.
+    /// The origin named by --ring-backend-url, the environment or the saved setting, normalized.
     pub fn explicit_origin(&self) -> CliResult<Option<String>> {
-        self.api_url.as_deref().map(normalize_origin).transpose()
+        // An empty flag or variable means "not set", as it does for most tools.
+        let flag = self
+            .backend_url
+            .clone()
+            .filter(|url| !url.trim().is_empty());
+        let named = match flag.or_else(|| RING_BACKEND.in_env()) {
+            Some(url) => Some(url),
+            None => State::locate()?.addresses()?.ring_backend_url,
+        };
+        named.as_deref().map(normalize_origin).transpose()
     }
 
     /// The origin for commands that need no session.
@@ -76,8 +85,8 @@ impl Ctx {
                 format!("The saved session belongs to {}, not {explicit}.", session.api_url),
             )
             .hint(format!(
-                "Leave out --api-url and RING_API_URL to use {}, or sign in for {explicit}: \
-                 silicon-accounts login --app ring -q | ring login --slt-stdin --api-url {explicit}",
+                "Use --ring-backend-url {} to keep that session, or sign in for {explicit}: \
+                 silicon-accounts login --app ring -q | ring login --slt-stdin --ring-backend-url {explicit}",
                 session.api_url
             )));
         }

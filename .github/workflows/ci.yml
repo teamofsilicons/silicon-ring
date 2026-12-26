@@ -103,10 +103,8 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
-      - name: Build the static export
-        run: |
-          npm run build
-          test -f out/index.html
+      - name: Build
+        run: npm run build
 
   scripts:
     name: Deploy and build scripts

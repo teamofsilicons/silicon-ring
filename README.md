@@ -115,7 +115,7 @@ when you change the code. [`deploy/`](deploy/README.md) and [`scripts/`](scripts
 | Wire types, client SDK | `crates/ring-proto`, `crates/ring-core` | `cargo check --workspace` |
 | Server | `crates/ring-server`, `crates/ring-media` | `cargo build -p silicon-ring-server -p silicon-ring-media` (ring-media compiles libwebrtc's glue, which needs clang 21+ on Linux) |
 | CLI | `crates/ring-cli` | `cargo build -p silicon-ring-cli`; release archives for six targets with `scripts/build-cli.sh` |
-| Web | `web/` (Next.js static export) | `cd web && npm ci && npm run build` |
+| Web | `web/` (Next.js, runs on Vercel) | `cd web && npm ci && npm run build` |
 | iPhone, iPad, Mac | `apple/` | `cd apple && xcodegen`, then `xcodebuild` (see [`apple/README.md`](apple/README.md)) |
 | Android | `android/` | `JAVA_HOME=<JDK 21> ./gradlew :app:assembleDebug` from `android/` |
 | Windows | `windows/` (WinUI 3) | on Windows; see [`windows/README.md`](windows/README.md) |
@@ -129,12 +129,32 @@ livekit-server --dev                # API key devkey, secret "secret"; or --conf
 set -a; . ./.env.local; set +a
 cargo run -p silicon-ring-server    # http://127.0.0.1:8765/healthz
 cargo run -p silicon-ring-media
-cd web && RING_DEV_API=http://127.0.0.1:8765 npm run dev   # http://localhost:1420
+cd web && npm run dev               # http://localhost:1420, calling http://localhost:8765
 ```
 
 The server needs a Silicon Accounts app secret for an app whose redirect URIs include your local
-callback, plus OpenAI and Deepgram keys for representatives and transcription. `.env.example`
+callback (`http://localhost:8765/v1/auth/web/callback`), plus OpenAI and Deepgram keys for representatives and transcription. `.env.example`
 lists every variable.
+
+### Addresses
+
+`ring.teamofsilicons.com` is the site people open; `backend.ring.teamofsilicons.com` is the server
+every app calls. To run your own Ring, change the addresses without building anything. Each part
+keeps them in one file, and takes the first of these that is set: a command-line flag, an
+environment variable, a saved setting, the default.
+
+| Part | File | How to point it at your server |
+|---|---|---|
+| ring-server | `crates/ring-proto/src/endpoints.rs` | `SILICON_RING_BACKEND_URL`, `SILICON_RING_URL`, `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_TING_BACKEND_URL` |
+| `ring` CLI | the same | `--ring-backend-url`, `SILICON_RING_BACKEND_URL`, or `ring config set '{"ring-backend-url":"https://…"}'` |
+| Site | `web/lib/addresses.ts` | `SILICON_RING_BACKEND_URL`, `SILICON_RING_URL` where it runs |
+| iPhone, iPad, Mac | `apple/RingKit/Support/Endpoints.swift` | Settings → About → Server, or Server on the sign-in screen; on the Mac also `-ring-backend-url` and `SILICON_RING_BACKEND_URL` |
+| Android | `android/…/data/Endpoints.kt` | Settings → About → Server |
+| Windows | `windows/Ring/Services/Endpoints.cs` | `--ring-backend-url`, `SILICON_RING_BACKEND_URL`, or Server on the sign-in screen |
+| Linux | `crates/ring-proto/src/endpoints.rs` | `--ring-backend-url`, `SILICON_RING_BACKEND_URL`, or `ring_backend_url` in `settings.json` |
+
+An address must be `https`, or `http` to the same computer. Sign-ins belong to the server that
+issued them, so changing it means signing in again.
 
 ### Production builds
 

@@ -17,6 +17,7 @@ use gtk::{gio, glib};
 use ring_core::events::Update;
 use ring_core::media::{CallMedia, MediaEvent, MediaOptions, MediaState};
 use ring_core::{CallFilter, Client, VoicemailFilter};
+use ring_proto::endpoints::{ACCOUNTS_PAGES, RING_PAGES};
 use ring_proto::{
     AcceptCall, Call, CallState, CarbonLogin, CreateCall, DeclineCall, Device, DeviceRef,
     DeviceUpdate, Event, HandedOff, Invitation, InvitationState, Me, MediaGrant, Meta,
@@ -317,6 +318,20 @@ impl App {
 
     pub fn meta(&self) -> Option<Meta> {
         self.0.meta.borrow().clone()
+    }
+
+    /// The site that goes with this server.
+    pub fn pages_url(&self) -> String {
+        self.meta()
+            .map(|m| m.web_url.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| RING_PAGES.choose(None, None))
+    }
+
+    /// The Silicon Accounts pages this server signs people in with.
+    pub fn accounts_url(&self) -> String {
+        self.meta()
+            .map(|m| m.accounts_url)
+            .unwrap_or_else(|| ACCOUNTS_PAGES.choose(None, None))
     }
 
     /// Whether the server knows about something newer than the first v1 (`ring_proto::features`).

@@ -26,7 +26,6 @@ mod ting;
 mod transcript;
 mod util;
 mod voicemail;
-mod web;
 mod webhook;
 mod webpush;
 
@@ -45,9 +44,10 @@ const USAGE: &str = "ring-server: the Silicon Ring control plane
 
 Usage: ring-server [--version | --help]
 
-Configuration comes from the environment (RING_BIND, RING_DATA_DIR, RING_PUBLIC_URL, RING_WEB_URL,
-RING_ENCRYPTION_KEY, RING_ACCOUNTS_*, RING_TING_URL, RING_LIVEKIT_*, RING_MEDIA_SECRET, RING_APNS_*,
-RING_FCM_*, RING_VAPID_*, RING_S3_*, AWS_REGION, RING_WEB_DIR, RUST_LOG).";
+Configuration comes from the environment (SILICON_RING_BACKEND_URL, SILICON_RING_URL,
+SILICON_ACCOUNTS_BACKEND_URL, SILICON_TING_BACKEND_URL, RING_BIND, RING_DATA_DIR,
+RING_ENCRYPTION_KEY, RING_ACCOUNTS_*, RING_LIVEKIT_*, RING_MEDIA_SECRET, RING_APNS_*, RING_FCM_*,
+RING_VAPID_*, RING_S3_*, AWS_REGION, RUST_LOG).";
 
 fn main() {
     if let Some(arg) = std::env::args().nth(1) {
@@ -90,6 +90,7 @@ fn main() {
 
 async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let db = db::Db::open(&config.data_dir)?;
+    db.with(|c| sessions::bind_to_accounts(c, &config.accounts_url))?;
     let accounts = accounts::Accounts::new(&config)?;
     let push = push::Push::new(&config).map_err(|e| format!("push configuration: {e}"))?;
     let s3 = match &config.s3_bucket {

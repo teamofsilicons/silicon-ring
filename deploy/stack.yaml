@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Silicon Ring on one Graviton host: Caddy, ring-server, ring-media and a single-node LiveKit SFU.
   Updates the existing silicon-ring stack in place; the assets bucket and the Elastic IP survive
-  instance replacement, so ring.teamofsilicons.com and backend.ring.teamofsilicons.com keep resolving.
+  instance replacement, so backend.ring.teamofsilicons.com keeps resolving. The website is on Vercel.
 
 Parameters:
   VpcId:

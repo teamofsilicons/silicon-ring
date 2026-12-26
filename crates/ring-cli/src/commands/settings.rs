@@ -8,14 +8,18 @@ use ring_proto::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{Ctx, check_text, id};
+use super::{Ctx, check_text, id, normalize_origin};
 use crate::cli::{ConfigCommand, DeviceCommand, NotificationsCommand};
-use crate::error::{CliError, CliResult};
+use crate::error::{CliError, CliResult, SIGN_IN};
 use crate::output;
+use crate::state::State;
 
 const KEYS: &str = "voice, representative.default_context, representative.context_mode, \
 representative.context_required, voicemail.enabled, voicemail.greetings.busy, voicemail.greetings.declined, \
-voicemail.greetings.missed";
+voicemail.greetings.missed, ring-backend-url";
+
+/// The setting this CLI keeps on this computer. The rest are kept by the server.
+const BACKEND_KEY: &str = "ring-backend-url";
 
 pub async fn config(ctx: &Ctx, command: ConfigCommand) -> CliResult<()> {
     match command {
@@ -25,12 +29,21 @@ pub async fn config(ctx: &Ctx, command: ConfigCommand) -> CliResult<()> {
             output::emit(ctx.json, &settings, || output::settings(&settings));
         }
         ConfigCommand::Set { settings: input } => {
+            if let Some(address) = backend_address(&input)? {
+                return save_backend(ctx, address);
+            }
             let patch = parse_patch(&input)?;
             let signed = ctx.signed_in()?;
             let settings = signed.client.update_settings(&patch).await?;
             print_updated(ctx, &settings, &patch);
         }
         ConfigCommand::Reset { keys } => {
+            if keys.iter().any(|key| key == BACKEND_KEY) {
+                if keys.len() > 1 {
+                    return Err(alone());
+                }
+                return save_backend(ctx, None);
+            }
             let patch = reset_patch(&keys)?;
             let signed = ctx.signed_in()?;
             let settings = signed.client.update_settings(&patch).await?;
@@ -54,6 +67,47 @@ fn print_updated(ctx: &Ctx, settings: &Settings, patch: &SettingsPatch) {
         }
         text
     });
+}
+
+fn alone() -> CliError {
+    CliError::input(format!(
+        "{BACKEND_KEY} is saved on this computer and the other settings on the server; change them separately."
+    ))
+}
+
+/// The address in `{"ring-backend-url": …}`: `None` when the input does not name one, and
+/// `Some(None)` when it asks for the default.
+fn backend_address(input: &str) -> CliResult<Option<Option<String>>> {
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(input) else {
+        return Ok(None); // `parse_patch` explains what is wrong
+    };
+    let Some(value) = object.get(BACKEND_KEY) else {
+        return Ok(None);
+    };
+    if object.len() > 1 {
+        return Err(alone());
+    }
+    match value {
+        Value::Null => Ok(Some(None)),
+        Value::String(url) => normalize_origin(url).map(|url| Some(Some(url))),
+        _ => Err(CliError::input(format!(
+            "{BACKEND_KEY} must be an address, or null for the default."
+        ))),
+    }
+}
+
+fn save_backend(ctx: &Ctx, address: Option<String>) -> CliResult<()> {
+    let state = State::locate()?;
+    let mut addresses = state.addresses()?;
+    addresses.ring_backend_url = address;
+    state.save_addresses(&addresses)?;
+    let origin = ctx.origin()?;
+    output::emit(ctx.json, &json!({ BACKEND_KEY: origin }), || {
+        format!(
+            "{BACKEND_KEY}  {origin}\nA session is bound to its server, so sign in again if you changed it: {SIGN_IN}"
+        )
+    });
+    Ok(())
 }
 
 /// Accepts dotted keys (`{"representative.context_mode":"append"}`) and nested objects alike.

@@ -26,6 +26,10 @@ pub enum Appearance {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
+    /// The Ring server, for companies that run their own; see `ring_proto::endpoints`. A command
+    /// line option or the environment comes before it. Sign-ins are kept per server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_backend_url: Option<String>,
     #[serde(default)]
     pub appearance: Appearance,
     /// Keep listening for calls after the window is closed.
@@ -66,6 +70,7 @@ fn default_true() -> bool {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            ring_backend_url: None,
             appearance: Appearance::System,
             keep_running: true,
             open_at_login: false,

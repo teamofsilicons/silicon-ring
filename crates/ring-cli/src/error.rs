@@ -108,7 +108,7 @@ impl From<ring_core::Error> for CliError {
             }
             E::NotSignedIn => CliError::new("not_signed_in", "Not signed in.").hint(format!("Sign in: {SIGN_IN}")),
             E::Network(message) => CliError::new("network", message)
-                .hint("Check the connection and the API URL (--api-url or RING_API_URL), then retry.")
+                .hint("Check the connection and the API URL (--ring-backend-url or SILICON_RING_BACKEND_URL), then retry.")
                 .retryable(true),
             E::Protocol(message) => CliError::new("protocol", message)
                 .hint("This ring may be older than the server. Update it with `silicon-apps update ring`."),

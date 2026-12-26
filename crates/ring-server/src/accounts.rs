@@ -2,11 +2,13 @@
 //! (introspection without rotation), refresh under a per-session lock, and sign-in revocation.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ring_proto::{Account, AccountKind};
+use ring_proto::{Account, AccountKind, endpoints};
 use rusqlite::{Connection, OptionalExtension, params};
 use silicon_accounts_client::{AccountForApp, AccountsClient, AppClient, Secret};
+use tokio::sync::Mutex;
+use url::Url;
 
 use crate::app::{App, KeyedLocks};
 use crate::config::Config;
@@ -15,12 +17,28 @@ use crate::util::now_ms;
 
 const LOOKUP_FRESH_MS: i64 = 60_000;
 const PROFILE_FRESH_MS: i64 = 10 * 60_000;
+/// How long the sign-in page Accounts named is used before asking again, and how long after a
+/// failed ask. Pages and apps wait for the answer, so asking gives up quickly.
+const PAGE_FRESH: Duration = Duration::from_secs(3600);
+const PAGE_RETRY_AFTER: Duration = Duration::from_secs(30);
+const PAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Accounts {
     client: AccountsClient,
     app_id: String,
     secret: String,
+    /// The sign-in page when Accounts has not said: from the environment, else a guess.
+    page: Url,
+    /// The environment named the page, so Accounts is not asked.
+    page_is_set: bool,
+    asked: Mutex<Option<AskedPage>>,
     pub session_locks: KeyedLocks,
+}
+
+struct AskedPage {
+    page: Option<Url>,
+    failed: bool,
+    at: Instant,
 }
 
 impl Accounts {
@@ -31,7 +49,19 @@ impl Accounts {
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| format!("Silicon Accounts client: {e}"))?;
+        let pages = config.accounts_pages_url.as_deref().unwrap_or_else(|| {
+            if config.accounts_url == endpoints::ACCOUNTS_BACKEND.default {
+                endpoints::ACCOUNTS_PAGES.default
+            } else {
+                &config.accounts_url
+            }
+        });
+        let page = Url::parse(&format!("{pages}/authorize"))
+            .map_err(|_| "the Silicon Accounts address is not valid".to_string())?;
         Ok(Accounts {
+            page,
+            page_is_set: config.accounts_pages_url.is_some(),
+            asked: Mutex::new(None),
             client,
             app_id: config.accounts_app_id.clone(),
             secret: config.accounts_app_secret.clone(),
@@ -54,7 +84,48 @@ impl Accounts {
         self.client.jwks().await
     }
 
-    pub fn authorize_url(
+    /// Where people sign in. Accounts serves its pages on another address than its API and says
+    /// which one in `/.well-known/openid-configuration`.
+    async fn sign_in_page(&self) -> Url {
+        if self.page_is_set {
+            return self.page.clone();
+        }
+        let mut asked = self.asked.lock().await;
+        if let Some(last) = asked.as_ref() {
+            let fresh = if last.failed {
+                PAGE_RETRY_AFTER
+            } else {
+                PAGE_FRESH
+            };
+            if last.at.elapsed() < fresh {
+                return last.page.clone().unwrap_or_else(|| self.page.clone());
+            }
+        }
+        let answer = tokio::time::timeout(PAGE_TIMEOUT, self.client.oidc_discovery()).await;
+        let page = match answer {
+            Ok(Ok(discovery)) => sign_in_page_from(&discovery.authorization_endpoint),
+            _ => None,
+        };
+        let failed = page.is_none();
+        if failed {
+            tracing::warn!("Silicon Accounts did not say where its sign-in page is");
+        }
+        let page = page.or_else(|| asked.take().and_then(|last| last.page));
+        *asked = Some(AskedPage {
+            page: page.clone(),
+            failed,
+            at: Instant::now(),
+        });
+        page.unwrap_or_else(|| self.page.clone())
+    }
+
+    /// The address of Accounts' pages, as apps are told it: they open `/authorize` on it to sign
+    /// in, and the page itself to manage the account.
+    pub async fn pages_url(&self) -> String {
+        pages_of(&self.sign_in_page().await)
+    }
+
+    pub async fn authorize_url(
         &self,
         redirect_uri: &str,
         state: &str,
@@ -67,8 +138,22 @@ impl Accounts {
         .state(state.to_string())
         .pkce(pkce)
         .scopes(["profile"]);
-        self.client.authorize_url(&params).to_string()
+        let mut page = self.sign_in_page().await;
+        page.set_query(self.client.authorize_url(&params).query());
+        page.to_string()
     }
+}
+
+/// The sign-in page Accounts named, if a person may be sent there.
+fn sign_in_page_from(endpoint: &str) -> Option<Url> {
+    let page = Url::parse(endpoint).ok()?;
+    let safe = endpoints::is_safe(page.scheme(), page.host_str()?);
+    (safe || cfg!(debug_assertions)).then_some(page)
+}
+
+fn pages_of(sign_in: &Url) -> String {
+    let url = sign_in.as_str();
+    url.strip_suffix("/authorize").unwrap_or(url).to_string()
 }
 
 pub fn kind_from_str(s: &str) -> AccountKind {
@@ -347,7 +432,7 @@ pub async fn session_liveness(app: &App, device_id: &str, uuid: &str) -> Livenes
         .db
         .with(|c| {
             c.query_row(
-                "SELECT refresh_sealed FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL",
+                "SELECT refresh_sealed FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL AND other_accounts = 0",
                 [device_id],
                 |r| r.get(0),
             )
@@ -393,7 +478,7 @@ pub async fn fresh_access_token(app: &crate::app::AppState, device_id: &str) -> 
         .db
         .with(|c| {
             c.query_row(
-                "SELECT refresh_sealed FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL",
+                "SELECT refresh_sealed FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL AND other_accounts = 0",
                 [device_id],
                 |r| r.get(0),
             )

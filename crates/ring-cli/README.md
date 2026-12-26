@@ -37,19 +37,19 @@ for Silicon Apps.
 
 ## Settings and addresses
 
-- `--api-url`, or `RING_API_URL`: another server. The default is in `crates/ring-core/src/lib.rs`.
+- `--ring-backend-url`, `SILICON_RING_BACKEND_URL`, or `ring config set '{"ring-backend-url":"https://…"}'`:
+  another server; the first that is set wins. Addresses are in `crates/ring-proto/src/endpoints.rs`.
 - `SILICON_HOME`: where the private folder goes. The default is the home folder.
 - `--json`, `--idempotency-key`: for scripts, and for repeating a command safely.
-- The links that `ring accounts` prints are in `commands/help.rs`.
 
 ## Where data is kept
 
-`$SILICON_HOME/.ring/`, readable only by its owner: `session.json` (the Ring session) and
-`login-attempt.json` (a hash that makes a repeated sign-in safe). `state.rs` writes both.
+`$SILICON_HOME/.ring/`, readable only by its owner: `session.json` (the Ring session), `addresses.json` (a saved
+server address) and `login-attempt.json` (a hash that makes a repeated sign-in safe). `state.rs` writes them.
 
 ## Things that surprise people
 
-- A session belongs to the server that issued it. With another `--api-url` the CLI asks you to sign in there.
+- A session belongs to the server that issued it. With another address the CLI asks you to sign in there.
 - `ring call init` succeeding means it is ringing, not that somebody answered.
 - Exit codes matter to scripts: 2 bad input, 3 not signed in, 4 not found, 5 conflict or approval needed, 6 too
   many requests, 130 interrupted.

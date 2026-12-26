@@ -97,7 +97,7 @@ public sealed class Preferences
 
     public string? OutputDeviceId { get; set; }
 
-    /// <summary>Overrides the API origin (development servers). Null means production.</summary>
+    /// <summary>The Ring server saved on the sign-in screen. Null means the default (<see cref="Endpoints"/>).</summary>
     public string? ApiUrl { get; set; }
 
     /// <summary>The recording notice version this device agreed to; 0 until it agrees (<see cref="RecordingNotice"/>).</summary>

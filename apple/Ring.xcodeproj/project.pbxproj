@@ -68,6 +68,7 @@
 		878009CD0A216A5A56DE735B /* connected.wav in Resources */ = {isa = PBXBuildFile; fileRef = 7C3A0ED84AA4E6B78AF41932 /* connected.wav */; };
 		8A523F7F65F45AECD48E9C00 /* CallSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 007364CA765AB152E35C2312 /* CallSession.swift */; };
 		8F6D196B81060373D87E836E /* AppInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E6A2BCF1EEE89FF8BAB7A6 /* AppInfo.swift */; };
+		8F6D196B81060373D87E8E01 /* Endpoints.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E6A2BCF1EEE89FF8BABE03 /* Endpoints.swift */; };
 		914A35741690165E4ACD6243 /* BDOGrotesk-Medium.ttf in CopyFiles */ = {isa = PBXBuildFile; fileRef = CB2ADC6B5BB9AADA6E5F4C8B /* BDOGrotesk-Medium.ttf */; };
 		914F2F9FF9404C28C6B392D1 /* CallSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = C76EF7DE5507AF4C0069A2C6 /* CallSystem.swift */; };
 		91D8CCE864FF7DDCB6DC7C99 /* RecordingNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2247E9CF7D7F05C22402EE69 /* RecordingNotice.swift */; };
@@ -89,6 +90,7 @@
 		AC7C1EF14C4BE82F210CB8A4 /* BDOGrotesk-Regular.ttf in CopyFiles */ = {isa = PBXBuildFile; fileRef = EB0FA2218B76C1B373A0CD63 /* BDOGrotesk-Regular.ttf */; };
 		B01AD2632AAE9D2D3E25477B /* DevHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75015251521BE7B94FD5EE84 /* DevHooks.swift */; };
 		B01E0F6A70D7914CDB55EC1E /* AppInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E6A2BCF1EEE89FF8BAB7A6 /* AppInfo.swift */; };
+		B01E0F6A70D7914CDB55EE02 /* Endpoints.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E6A2BCF1EEE89FF8BABE03 /* Endpoints.swift */; };
 		B3B4580DC99A3141997C0E3C /* CallVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B92DEF71D7400EFEEE3EFBD /* CallVideoView.swift */; };
 		B3EE64F62888D2B3F626EEB1 /* CallScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6DE62C385D4794718E864E5 /* CallScreen.swift */; };
 		B6733A00B9C962C96AB1FAFE /* GeistPixel-Square.ttf in CopyFiles */ = {isa = PBXBuildFile; fileRef = 4100807BA89C634C25AD46E0 /* GeistPixel-Square.ttf */; };
@@ -177,6 +179,7 @@
 		1FC8A11D516B838A7675846C /* AppModel+Video.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Video.swift"; sourceTree = "<group>"; };
 		2247E9CF7D7F05C22402EE69 /* RecordingNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingNotice.swift; sourceTree = "<group>"; };
 		22E6A2BCF1EEE89FF8BAB7A6 /* AppInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppInfo.swift; sourceTree = "<group>"; };
+		22E6A2BCF1EEE89FF8BABE03 /* Endpoints.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Endpoints.swift; sourceTree = "<group>"; };
 		2515ADB78EEF17BDE5B59B58 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		26D610B93F52B1F31AE997AA /* Ring-Debug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Ring-Debug.entitlements"; sourceTree = "<group>"; };
 		2944B73D65A419AE2E6D3AF1 /* BlockViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockViews.swift; sourceTree = "<group>"; };
@@ -471,6 +474,7 @@
 			isa = PBXGroup;
 			children = (
 				22E6A2BCF1EEE89FF8BAB7A6 /* AppInfo.swift */,
+				22E6A2BCF1EEE89FF8BABE03 /* Endpoints.swift */,
 				B910D87A823B391B3657EFED /* DemoFixtures.swift */,
 				1A937381BB127AA452B2B186 /* DemoMode.swift */,
 				AD0191B36F2638E363DD04BF /* DemoServer.swift */,
@@ -620,6 +624,7 @@
 			files = (
 				CF56C7E16AA15C164D838365 /* APIClient.swift in Sources */,
 				B01E0F6A70D7914CDB55EC1E /* AppInfo.swift in Sources */,
+				B01E0F6A70D7914CDB55EE02 /* Endpoints.swift in Sources */,
 				DE0D2EE5A60CCA831573F67F /* AppModel+Calls.swift in Sources */,
 				92243E47DAA1A2B32D23AEB2 /* AppModel+Offers.swift in Sources */,
 				2E0EA011EBF8E064B188BD71 /* AppModel+Realtime.swift in Sources */,
@@ -676,6 +681,7 @@
 			files = (
 				F6D534770904EE93C92CAF63 /* APIClient.swift in Sources */,
 				8F6D196B81060373D87E836E /* AppInfo.swift in Sources */,
+				8F6D196B81060373D87E8E01 /* Endpoints.swift in Sources */,
 				3C127C0D2882AC263D16D70C /* AppModel+Calls.swift in Sources */,
 				5CE9D2CD441AE3D3BE787FFE /* AppModel+Offers.swift in Sources */,
 				F31E98D9DA451D5F94216DB4 /* AppModel+Realtime.swift in Sources */,

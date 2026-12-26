@@ -12,8 +12,6 @@ use adw::prelude::*;
 use crate::app::App;
 use crate::ui::widgets;
 
-pub const PRIVACY_URL: &str = "https://ring.teamofsilicons.com/privacy";
-
 const TITLE: &str = "Ring records calls";
 const AGREE: &str = "Agree and continue";
 const NOT_NOW: &str = "Not now";
@@ -111,7 +109,10 @@ impl NoticeDialog {
             &["muted"],
         ));
 
-        let privacy = gtk::LinkButton::with_label(PRIVACY_URL, PRIVACY_POLICY);
+        let privacy = gtk::LinkButton::with_label(
+            &format!("{}/privacy", App::get().pages_url()),
+            PRIVACY_POLICY,
+        );
         privacy.set_halign(gtk::Align::Start);
         column.append(&privacy);
 

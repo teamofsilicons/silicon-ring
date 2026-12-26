@@ -1,6 +1,8 @@
 // Web Push for a closed or backgrounded Ring tab: the service worker (public/sw.js) shows the incoming-call
 // notification. The subscription is registered with the server as this device's `webpush` token.
 
+import { addresses } from './addresses';
+
 export type PushState = 'unsupported' | 'denied' | 'default' | 'granted';
 
 export function pushSupported() {
@@ -16,7 +18,9 @@ let registration: Promise<ServiceWorkerRegistration | null> | null = null;
 
 export function serviceWorker() {
   if (!('serviceWorker' in navigator)) return Promise.resolve(null);
-  registration ??= navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => null);
+  // The worker cannot read the page, so its address tells it where the backend is.
+  const script = `/sw.js?backend=${encodeURIComponent(addresses().ringBackend)}`;
+  registration ??= navigator.serviceWorker.register(script, { scope: '/' }).catch(() => null);
   return registration;
 }
 

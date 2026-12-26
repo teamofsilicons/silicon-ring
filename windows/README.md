@@ -86,17 +86,18 @@ CI does all of this on `windows-2025` (x64) and `windows-11-arm` (arm64): see
 and the self test's screenshots as `Ring-windows-<arch>-self-test`.
 Nothing is code-signed yet, so SmartScreen warns on first run.
 
-## Run against a development server
+## Run against another server
 
-Ring talks to `https://backend.ring.teamofsilicons.com` by default. To use a local `ring-server`:
+Ring talks to `https://backend.ring.teamofsilicons.com` by default. Every address is in
+`Ring/Services/Endpoints.cs`. To use your company's own Ring, or a local `ring-server`, the first
+of these that is set wins:
 
-- click **Server** under the sign-in button and enter, for example, `http://192.168.29.75:8765`; or
-- start Ring with `RING_API_URL` set.
+1. start Ring with `--ring-backend-url https://…`;
+2. set `SILICON_RING_BACKEND_URL`;
+3. click **Server** under the sign-in button and enter the address.
 
-The default address and the privacy page are in `Ring/Services/AppServices.cs`. The Accounts page comes from the
-server's `/v1/meta`; `Ring/Api/Models.cs` holds the one used until that is known.
-
-A session stays bound to the server that issued it; sign out to switch.
+It must be `https`, or `http` to this computer; Debug builds also take `http` on the network. A
+session belongs to the server that issued it, so choosing another one means signing in again.
 
 ## How it works
 

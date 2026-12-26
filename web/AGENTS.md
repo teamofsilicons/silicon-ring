@@ -21,7 +21,8 @@ Build every screen with `@teamofsilicons/silicon-ui`. Rules: https://github.com/
 ## Ring rules
 
 - No telemetry, analytics or crash reporting. Run Next only through `scripts/next.mjs`.
-- No dynamic routes (static export): use query strings such as `/call?id=…`.
+- Addresses live only in `lib/addresses.ts`. Read them with `addresses()`; never spell one out or bake one in at build.
+- No dynamic routes: use query strings such as `/call?id=…`.
 - Every mutation sends credentials and `X-Ring-Client: web` (`lib/api.ts` does this).
 - When you change code in a folder, update its README and its Last updated date.
 - Don't edit `../assets` or `../udd`; `scripts/assets.mjs` copies what the app needs.

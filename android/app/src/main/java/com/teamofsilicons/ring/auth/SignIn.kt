@@ -5,10 +5,10 @@ import android.net.Uri
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.graphics.toColorInt
-import com.teamofsilicons.ring.BuildConfig
 import com.teamofsilicons.ring.data.ApiException
 import com.teamofsilicons.ring.data.AppPrefs
 import com.teamofsilicons.ring.data.CarbonLogin
+import com.teamofsilicons.ring.data.Endpoints
 import com.teamofsilicons.ring.data.RingApi
 import com.teamofsilicons.ring.data.Session
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +34,7 @@ class SignIn(private val api: RingApi, private val prefs: AppPrefs) {
             api.meta(apiUrl).accountsUrl
         } catch (e: ApiException) {
             if (e.isNetwork) return "Can't reach Ring at $apiUrl."
-            BuildConfig.ACCOUNTS_URL
+            Endpoints.ACCOUNTS_PAGES
         }
         val verifier = randomToken(48)
         val state = randomToken(24)

@@ -15,11 +15,11 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::app::AppState;
 use crate::calls::api as calls;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::extract::Auth;
 use crate::{
     blocks, deletion, hooks, idempotency, media, realtime, recordings, sessions, settings, ting,
-    transcript, voicemail, web,
+    transcript, voicemail,
 };
 
 pub fn build(app: AppState) -> Router {
@@ -119,7 +119,7 @@ pub fn build(app: AppState) -> Router {
         .route("/v1/accounts/webhook", post(hooks::accounts_webhook))
         .route("/internal/media", get(media::internal_media))
         .route("/internal/livekit/webhook", post(hooks::livekit_webhook))
-        .fallback(web::serve)
+        .fallback(|| async { ApiError::not_found("Route") })
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(cors(&app))
         .layer(SetResponseHeaderLayer::if_not_present(
@@ -185,7 +185,8 @@ async fn meta(State(app): State<AppState>) -> Json<Meta> {
         app_id: app.config.accounts_app_id.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
         api_version: ring_proto::API_VERSION.into(),
-        accounts_url: app.config.accounts_url.clone(),
+        // Apps open the sign-in page on this one, so it is Accounts' pages, not its server.
+        accounts_url: app.accounts.pages_url().await,
         web_url: app.config.web_url.clone(),
         redirect_uris: RedirectUris {
             native: sessions::NATIVE_REDIRECT_URI.into(),

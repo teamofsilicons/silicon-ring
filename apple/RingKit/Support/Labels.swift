@@ -18,6 +18,7 @@ enum Labels {
         /// The rows in About, and the links under the sign-in screen.
         static let privacyPolicy = "Privacy Policy"
         static let support = "Support"
+        static let server = "Server"
     }
 
     enum DeleteAccount {

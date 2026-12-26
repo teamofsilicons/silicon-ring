@@ -18,12 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import com.teamofsilicons.ring.BuildConfig
+import com.teamofsilicons.ring.data.Endpoints
 import com.teamofsilicons.ring.ui.components.PixelLabel
 import com.teamofsilicons.ring.ui.components.TextAction
 import com.teamofsilicons.ring.ui.theme.Ring
 import com.teamofsilicons.ring.ui.theme.RingType
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 fun ringFieldColors() = OutlinedTextFieldDefaults.colors(
@@ -85,7 +84,7 @@ fun TextEditDialog(
     )
 }
 
-/** Developer setting: which Ring server this app talks to. Changing it signs out. */
+/** Which Ring server this app talks to, for companies that run their own. Changing it signs out. */
 @Composable
 fun ServerDialog(current: String, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
     var text by remember { mutableStateOf(current) }
@@ -98,7 +97,7 @@ fun ServerDialog(current: String, onDismiss: () -> Unit, onSave: (String?) -> Un
         text = {
             Column {
                 Text(
-                    "For development. A session belongs to one server, so changing it signs you out.",
+                    "Change this only if your company runs its own Ring. A sign-in belongs to one server, so it signs you out.",
                     style = RingType.bodySmall,
                     color = c.textSecondary,
                 )
@@ -114,14 +113,11 @@ fun ServerDialog(current: String, onDismiss: () -> Unit, onSave: (String?) -> Un
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(6.dp))
-                PixelLabel("Default: ${BuildConfig.DEFAULT_API_URL}", uppercase = false)
+                PixelLabel("Default: ${Endpoints.defaultBackend}", uppercase = false)
             }
         },
         confirmButton = {
-            // Release builds forbid cleartext traffic, so only debug builds may point at http://.
-            val valid = text.trim().let {
-                (it.startsWith("https://") || (BuildConfig.DEBUG && it.startsWith("http://"))) && it.toHttpUrlOrNull() != null
-            }
+            val valid = Endpoints.isValidBackend(text)
             TextAction("Save", { if (valid) onSave(text.trim()) }, color = if (valid) c.accentText else c.textMuted)
         },
         dismissButton = {

@@ -42,7 +42,11 @@ final class AppModel {
     var myUUID: String? { session?.accountUUID }
     var myDeviceID: String? { session?.deviceID }
     var limits: Limits { meta?.limits ?? .standard }
-    var accountsURL: URL { meta.flatMap { URL(string: $0.accountsURL) } ?? AppInfo.defaultAccountsURL }
+    var accountsURL: URL { meta.flatMap { URL(string: $0.accountsURL) } ?? Endpoints.accountsPages }
+    /// Pages of the site that goes with this server.
+    private var pagesURL: URL { meta.flatMap { URL(string: $0.webURL) } ?? Endpoints.ringPages }
+    var privacyURL: URL { pagesURL.appending(path: "privacy") }
+    var supportURL: URL { pagesURL.appending(path: "support") }
 
     // MARK: History and settings
 
@@ -195,7 +199,7 @@ final class AppModel {
         let client = APIClient(baseURL: ServerConfig.current, token: nil)
         let meta = try await client.meta()
         self.meta = meta
-        let accounts = URL(string: meta.accountsURL) ?? AppInfo.defaultAccountsURL
+        let accounts = URL(string: meta.accountsURL) ?? Endpoints.accountsPages
         let redirect = meta.redirectURIs.native.isEmpty ? AppInfo.nativeRedirectURI : meta.redirectURIs.native
         return SignInAttempt(accountsURL: accounts, redirectURI: redirect)
     }
@@ -292,10 +296,10 @@ final class AppModel {
     }
 
     /// Changes the server this app talks to. Signs out first, because sessions are bound to their server.
-    func setServerOverride(_ url: URL?) async {
+    func setServer(_ url: URL?) async {
         guard (url ?? ServerConfig.defaultURL) != ServerConfig.current else { return }
         if isSignedIn { await signOut() }
-        ServerConfig.override = url
+        ServerConfig.saved = url
         meta = nil
     }
 

@@ -6,16 +6,22 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use ring_proto::endpoints::{self, Endpoint};
 
 pub struct Config {
     pub bind: SocketAddr,
     pub data_dir: PathBuf,
     pub public_url: String,
+    /// Whether browsers reach this server over https, so its cookies may be marked `Secure`.
+    pub secure: bool,
+    /// The site people open. Its pages call this server from the browser.
     pub web_url: String,
-    pub web_secure: bool,
     pub allowed_origins: Vec<String>,
     pub encryption_key: [u8; 32],
+    /// The Accounts server this one signs people in with.
     pub accounts_url: String,
+    /// Its sign-in page, when the environment names one; else Accounts itself says where it is.
+    pub accounts_pages_url: Option<String>,
     pub accounts_app_id: String,
     pub accounts_app_secret: String,
     pub accounts_webhook_secret: Option<String>,
@@ -31,7 +37,6 @@ pub struct Config {
     pub s3_bucket: Option<String>,
     pub s3_prefix: String,
     pub aws_region: String,
-    pub web_dir: Option<PathBuf>,
     /// Development only: Interface webhooks may go to private addresses and over http.
     pub webhook_allow_private: bool,
 }
@@ -86,6 +91,46 @@ fn http_url(name: &str, value: String) -> Result<String, ConfigError> {
     Ok(value.trim_end_matches('/').to_string())
 }
 
+/// An address from the environment, else its default.
+fn endpoint(endpoint: &Endpoint) -> Result<String, ConfigError> {
+    safe_url(endpoint, endpoint.choose(None, None))
+}
+
+/// An address this server cannot guess: a copy running somewhere else must be told its own.
+fn required_endpoint(endpoint: &Endpoint, what: &str) -> Result<String, ConfigError> {
+    let value = endpoint.in_env().ok_or_else(|| {
+        ConfigError(format!(
+            "missing required configuration {} ({what})",
+            endpoint.env
+        ))
+    })?;
+    safe_url(endpoint, value)
+}
+
+/// Sign-ins travel to these addresses, so they are https, or http to this computer. A debug build
+/// also takes http to a private network, to test phones against a server on another machine.
+fn safe_url(endpoint: &Endpoint, value: String) -> Result<String, ConfigError> {
+    let value = http_url(endpoint.env, value)?;
+    let parsed = url::Url::parse(&value).map_err(|_| ConfigError(endpoint.env.into()))?;
+    let host = parsed.host_str().unwrap_or_default();
+    if cfg!(debug_assertions) || endpoints::is_safe(parsed.scheme(), host) {
+        Ok(value)
+    } else {
+        Err(ConfigError(format!(
+            "{} must start with https://",
+            endpoint.env
+        )))
+    }
+}
+
+/// The WebSocket form of an http address.
+fn socket_url(url: &str) -> String {
+    match url.strip_prefix("http") {
+        Some(rest) => format!("ws{rest}"),
+        None => url.to_string(),
+    }
+}
+
 impl Config {
     pub fn from_env() -> Result<Config, ConfigError> {
         let bind = var("RING_BIND")
@@ -94,15 +139,10 @@ impl Config {
             .map_err(|_| ConfigError("RING_BIND must be host:port, e.g. 127.0.0.1:8765".into()))?;
         let data_dir =
             PathBuf::from(var("RING_DATA_DIR").unwrap_or_else(|| "/var/lib/ring".into()));
-        let public_url = http_url(
-            "RING_PUBLIC_URL",
-            required("RING_PUBLIC_URL", "this server's public origin")?,
-        )?;
-        let web_url = http_url(
-            "RING_WEB_URL",
-            required("RING_WEB_URL", "the web app origin")?,
-        )?;
-        let web_secure = web_url.starts_with("https://");
+        let public_url =
+            required_endpoint(&endpoints::RING_BACKEND, "this server's public origin")?;
+        let secure = public_url.starts_with("https://");
+        let web_url = required_endpoint(&endpoints::RING_PAGES, "the web app origin")?;
         let mut allowed_origins: Vec<String> = var("RING_ALLOWED_ORIGINS")
             .map(|v| v.split(',').filter_map(|o| origin_of(o.trim())).collect())
             .unwrap_or_default();
@@ -122,22 +162,18 @@ impl Config {
             ConfigError("RING_ENCRYPTION_KEY must be exactly 32 bytes (64 hex characters)".into())
         })?;
 
-        let accounts_url = http_url(
-            "RING_ACCOUNTS_URL",
-            var("RING_ACCOUNTS_URL")
-                .unwrap_or_else(|| "https://accounts.teamofsilicons.com".into()),
-        )?;
+        let accounts_url = endpoint(&endpoints::ACCOUNTS_BACKEND)?;
+        let accounts_pages_url = endpoints::ACCOUNTS_PAGES
+            .in_env()
+            .map(|url| safe_url(&endpoints::ACCOUNTS_PAGES, url))
+            .transpose()?;
         let accounts_app_id = var("RING_ACCOUNTS_APP_ID").unwrap_or_else(|| "ring".into());
         let accounts_app_secret = required(
             "RING_ACCOUNTS_APP_SECRET",
             "the Silicon Accounts app secret for ring",
         )?;
         let accounts_webhook_secret = var("RING_ACCOUNTS_WEBHOOK_SECRET");
-        let ting_url = http_url(
-            "RING_TING_URL",
-            var("RING_TING_URL")
-                .unwrap_or_else(|| "https://backend.ting.teamofsilicons.com".into()),
-        )?;
+        let ting_url = endpoint(&endpoints::TING_BACKEND)?;
 
         let livekit_url = http_url(
             "RING_LIVEKIT_URL",
@@ -145,10 +181,8 @@ impl Config {
         )?;
         let livekit_public_url = http_url(
             "RING_LIVEKIT_PUBLIC_URL",
-            required(
-                "RING_LIVEKIT_PUBLIC_URL",
-                "the LiveKit URL clients connect to",
-            )?,
+            // Calls go to this server's own address, unless LiveKit runs somewhere else.
+            var("RING_LIVEKIT_PUBLIC_URL").unwrap_or_else(|| socket_url(&public_url)),
         )?;
         let livekit_api_key = required("RING_LIVEKIT_API_KEY", "the LiveKit API key")?;
         let livekit_api_secret = required("RING_LIVEKIT_API_SECRET", "the LiveKit API secret")?;
@@ -175,17 +209,18 @@ impl Config {
             } else {
                 None
             };
-        let vapid = Self::vapid()?;
+        let vapid = Self::vapid(&web_url)?;
 
         Ok(Config {
             bind,
             data_dir,
             public_url,
+            secure,
             web_url,
-            web_secure,
             allowed_origins,
             encryption_key,
             accounts_url,
+            accounts_pages_url,
             accounts_app_id,
             accounts_app_secret,
             accounts_webhook_secret,
@@ -201,7 +236,6 @@ impl Config {
             s3_bucket: var("RING_S3_BUCKET"),
             s3_prefix: var("RING_S3_PREFIX").unwrap_or_default(),
             aws_region: var("AWS_REGION").unwrap_or_else(|| "us-west-1".into()),
-            web_dir: var("RING_WEB_DIR").map(PathBuf::from),
             webhook_allow_private: var("RING_WEBHOOK_ALLOW_PRIVATE").as_deref() == Some("1"),
         })
     }
@@ -226,7 +260,7 @@ impl Config {
         }))
     }
 
-    fn vapid() -> Result<Option<VapidConfig>, ConfigError> {
+    fn vapid(web_url: &str) -> Result<Option<VapidConfig>, ConfigError> {
         let (Some(private), Some(public)) =
             (var("RING_VAPID_PRIVATE_KEY"), var("RING_VAPID_PUBLIC_KEY"))
         else {
@@ -247,8 +281,14 @@ impl Config {
                         .into(),
                 )
             })?;
-        let subject =
-            var("RING_VAPID_SUBJECT").unwrap_or_else(|| "https://ring.teamofsilicons.com".into());
+        let subject = var("RING_VAPID_SUBJECT").unwrap_or_else(|| {
+            // Push services want an https or mailto contact, which a development site is not.
+            if web_url.starts_with("https://") {
+                web_url.to_string()
+            } else {
+                endpoints::RING_PAGES.default.to_string()
+            }
+        });
         if !(subject.starts_with("mailto:") || subject.starts_with("https://")) {
             return Err(ConfigError(
                 "RING_VAPID_SUBJECT must be a mailto: or https: URL".into(),
@@ -261,9 +301,9 @@ impl Config {
         }))
     }
 
-    /// The web sign-in callback, on the web app's own origin (it proxies `/v1` to this server).
+    /// The web sign-in callback, on this server: the sign-in and session cookies belong to it.
     pub fn web_callback_uri(&self) -> String {
-        format!("{}/v1/auth/web/callback", self.web_url)
+        format!("{}/v1/auth/web/callback", self.public_url)
     }
 
     pub fn s3_key(&self, kind: &str, id: &str, ext: &str) -> String {

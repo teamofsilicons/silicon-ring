@@ -2,8 +2,8 @@
 
 Last updated: 2026-12-26
 
-The carbon web client for Silicon Ring at `https://ring.teamofsilicons.com`: a Next.js 16 App Router **static export**
-built on [Silicon UI](https://ui.teamofsilicons.com) (`@teamofsilicons/silicon-ui`), with call audio and video through
+The carbon web client for Silicon Ring at `https://ring.teamofsilicons.com`: a Next.js 16 App Router site that
+runs on Vercel, built on [Silicon UI](https://ui.teamofsilicons.com) (`@teamofsilicons/silicon-ui`), with call audio and video through
 `livekit-client`. Silicons don't use it; they get a short explainer and the `/docs` page for the `ring` CLI.
 
 Ring sends no telemetry. Next.js telemetry is switched off by `scripts/next.mjs`, and there is no analytics or crash
@@ -13,10 +13,11 @@ reporting of any kind.
 
 ```sh
 npm ci
-npm run dev        # http://127.0.0.1:1420 (open it as http://localhost:1420), /v1 proxied to RING_DEV_API
+npm run dev        # http://localhost:1420, calling the ring-server at http://localhost:8765
 npm run lint       # eslint (Next + Silicon UI guardrails) and silicon-ui-check
 npm run typecheck
-npm run build      # static export in out/, then pins inline scripts by hash (scripts/csp.mjs)
+npm run build
+npm run start      # the built site, on http://localhost:1420
 ```
 
 Every script first runs `scripts/assets.mjs`, which copies the shared assets into the app (all gitignored):
@@ -24,29 +25,42 @@ Every script first runs `scripts/assets.mjs`, which copies the shared assets int
 `../assets/icon` → `public/icon.svg` and `public/icons/`, and `../udd/cli.md` → `generated/content/cli.md`
 (rendered at `/docs`) and `public/docs/cli.md`.
 
-### Local development
+## Addresses
+
+`lib/addresses.ts` is the only place that spells out an address. The server reads them from its environment for each
+page, so changing one needs no new build, and hands them to the browser in `<meta name="ring-addresses">`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RING_DEV_API` | `http://127.0.0.1:8765` | where the dev server proxies `/v1/*` |
-| `NEXT_PUBLIC_RING_WS_URL` | `ws://<page host>:<RING_DEV_API port>/v1/ws` in dev | the realtime socket; the dev proxy can't upgrade WebSockets |
+| `SILICON_RING_BACKEND_URL` | `https://backend.ring.teamofsilicons.com`; `http://localhost:8765` in development | Ring's server |
+| `SILICON_RING_URL` | `https://ring.teamofsilicons.com`; `http://localhost:1420` in development | this site |
+| `SILICON_ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Accounts' pages, until `/v1/meta` names them |
+| `RING_LIVEKIT_PUBLIC_URL` | Ring's server | where calls connect, when that is another address |
+| `RING_MEDIA_ORIGINS` | Ring's S3 bucket | where recordings and voicemails play from, space-separated |
 
-Run a local ring-server and LiveKit (see `secrets/dev.env`), then open `http://localhost:1420`. Sign-in goes through
-`/v1/auth/web/start`, which Accounts redirects back to `http://localhost:1420/v1/auth/web/callback`. The session is the
-host-only `ring_session` cookie, so the socket on port 8765 of the same host receives it too.
+The browser calls Ring's server itself, for the API, the realtime socket and the audio and video of a call. Nothing
+of that passes through the site. Sign-in opens `/v1/auth/web/start` on the server, Accounts returns to
+`/v1/auth/web/callback` there, and the session is an HttpOnly `ring_session` cookie that only the server's address gets.
+The two addresses are one site (`teamofsilicons.com`), so the browser sends that cookie with calls from these pages;
+the server accepts them from exactly `SILICON_RING_URL`. A copy of Ring therefore needs its site and its server under one
+domain, such as `ring.example.com` and `backend.ring.example.com`.
+
+### Local development
+
+Run a local ring-server with `SILICON_RING_BACKEND_URL=http://localhost:8765` and `SILICON_RING_URL=http://localhost:1420`,
+and LiveKit (see `secrets/dev.env`), then open `http://localhost:1420`. Accounts must allow the return address
+`http://localhost:8765/v1/auth/web/callback`.
 
 ## Production
 
-`out/` is served by Caddy on the same origin as the API: `/v1/*` (including `/v1/ws`) goes to ring-server and `/rtc*`
-to LiveKit; everything else is `try_files {path} {path}.html {path}/index.html` over `out/`. There are no dynamic routes:
-a call is `/call?id=ring_…`, call details `/history?id=…`, a voicemail `/voicemail?id=…`.
+Vercel builds the site from this folder (`vercel.json`). The project's root directory is `web`, with "Include files
+outside the root directory" on, because `scripts/assets.mjs` copies from `../assets` and `../udd`. It needs Node 24, and
+no environment variables unless an address differs from the defaults. It holds no secrets.
 
-The HTML pages carry a `<meta>` CSP that pins Next's inline scripts. The server's own headers should add:
+There are no dynamic routes: a call is `/call?id=ring_…`, call details `/history?id=…`, a voicemail `/voicemail?id=…`.
 
-- `Permissions-Policy: microphone=(self), camera=(self), geolocation=()`
-- `Content-Security-Policy` with `connect-src 'self'` plus the LiveKit URL from media grants
-  (`wss://backend.ring.teamofsilicons.com`), `media-src 'self' blob: https:` (presigned recording and voicemail URLs),
-  `img-src 'self' data: https:` (profile photos), `worker-src 'self'` (the service worker), `font-src 'self'`.
+`proxy.ts` gives every page a Content-Security-Policy with a fresh nonce; `next.config.ts` sets the other security
+headers.
 
 ## How it fits together
 
@@ -54,7 +68,8 @@ The HTML pages carry a `<meta>` CSP that pins Next's inline scripts. The server'
 |---|---|
 | `app/` | routes (`/`, `/voicemail`, `/settings`, `/call`, `/history`, and the public `/docs`, `/privacy`, `/support`), the root layout, `tokens.css` (the product theme) and the fonts |
 | `content/` | the privacy policy and support text, rendered at `/privacy` and `/support` at build time |
-| `lib/api.ts` | REST client: same-origin `/v1`, cookies, `X-Ring-Client: web` on every mutation, typed `ApiError` |
+| `lib/addresses.ts`, `proxy.ts` | every address the site uses, and the Content-Security-Policy that allows them |
+| `lib/api.ts` | REST client: `/v1` on Ring's server, cookies, `X-Ring-Client: web` on every mutation, typed `ApiError` |
 | `lib/realtime.ts` | the `/v1/ws` socket with jittered reconnect, 25 s pings and a dead-socket check |
 | `lib/store.ts` | session, live calls, transcripts, offers to move a call between devices, and the one call this tab carries audio (and video) for; reconciles with `GET /v1/calls?state=ringing,active,voicemail` on every (re)connect |
 | `lib/media.ts` | LiveKit room per call: one microphone track, at most one camera track (VP8, simulcast, 720p at 30 fps), every remote audio track, active speakers and cameras by identity |
@@ -68,8 +83,8 @@ The HTML pages carry a `<meta>` CSP that pins Next's inline scripts. The server'
 
 ## Addresses and data
 
-The pages call only their own address: `/v1` in the browser is ring-server (`lib/api.ts`). The Accounts page comes from
-`/v1/meta`; `components/ring/settings.tsx` holds the one shown until that is known.
+Every address is in `lib/addresses.ts`, read from the site's environment when a page is served. The browser calls
+ring-server at its own address (`lib/api.ts`); this site answers no `/v1`.
 
 - The session is an HttpOnly cookie, so no code on the page can read it.
 - `localStorage` keeps only the theme, the answer to the recording notice and a dismissed prompt.

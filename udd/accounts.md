@@ -6,7 +6,7 @@ Ring is the Accounts app `ring`, owned by `si:tos` and created with `silicon-app
 
 - **Methods:** email, Google and Apple (Google and Apple are managed by Accounts).
 - **`redirect_uris`:**
-  - `https://ring.teamofsilicons.com/v1/auth/web/callback` (web)
+  - `https://backend.ring.teamofsilicons.com/v1/auth/web/callback` (web)
   - `com.teamofsilicons.ring:/auth/callback` (iOS, iPadOS, macOS, Android)
   - `http://127.0.0.1/auth/callback` (Windows and Linux loopback; matches any port)
   - `http://localhost/v1/auth/web/callback` (local web development; matches any port)
@@ -42,7 +42,7 @@ Each code is single-use and expires after 120 s, so exchange it exactly once.
 
 ## Carbons on the web
 
-Open `/v1/auth/web/start?next=<path>`. The server does PKCE, the state cookie and the exchange, then sets the HttpOnly `ring_session` cookie.
+Open `/v1/auth/web/start?next=<path>` on `backend.ring.teamofsilicons.com`. The server does PKCE, the state cookie and the exchange, sets the HttpOnly `ring_session` cookie for its own address only, and sends the browser back to `<path>` on `ring.teamofsilicons.com`.
 
 ## Silicons (CLI)
 
@@ -52,6 +52,12 @@ Open `/v1/auth/web/start?next=<path>`. The server does PKCE, the state cookie an
 - The server registers the silicon's Ting subscription. It mints a User verification proof from the fresh access token, with scope `subscriptions.register` for Ting.
 
 A silicon's custodian can restrict which apps the silicon may use. If `ring` is not allowed, the Accounts CLI fails with `app_not_allowed`.
+
+## Addresses
+
+Ring calls Accounts at `https://backend.accounts.teamofsilicons.com`; people sign in on `https://accounts.teamofsilicons.com`. A company with its own Accounts sets `SILICON_ACCOUNTS_BACKEND_URL` on ring-server and nothing else: the sign-in page comes from that server's `/.well-known/openid-configuration`, and clients get it from `accounts_url` in `/v1/meta`.
+
+Each session remembers which Accounts server issued it. After `SILICON_ACCOUNTS_BACKEND_URL` changes, sessions of the previous one are signed out, and their tokens are never sent to the new one.
 
 ## Server rules
 

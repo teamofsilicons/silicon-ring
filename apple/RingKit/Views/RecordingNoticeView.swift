@@ -55,7 +55,7 @@ struct RecordingNoticeView: View {
                 .foregroundStyle(Palette.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
-                openURL(AppInfo.privacyURL)
+                openURL(model.privacyURL)
             } label: {
                 HStack(spacing: 6) {
                     Text(Labels.Recording.privacyPolicy)

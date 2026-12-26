@@ -295,7 +295,10 @@ async fn mint_with_silicon_accounts() -> CliResult<String> {
                 "silicon-accounts is signed in as {id}, a carbon. The ring CLI is for silicons."
             ),
         )
-        .hint("Carbons use the Ring apps or https://ring.teamofsilicons.com."));
+        .hint(format!(
+            "Carbons use the Ring apps or {}.",
+            ring_proto::endpoints::RING_PAGES.choose(None, None)
+        )));
     }
     let minted = run_silicon_accounts(&["login", "--app", "ring", "-q"]).await?;
     if !minted.status.success() {

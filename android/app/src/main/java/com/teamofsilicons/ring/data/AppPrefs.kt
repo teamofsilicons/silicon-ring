@@ -2,7 +2,6 @@ package com.teamofsilicons.ring.data
 
 import android.content.Context
 import androidx.core.content.edit
-import com.teamofsilicons.ring.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,7 +29,7 @@ class AppPrefs(context: Context) {
     )
     val appearance: StateFlow<Appearance> = _appearance.asStateFlow()
 
-    private val _apiUrl = MutableStateFlow(prefs.getString(KEY_API_URL, null) ?: BuildConfig.DEFAULT_API_URL)
+    private val _apiUrl = MutableStateFlow(prefs.getString(KEY_API_URL, null) ?: Endpoints.defaultBackend)
     val apiUrl: StateFlow<String> = _apiUrl.asStateFlow()
 
     val apiUrlOverridden: Boolean get() = prefs.contains(KEY_API_URL)
@@ -40,11 +39,11 @@ class AppPrefs(context: Context) {
         _appearance.value = value
     }
 
-    /** Points the app at another Ring server (developer setting). `null` restores the default. */
+    /** Points the app at another Ring server, for companies that run their own. `null` restores the default. */
     fun setApiUrl(value: String?) {
         val cleaned = value?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
         prefs.edit { if (cleaned == null) remove(KEY_API_URL) else putString(KEY_API_URL, cleaned) }
-        _apiUrl.value = cleaned ?: BuildConfig.DEFAULT_API_URL
+        _apiUrl.value = cleaned ?: Endpoints.defaultBackend
     }
 
     var fcmToken: String?

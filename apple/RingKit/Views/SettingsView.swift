@@ -3,9 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
-    #if DEBUG
     @State private var showServer = false
-    #endif
     @State private var confirmSignOut = false
     @State private var showDeleteAccount = false
     @State private var deletingAccount = false
@@ -56,9 +54,7 @@ struct SettingsView: View {
         .background(Palette.background)
         .homeScreenChrome()
         .navigationTitle("Settings")
-        #if DEBUG
         .sheet(isPresented: $showServer) { ServerSettingsView() }
-        #endif
         .sheet(isPresented: $showDeleteAccount) { DeleteAccountView(working: $deletingAccount) }
         // A sheet covers the call screen and the recording notice (on iOS they are overlays of
         // RootView): make way for them, as HomeView does with the dialer.
@@ -265,15 +261,12 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 48)
-            .contentShape(Rectangle())
-            #if DEBUG
-            // The developer server switch; Release builds always use the production server.
-            .onLongPressGesture(minimumDuration: 1.0) { showServer = true }
-            #endif
             Hairline().padding(.leading, 14)
-            rowButton(Labels.Settings.privacyPolicy, symbol: "arrow.up.right") { openURL(AppInfo.privacyURL) }
+            rowButton(Labels.Settings.privacyPolicy, symbol: "arrow.up.right") { openURL(model.privacyURL) }
             Hairline().padding(.leading, 14)
-            rowButton(Labels.Settings.support, symbol: "arrow.up.right") { openURL(AppInfo.supportURL) }
+            rowButton(Labels.Settings.support, symbol: "arrow.up.right") { openURL(model.supportURL) }
+            Hairline().padding(.leading, 14)
+            rowButton(Labels.Settings.server, symbol: "chevron.right") { showServer = true }
             Hairline().padding(.leading, 14)
             rowButton("Source", symbol: "arrow.up.right") { openURL(AppInfo.sourceURL) }
             Hairline().padding(.leading, 14)
@@ -491,7 +484,7 @@ struct DeleteAccountView: View {
     /// Where a Silicon Account is deleted.
     private var accountSettingsURL: URL { model.accountsURL.appending(path: "settings") }
 
-    private var accountsHost: String { model.accountsURL.host() ?? "accounts.teamofsilicons.com" }
+    private var accountsHost: String { model.accountsURL.host() ?? "Silicon Accounts" }
 
     private func paragraph(_ text: String) -> some View {
         Text(text)
@@ -530,8 +523,7 @@ struct DeleteAccountView: View {
     }
 }
 
-#if DEBUG
-/// The developer setting, in Debug builds only: which Ring server this app talks to.
+/// Which Ring server this app talks to, for companies that run their own.
 struct ServerSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -541,11 +533,11 @@ struct ServerSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Ring server").font(RingFont.display(24)).foregroundStyle(Palette.ink)
-            Text("Developer setting. Changing the server signs you out, because sessions belong to the server that issued them.")
+            Text("Change this only if your company runs its own Ring. It signs you out, because a sign-in belongs to the server that issued it.")
                 .font(RingFont.ui(14))
                 .foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("https://backend.ring.teamofsilicons.com", text: $text)
+            TextField(Endpoints.ringBackend.absoluteString, text: $text)
                 .font(RingFont.ui(15))
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
@@ -561,7 +553,7 @@ struct ServerSettingsView: View {
             HStack {
                 Button("Use default") {
                     Task {
-                        await model.setServerOverride(nil)
+                        await model.setServer(nil)
                         dismiss()
                     }
                 }
@@ -574,7 +566,7 @@ struct ServerSettingsView: View {
                         return
                     }
                     Task {
-                        await model.setServerOverride(url == ServerConfig.defaultURL ? nil : url)
+                        await model.setServer(url == ServerConfig.defaultURL ? nil : url)
                         dismiss()
                     }
                 }
@@ -587,4 +579,3 @@ struct ServerSettingsView: View {
         .presentationDetents([.medium])
     }
 }
-#endif

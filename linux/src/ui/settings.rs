@@ -97,10 +97,7 @@ impl SettingsPage {
             .build();
         edit.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
         edit.connect_activated(|_| {
-            let url = App::get()
-                .meta()
-                .map(|m| m.accounts_url)
-                .unwrap_or_else(|| "https://accounts.teamofsilicons.com".into());
+            let url = App::get().accounts_url();
             gtk::UriLauncher::new(&url).launch(
                 Some(&App::get().window().window),
                 None::<&gtk::gio::Cancellable>,

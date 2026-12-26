@@ -4,7 +4,8 @@ This document is the contract between `ring-server` and every client. `crates/ri
 
 ## Basics
 
-- **Base URL:** `https://backend.ring.teamofsilicons.com`. The web app uses the same paths on its own origin, `https://ring.teamofsilicons.com`. Local development uses `http://127.0.0.1:8765`.
+- **Base URL:** `https://backend.ring.teamofsilicons.com`, for every client, the web app included. Local development uses `http://127.0.0.1:8765`. The site, `https://ring.teamofsilicons.com`, answers no API calls.
+- **Browsers:** only pages on `web_url` (from `GET /v1/meta`) may call the API with the session cookie.
 - **Format:** JSON (UTF-8) for every body.
 - **Times:** RFC 3339 UTC with milliseconds, e.g. `2026-10-15T09:30:00.000Z`.
 - **Durations:** integer milliseconds (`*_ms`).

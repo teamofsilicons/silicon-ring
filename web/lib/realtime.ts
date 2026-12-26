@@ -1,15 +1,9 @@
+import { addresses, socketOrigin } from './addresses';
 import type { RealtimeEvent } from './types';
 
 export type RealtimeStatus = 'connecting' | 'open' | 'reconnecting' | 'stopped';
 
-// Production serves /v1/ws on the page's own origin. The dev server cannot proxy WebSocket upgrades, so in development
-// the socket goes straight to the local ring-server on the same host name (the session cookie is host-only, not per port).
-export function realtimeUrl() {
-  const configured = process.env.NEXT_PUBLIC_RING_WS_URL;
-  if (configured) return configured;
-  if (process.env.NODE_ENV === 'development') return `ws://${location.hostname}:${process.env.NEXT_PUBLIC_RING_DEV_WS_PORT ?? '8765'}/v1/ws`;
-  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/v1/ws`;
-}
+const realtimeUrl = () => `${socketOrigin(addresses().ringBackend)}/v1/ws`;
 
 const PING_EVERY_MS = 25_000;
 const SILENCE_LIMIT_MS = 65_000;
