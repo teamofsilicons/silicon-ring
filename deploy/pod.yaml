@@ -1,5 +1,15 @@
 # What Ring needs to run in pods, in the format of our pod standard. The values for production live
 # in the infrastructure repo. How the three programs work together: deploy/pods/README.md.
+#
+# THE THREE PROGRAMS STOP DIFFERENTLY:
+#
+#   ring-server          one copy. An update stops the old one first, then starts the new one. It
+#   (the main program)   gets 30 seconds. Apps connect again; calls go on without it meanwhile.
+#   livekit, media       never stop_first: the new copies start beside the old ones. The old ones
+#   (under `workers`)    get 18000 seconds, because people are talking on them.
+#
+# So `update`, `scale` and `stop_seconds` at the top level are only ring-server's, and each worker
+# has its own.
 name: ring
 group: app
 host: backend.ring.teamofsilicons.com     # its /rtc and /rtc/* go to LiveKit's port 7880, all else to 8080
@@ -43,6 +53,7 @@ workers:
   - name: livekit
     command: ["/livekit-server", "--config", "/etc/livekit.yaml"]
     calls_server: true
+    update: start_first                   # NEVER stop_first: that would end every running call
     size: { cpu: 1000m, memory: 512Mi, memory_limit: 2Gi, tmp: 16Mi }
     scale: { min: 1, max: 1 }             # per call server: one server normally, two during an update
     # It has no /healthz on 8080. Port 7880 answers "OK" at /, but not while Valkey is away, although
@@ -64,6 +75,7 @@ workers:
   - name: media
     command: ["/ring-media"]
     calls_server: true
+    update: start_first                   # NEVER stop_first: silicons would fall silent in their calls
     # tmp: a WAV of a whole call is made there when an app cannot play Opus or an old recording is
     # compressed, one at a time: 345 MB for an hour, 1.7 GB for five.
     size: { cpu: 500m, memory: 256Mi, memory_limit: 2Gi, tmp: 4Gi }
@@ -143,10 +155,14 @@ practice_stand_ins:
   - DEEPGRAM_API_KEY
 
 calls: [accounts, ting]
+
+# From here on: ring-server only.
+update: stop_first                        # ring-server only. Never two copies of it at the same time
+scale: { min: 1, max: 1 }                 # ring-server only
+stop_seconds: 30                          # ring-server only
 size: { cpu: 100m, memory: 128Mi, memory_limit: 256Mi, tmp: 16Mi }
-scale: { min: 1, max: 6, cpu_percent: 70 }
 live_connections: true                    # apps keep a WebSocket open
 max_request_mb: 2
 max_request_seconds: 30
-stop_seconds: 30
+
 data_today: sqlite                        # and some audio files; `ring-move-data` copies both

@@ -21,7 +21,7 @@ cd "$(dirname "$0")/../.."
 run=ring-pods-$$
 image=${1:?"say which image to test"}
 client=${2:-}
-parts=${PARTS:-hear recording orphaned update killed emptied restarted}
+parts=${PARTS:-hear recording orphaned server_away update killed emptied restarted}
 key=test-key
 secret=test-secret-test-secret-test-secret
 checked=0
@@ -95,12 +95,15 @@ docker run -d --name "$run-s3" --network "$run-inside" --network-alias s3 -p 127
   -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=ring-test adobe/s3mock >/dev/null
 wait_for 60 "S3 starts" curl -fs "http://127.0.0.1:$(port s3 9090)/ring-test?list-type=2"
 keys=(-e "RING_LIVEKIT_API_KEY=$key" -e "RING_LIVEKIT_API_SECRET=$secret")
-pod ring --network "$run-inside" --network-alias ring -p 127.0.0.1::8081 "${keys[@]}" \
-  -e RING_MEDIA_SECRET=test-media-secret-test "$client" ring-server
-start ring
-ring=http://127.0.0.1:$(port ring 8081)
 said() { curl -fs "$ring/test/said"; }
-wait_for 20 "the stand-in for ring-server starts" said
+ring_server() {
+  pod ring --network "$run-inside" --network-alias ring -p 127.0.0.1::8081 "${keys[@]}" \
+    -e RING_MEDIA_SECRET=test-media-secret-test "$client" ring-server
+  start ring
+  ring=http://127.0.0.1:$(port ring 8081)
+  wait_for 20 "the stand-in for ring-server starts" said
+}
+ring_server
 
 livekit() { # number: starts a LiveKit copy. Its public address ends in 10 + number.
   pod "livekit-$1" --network "$run-inside" --network-alias livekit --network-alias "livekit-$1" \
@@ -162,6 +165,15 @@ people() { # ring: everything these people saw
 gap() { # ring-name, other: the longest time the other one was not heard, in tenths of a second
   log "$1" | sed -n "s/.*total: heard $2 for .* longest gap \([0-9]*\)\.\([0-9]\) s.*/\1\2/p" |
     sed 's/^0*\(.\)/\1/'
+}
+no_gap() { # ring, name, other
+  local longest
+  longest=$(gap "$1-$2" "$3")
+  if [ -n "$longest" ] && [ "$longest" -le 5 ]; then
+    ok "$2 heard $3 all the time (longest gap $longest tenths of a second)"
+  else
+    bad "$2 did not hear $3 for ${longest:-?} tenths of a second"
+  fi
 }
 usage() {
   docker stats --no-stream --format '    {{.Name}} {{.MemUsage}} {{.CPUPerc}}' |
@@ -246,6 +258,36 @@ orphaned() {
   recording 2 orphaned 500 900 | sed 's/^/    /'
 }
 
+# ── ring-server is away for half a minute ─────────────────────────────────────────────────────────
+server_away() {
+  say "server_away: ring-server is killed during a call and comes back after 30 s with nothing kept"
+  person away a 500 75
+  person away b 900 60
+  wait_for 15 "a hears b" hears away-a b
+  record 1 away
+  sleep 5
+  docker rm -f "$run-ring" >/dev/null
+  sleep 5
+  if ready media-1; then bad "ring-media is still ready"; else ok "ring-media is not ready without it"; fi
+  sleep 25
+  ring_server
+  wait_for 30 "ring-media connects again" ready media-1 && ok "ring-media 1 connected again"
+  wait_for 30 "ring-media connects again" ready media-2 && ok "ring-media 2 connected again"
+  # Its hello names the call it still records.
+  if said | grep "$(worker_of 1)" | grep -q '"active_rings":\["away"\]'; then
+    ok "ring-server hears which call it has"
+  else
+    bad "ring-server does not hear which call it has"
+  fi
+  wait_for 60 "the call ends" stopped away-a
+  no_gap away a b
+  no_gap away b a
+  people away
+  stop_recording 1 away
+  wait_for 60 "the recording is finished" finished away && ok "the recording is finished"
+  recording 1 away 500 900 | sed 's/^/    /'
+}
+
 # ── An update during a call ───────────────────────────────────────────────────────────────────────
 update() {
   say "update: new copies start beside the old ones, the old ones get SIGTERM"
@@ -278,15 +320,8 @@ update() {
     ok "somebody who joins the first call now is heard"
   wait_for 90 "the first call ends" stopped old-a
   wait_for 90 "the first call ends" stopped old-b
-  for pair in "a b" "b a"; do
-    local longest
-    longest=$(gap "old-${pair% *}" "${pair#* }")
-    if [ -n "$longest" ] && [ "$longest" -le 5 ]; then
-      ok "${pair% *} heard ${pair#* } all the time (longest gap $longest tenths of a second)"
-    else
-      bad "${pair% *} did not hear ${pair#* } for ${longest:-?} tenths of a second"
-    fi
-  done
+  no_gap old a b
+  no_gap old b a
   people old
   stop_recording 1 old
   wait_for 60 "the recording of the first call is finished" finished old
@@ -368,7 +403,7 @@ set +e
 for part in $parts; do
   case "$part" in
     recording) recording_part ;;
-    hear | orphaned | update | killed | emptied | restarted) "$part" ;;
+    hear | orphaned | server_away | update | killed | emptied | restarted) "$part" ;;
     *) echo "no part is called $part" && exit 2 ;;
   esac
 done

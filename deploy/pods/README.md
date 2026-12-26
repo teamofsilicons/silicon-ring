@@ -2,16 +2,19 @@
 
 Last updated: 2026-12-26
 
-How Ring runs as several copies that can start and stop at any time. The live service still runs on
-one host (`docs/operations.md`); nothing here is live yet.
+How Ring runs in pods that can start and stop at any time. The live service still runs on one host
+(`docs/operations.md`); nothing here is live yet.
 
 ## Three programs
 
 | Program | What it does | How many copies | How it stops |
 |---|---|---|---|
-| `ring-server` | API, realtime sockets, everything that is stored | any number | within 25 seconds; clients reconnect to another copy |
+| `ring-server` | API, realtime sockets, everything that is stored | one for now | within 25 seconds, and only then the new one starts; clients reconnect. Calls go on meanwhile |
 | `ring-media` | silicon representatives, recording, voicemail, speech-to-text | any number; each call belongs to one | takes no new calls and keeps the ones it has until they end |
-| LiveKit | sound and video between the people on a call | at most one per machine | the same |
+| LiveKit | sound and video between the people on a call | one per call server | the same |
+
+An update treats them differently: ring-server is replaced (`stop_first`), LiveKit and ring-media
+never are. Their new copies start beside the old ones, which keep their calls.
 
 Records are in Postgres and audio is in S3. LiveKit's copies find each other through Valkey, which
 holds nothing Ring needs once no call is running.
