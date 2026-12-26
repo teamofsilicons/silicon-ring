@@ -115,8 +115,10 @@ calls and end with the last one, after five hours at the latest. Nobody has to w
 
 - `two-copies.sh` holds real calls on two copies of LiveKit and ring-media, with read-only disks. It
   needs a test client (`pod-call/`), which it builds from this folder if it is not there. With
-  `PARTS="hear update"` it runs only these parts.
-- `api-test/run.sh` calls every address of the API against two copies of ring-server.
+  `PARTS="hear update"` it runs only these parts. Most parts use a stand-in for ring-server, so that
+  the test decides what the workers do; the part `server` uses the real one.
+- `api-test/run.sh` calls every address of the API with one copy of ring-server, and kills and stops
+  it in the middle of work.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
 `.github/workflows/pod.yml` does all of it for the branch `next/pods`.
@@ -135,6 +137,8 @@ into S3. It opens the old data read-only and never changes it.
 4. `ring-move-data --media-dir <folder>` for the audio the old ring-media could not store. It goes to
    `kept/` in the bucket. Only this needs S3.
 
+- Every program that opens Postgres takes an address that ends with
+  `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`.
 - In the image it is `/ring-move-data`. `--check-only` compares and copies nothing.
 - It works on a private copy of the database in the temporary folder, so there must be as much room
   there as the database is large. Only a SIGKILL leaves that copy behind.
