@@ -8,6 +8,7 @@ use std::fmt;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub mod endpoints;
 pub mod internal;
 
 /// API version spoken by this crate.

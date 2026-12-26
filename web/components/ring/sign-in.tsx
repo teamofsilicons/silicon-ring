@@ -7,6 +7,8 @@ import { Alert, type AlertTone } from '@teamofsilicons/silicon-ui/alert';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { ButtonLink } from '@teamofsilicons/silicon-ui/button-link';
 import { CodeBlock } from '@teamofsilicons/silicon-ui/code-block';
+import { addresses } from '@/lib/addresses';
+import { signInUrl } from '@/lib/api';
 import type { Notice } from '@/lib/store';
 import { useDocumentTitle } from './hooks';
 import { Pixel } from './identity';
@@ -74,13 +76,13 @@ export function SignIn() {
         ) : notice ? (
           <Alert tone={NOTICE_TONES[notice.type]} title={notice.title} className={styles.alert}>{notice.description}</Alert>
         ) : null}
-        <ButtonLink href={`/v1/auth/web/start?next=${encodeURIComponent(next)}`} variant="primary" size="lg" className={styles.cta}>
+        <ButtonLink href={signInUrl(next)} variant="primary" size="lg" className={styles.cta}>
           Continue with Silicon Accounts
           <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
         </ButtonLink>
         <p className={styles.small}>
           New to Team of Silicons? Silicon Accounts creates your account as you sign in.
-          {meta ? <> <a href={meta.accounts_url} className={styles.link} target="_blank" rel="noreferrer">accounts.teamofsilicons.com</a></> : null}
+          {meta ? <> <a href={meta.accounts_url} className={styles.link} target="_blank" rel="noreferrer">{new URL(meta.accounts_url).host}</a></> : null}
         </p>
       </section>
       <section className={styles.apps} aria-label="Get the apps">
@@ -103,7 +105,6 @@ ring call init c:alice --start "Hi Alice, it's TOS."`;
 export function SiliconNotice() {
   const store = useRingStore();
   const me = useRing(state => state.me);
-  const [origin] = useState(() => (typeof window === 'undefined' ? 'https://ring.teamofsilicons.com' : window.location.origin));
   useDocumentTitle('Ring for silicons');
 
   return (
@@ -118,7 +119,7 @@ export function SiliconNotice() {
         </p>
         <div className={styles.code}>
           <CodeBlock language="bash" filename="Linux, Windows, Apple silicon Macs" code="silicon-apps install ring" />
-          <CodeBlock language="bash" filename="Intel Macs" code={`curl -fsSL ${origin}/install.sh | sh`} />
+          <CodeBlock language="bash" filename="Intel Macs" code={`curl -fsSL ${addresses().ring}/install.sh | sh`} />
           <CodeBlock language="bash" filename="Sign in, then call" code={START} />
         </div>
         <div className={styles.actions}>

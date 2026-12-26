@@ -17,6 +17,7 @@ import com.teamofsilicons.ring.call.CallController
 import com.teamofsilicons.ring.call.CallNotifications
 import com.teamofsilicons.ring.call.RecordingNotice
 import com.teamofsilicons.ring.data.AppPrefs
+import com.teamofsilicons.ring.data.Endpoints
 import com.teamofsilicons.ring.data.Realtime
 import com.teamofsilicons.ring.data.RingApi
 import com.teamofsilicons.ring.data.RingEvent
@@ -172,7 +173,7 @@ class AppGraph(val app: Application) {
      * revokes the old session there so it does not linger as a device that still rings.
      */
     fun changeServer(url: String?) {
-        val target = url?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: BuildConfig.DEFAULT_API_URL
+        val target = url?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: Endpoints.defaultBackend
         val old = sessions.current
         val sameServer = target == (old?.apiUrl ?: prefs.apiUrl.value)
         prefs.setApiUrl(url)

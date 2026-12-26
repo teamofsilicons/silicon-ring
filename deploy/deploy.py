@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Package and ship Silicon Ring to the production host over S3 and SSM.
 
-  deploy.py package                    build dist/release/<id>.tar.gz from dist/server, web/out, deploy/
+  deploy.py package                    build dist/release/<id>.tar.gz from dist/server and deploy/
   deploy.py release [--package P]      package (or reuse P), upload it, install it over SSM, print the result
   deploy.py rollback [--to ID] [--restore-db]
   deploy.py status | logs [--unit U] [--lines N] [--since S]
@@ -134,7 +134,7 @@ def check_aarch64_elf(path: pathlib.Path) -> None:
         fail(f'{path} is not a 64-bit aarch64 Linux executable (build it with scripts/build-linux-server.sh)')
 
 
-def release_entries(server: pathlib.Path, web: pathlib.Path) -> list:
+def release_entries(server: pathlib.Path) -> list:
     """(archive path, source path, mode) for every file in a release, sorted."""
     entries = []
     for name in ('ring-server', 'ring-media'):
@@ -143,11 +143,6 @@ def release_entries(server: pathlib.Path, web: pathlib.Path) -> list:
             fail(f'missing {source}; run scripts/build-linux-server.sh')
         check_aarch64_elf(source)
         entries.append((f'bin/{name}', source, 0o755))
-    if not (web / 'index.html').is_file():
-        fail(f'missing {web}/index.html; build the web app (cd web && npm run build)')
-    for source in sorted(web.rglob('*')):
-        if source.is_file() and source.name != '.DS_Store':
-            entries.append((f'web/{source.relative_to(web).as_posix()}', source, 0o644))
     for name in DEPLOY_FILES:
         entries.append((f'deploy/{name}', DEPLOY / name, 0o755 if name.endswith(('.sh', '.py')) else 0o644))
     for name in UNIT_FILES:
@@ -155,22 +150,20 @@ def release_entries(server: pathlib.Path, web: pathlib.Path) -> list:
     return sorted(entries)
 
 
-def package(server: pathlib.Path, web: pathlib.Path, out: pathlib.Path) -> dict:
-    entries = release_entries(server, web)
+def package(server: pathlib.Path, out: pathlib.Path) -> dict:
+    entries = release_entries(server)
     content = hashlib.sha256()
     for arcname, source, mode in entries:
         content.update(f'{arcname}\0{mode:o}\0{hashlib.sha256(source.read_bytes()).hexdigest()}\n'.encode())
     version = workspace_version()
     revision = git('rev-parse', 'HEAD') or 'unknown'
-    dirty = bool(git('status', '--porcelain', '--', 'crates', 'web', 'deploy', 'Cargo.toml', 'Cargo.lock'))
+    dirty = bool(git('status', '--porcelain', '--', 'crates', 'deploy', 'Cargo.toml', 'Cargo.lock'))
     release_id = f'{version}-{revision[:12]}-{content.hexdigest()[:8]}'
     mtime = int(git('log', '-1', '--format=%ct') or 0)
     server_build = server / 'build.json'
-    web_version = json.loads((ROOT / 'web' / 'package.json').read_text()).get('version')
     manifest = {
         'id': release_id,
         'version': version,
-        'web_version': web_version,
         'source_revision': revision,
         'source_dirty': dirty,
         'content_sha256': content.hexdigest(),
@@ -222,12 +215,12 @@ def load_package(path: pathlib.Path) -> dict:
 
 
 def cmd_package(args) -> int:
-    print(json.dumps(package(args.server, args.web, args.out), indent=2))
+    print(json.dumps(package(args.server, args.out), indent=2))
     return 0
 
 
 def cmd_release(args, aws: Aws) -> int:
-    built = load_package(args.package) if args.package else package(args.server, args.web, args.out)
+    built = load_package(args.package) if args.package else package(args.server, args.out)
     info = aws.stack_info
     bucket, release_id = info['bucket'], built['id']
     archive_key = f'releases/{release_id}.tar.gz'
@@ -364,7 +357,6 @@ def main() -> int:
 
     def packaging(p):
         p.add_argument('--server', type=pathlib.Path, default=DIST / 'server', help='directory with ring-server and ring-media')
-        p.add_argument('--web', type=pathlib.Path, default=ROOT / 'web' / 'out', help='the static web export')
         p.add_argument('--out', type=pathlib.Path, default=DIST / 'release')
 
     packaging(sub.add_parser('package', help='build the release archive locally'))

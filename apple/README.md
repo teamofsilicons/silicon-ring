@@ -57,9 +57,9 @@ Debug builds take launch arguments (`RingKit/Support/DevHooks.swift`) that sign 
 
 ## Servers
 
-Debug builds talk to `http://192.168.29.75:8765` (the developer's LAN ring-server, allowed by a Debug-only ATS exception); Release builds talk to `https://backend.ring.teamofsilicons.com`. In Debug builds a developer setting overrides it: long-press the version in Settings → About (or the Ring mark on the sign-in screen). Changing the server signs out, because sessions belong to the server that issued them. Release builds have no such setting and ignore an override left by a Debug build.
+Debug builds talk to `http://192.168.29.75:8765` (the developer's LAN ring-server, allowed by a Debug-only ATS exception); Release builds talk to `https://backend.ring.teamofsilicons.com`. Every address is in `RingKit/Support/Endpoints.swift`.
 
-The addresses are in `RingKit/Support/AppInfo.swift`: the server, and the privacy, support and Accounts pages. The Accounts page the app opens comes from the server's `/v1/meta`; the one in the file is used until that is known.
+Companies that run their own Ring change the server in Settings → About → Server, or with Server on the sign-in screen. On the Mac, `-ring-backend-url URL` and then `SILICON_RING_BACKEND_URL` come before the saved server. It must be `https`, or `http` to the device itself; Debug builds take any `http`. Changing the server signs out, because sessions belong to the server that issued them. Debug and Release builds save it apart, so one never picks up the other's.
 
 ## Where data is kept
 

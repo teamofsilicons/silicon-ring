@@ -23,7 +23,7 @@ pub mod video;
 pub use client::{CallFilter, Client, VoicemailFilter};
 
 /// Production API origin.
-pub const DEFAULT_API_URL: &str = "https://backend.ring.teamofsilicons.com";
+pub const DEFAULT_API_URL: &str = proto::endpoints::RING_BACKEND.default;
 
 /// Every failure a client can see. API errors keep the server's code/hint so callers can act on them.
 #[derive(Debug, thiserror::Error)]
@@ -121,8 +121,9 @@ pub fn check_text(field: &str, text: &str, limit: usize) -> Result<()> {
 
 /// Parses an API origin such as `https://backend.ring.teamofsilicons.com`.
 ///
-/// It must be `https`, or plain `http` only for loopback and private development hosts. It may
-/// not carry credentials, a path, a query or a fragment.
+/// It must be `https`, or plain `http` to this computer; a debug build also takes plain `http` to a
+/// private network, to test against a server on another machine. It may not carry credentials, a
+/// path, a query or a fragment.
 pub fn parse_api_url(input: &str) -> Result<url::Url> {
     let invalid = |why: &str| Error::Input(format!("Invalid API URL {input:?}: {why}."));
     let mut url = url::Url::parse(input.trim()).map_err(|_| invalid("not an absolute URL"))?;
@@ -134,9 +135,7 @@ pub fn parse_api_url(input: &str) -> Result<url::Url> {
         "https" => {}
         "http" if is_development_host(&host) => {}
         "http" => {
-            return Err(invalid(
-                "plain http is only allowed for loopback and private network hosts",
-            ));
+            return Err(invalid("plain http is only allowed to this computer"));
         }
         _ => return Err(invalid("use https://")),
     }
@@ -153,9 +152,16 @@ pub fn parse_api_url(input: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-/// Hosts where plain `http` is acceptable: loopback, RFC 1918 and link-local networks, and
-/// development-only names.
+/// Hosts where plain `http` is acceptable: this computer, and in a debug build also RFC 1918 and
+/// link-local networks and development-only names. A session token must never cross a network in
+/// the clear in a release.
 pub(crate) fn is_development_host(host: &str) -> bool {
+    if proto::endpoints::is_this_computer(host) {
+        return true;
+    }
+    if !cfg!(debug_assertions) {
+        return false;
+    }
     let host = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return match ip {

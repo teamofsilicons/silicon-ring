@@ -1,0 +1,64 @@
+# LiveKit in pods. This file is in the image; what differs from place to place comes from the
+# environment, where LiveKit reads every setting as LIVEKIT_ and its path:
+#
+#   LIVEKIT_KEYS              "key: secret", the pair ring-server has as RING_LIVEKIT_API_KEY and
+#                             RING_LIVEKIT_API_SECRET
+#   LIVEKIT_WEBHOOK_API_KEY   that key again: LiveKit signs its webhooks with it
+#   LIVEKIT_REDIS_ADDRESS     Valkey, as host:port, and if it needs them
+#   LIVEKIT_REDIS_USERNAME, LIVEKIT_REDIS_PASSWORD, LIVEKIT_REDIS_USE_TLS
+#
+# LiveKit has only the pod's address, and its ports are ports of the call server, with the same
+# numbers. It must tell devices the server's public address. There are two ways:
+#
+#   - as below, it asks STUN servers on the internet when it starts. Without an answer it stops.
+#   - NODE_IP=<the address> together with LIVEKIT_RTC_USE_EXTERNAL_IP=false. NODE_IP alone is not
+#     enough: STUN's answer would replace it.
+#
+# LiveKit writes no files and logs JSON lines. There is no Prometheus port and no debug handler.
+
+port: 7880
+
+rtc:
+  tcp_port: 7881
+  udp_port: 7882-7892
+  # Sound and video go straight to this server, not through the load balancer. Its private address
+  # is given out too, so ring-media reaches it inside the network. It does not check the public one by
+  # calling itself, which can fail behind the server's ports.
+  use_external_ip: true
+  skip_external_ip_validation: true
+  advertise_internal_ip: true
+  allow_tcp_fallback: true
+
+turn:
+  # Devices get turn:<this server's public address>:3478, never the load balancer's address, which
+  # has no UDP. Only TURN over TLS would need a name; ICE over TCP on 7881 covers what UDP does not.
+  enabled: true
+  udp_port: 3478
+  tls_port: 0
+
+webhook:
+  # ring-server's inner port, under the name it has inside the cluster.
+  urls:
+    - http://ring:8081/internal/livekit/webhook
+
+room:
+  # Rooms are created by ring-server; a silicon-to-silicon call can ring for 60 s before anyone
+  # joins, so empty rooms must outlive the ringing window.
+  auto_create: true
+  empty_timeout: 180
+  departure_timeout: 30
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    # Cameras. Every client can encode and decode VP8; rtx resends lost video packets.
+    - mime: video/vp8
+    - mime: video/h264
+    - mime: video/rtx
+
+audio:
+  active_red_encoding: true
+
+logging:
+  level: info
+  pion_level: error
+  json: true

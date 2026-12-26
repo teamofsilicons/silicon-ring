@@ -87,13 +87,13 @@ public sealed partial class SettingsPage : Page
         var native = CallMedia.NativeVersion;
         VersionText.Text = native is null ? $"Ring {AppServices.AppVersion}" : $"Ring {AppServices.AppVersion} · media {native}";
         ServerText.Text = Format.Pixel(Services.Api.BaseUri.Host);
-        PrivacyLink.NavigateUri = new Uri(AppServices.PrivacyUrl);
+        PrivacyLink.NavigateUri = new Uri(Services.PrivacyUrl);
         SourceLink.NavigateUri = new Uri(AppServices.SourceUrl);
     }
 
     private void OnEditProfileClick(object sender, RoutedEventArgs e)
     {
-        var accounts = Services.Meta?.AccountsUrl ?? "https://accounts.teamofsilicons.com";
+        var accounts = Services.Meta?.AccountsUrl ?? Endpoints.AccountsPages;
         Process.Start(new ProcessStartInfo(accounts) { UseShellExecute = true });
     }
 

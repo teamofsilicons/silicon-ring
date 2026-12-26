@@ -1,11 +1,12 @@
+import { addresses } from './addresses';
 import type {
   Account, AccountLookup, Call, CallWithMedia, CreatedCall, Device, DeviceUpdate, HandoffOffer, Invitation, Me, Meta, Page, RecentPerson,
   Recording, Settings, SettingsPatch, TranscriptPage, Voicemail,
 } from './types';
 
-// The web app talks to its own origin: Caddy proxies /v1 in production and the Next dev server rewrites it locally.
-// The session is the HttpOnly ring_session cookie, so every request sends credentials, and every mutation carries
-// X-Ring-Client: web, which the server requires as its CSRF check.
+// The browser calls Ring's backend directly. The session is the HttpOnly ring_session cookie on the backend's own
+// address, which this code cannot read, so every request sends credentials. The backend answers only this site's exact
+// origin, and every mutation carries X-Ring-Client: web, which it requires as its CSRF check.
 
 /**
  * This app tells people when silicons can see their video (the recording notice, and a line on the call), so they may:
@@ -73,7 +74,7 @@ async function request<T>(method: Method, path: string, { body, idempotencyKey, 
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(`${addresses().ringBackend}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -110,6 +111,9 @@ async function request<T>(method: Method, path: string, { body, idempotencyKey, 
 }
 
 const enc = encodeURIComponent;
+
+/** Starts a web sign-in. The browser comes back to `next` on this site. */
+export const signInUrl = (next: string) => `${addresses().ringBackend}/v1/auth/web/start?next=${enc(next)}`;
 
 function query(params: Record<string, string | number | boolean | null | undefined>) {
   const search = new URLSearchParams();

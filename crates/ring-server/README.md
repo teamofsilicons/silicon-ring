@@ -68,8 +68,10 @@ Everything comes from environment variables, read once in `config.rs`; a missing
 program with a clear message. [`.env.example`](../../.env.example) lists and explains each. The ones to know:
 
 - `RING_BIND`, `RING_DATA_DIR`: where it listens and keeps its data.
-- `RING_PUBLIC_URL`, `RING_WEB_URL`: its own address and the web app's. `RING_ALLOWED_ORIGINS` adds browser origins.
-- `RING_ACCOUNTS_URL`, `RING_TING_URL`: the other services it calls. Their defaults are in `config.rs`.
+- `SILICON_RING_BACKEND_URL`, `SILICON_RING_URL`: its own address and the web app's. Only that site may call it
+  from a browser; `RING_ALLOWED_ORIGINS` adds others.
+- `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_TING_BACKEND_URL`: the other services it calls. The defaults are in
+  `crates/ring-proto/src/endpoints.rs`. The sign-in page is read from Accounts' `/.well-known/openid-configuration`.
 - `RING_LIVEKIT_*`, `RING_MEDIA_SECRET`: the media side.
 - `RING_APNS_*`, `RING_FCM_*`, `RING_VAPID_*`, `RING_S3_*`: optional. Without them that kind of push, or
   recordings, is off.
@@ -86,6 +88,9 @@ program with a clear message. [`.env.example`](../../.env.example) lists and exp
 - **A restart ends live calls**, and no script checks for them first. See `docs/operations.md`.
 - Changing `RING_ENCRYPTION_KEY` signs everybody out.
 - People are keyed by their Accounts `uuid`. `c:alice` can change and is only for finding and showing them.
+- Each sign-in remembers which Accounts issued it. With another Accounts address those sign-ins stop counting, and
+  their tokens are never sent to the new one.
+- It serves no pages. The web app runs on Vercel.
 - Never edit a migration that has been released: add a new one at the end of the list.
 - A silicon has no WebSocket ringing: it hears about calls through Ting.
 - A blocked caller sees a normal unanswered call. Code that lists calls or sends events must keep hiding it.

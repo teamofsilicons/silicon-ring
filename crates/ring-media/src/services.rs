@@ -1,12 +1,24 @@
-//! Shared clients: HTTP (Deepgram prerecorded) and S3, where audio is stored compressed.
+//! Shared clients: HTTP (Deepgram prerecorded) and S3, the only place where anything is kept.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, future::Future, path::Path, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
-use aws_sdk_s3::{primitives::ByteStream, types::ServerSideEncryption};
-use tokio::sync::OnceCell;
+use anyhow::{Context, Result, anyhow, bail};
+use aws_sdk_s3::{
+    error::{DisplayErrorContext, ProvideErrorMetadata},
+    primitives::ByteStream,
+    types::{ChecksumMode, ServerSideEncryption},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+use tokio::{sync::OnceCell, time::Instant};
 
 use crate::{compress, config::Config};
+
+/// How long to try to store audio that exists nowhere else: as long as it takes. When S3 refuses it,
+/// because of an outage or of rights we forgot, it waits here until somebody has put that right.
+pub const PATIENCE: Duration = Duration::MAX;
+/// The longest wait between two tries.
+const MAX_DELAY: Duration = Duration::from_secs(20);
 
 pub struct Services {
     config: Arc<Config>,
@@ -14,7 +26,44 @@ pub struct Services {
     s3: OnceCell<aws_sdk_s3::Client>,
 }
 
-const UPLOAD_ATTEMPTS: u32 = 4;
+/// An object in the bucket, without its contents.
+pub struct Stored {
+    pub key: String,
+    /// How long ago it was written, when the listing says so.
+    pub age: Option<Duration>,
+}
+
+/// What the bucket has under one key.
+pub struct Object {
+    pub bytes: Vec<u8>,
+    pub metadata: HashMap<String, String>,
+    pub etag: Option<String>,
+    pub age: Option<Duration>,
+}
+
+/// Repeats `work` until it succeeds, or until it has failed for `patience`.
+pub async fn patiently<T, F>(
+    patience: Duration,
+    what: &str,
+    mut work: impl FnMut() -> F,
+) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    let started = Instant::now();
+    let mut delay = Duration::from_secs(1);
+    loop {
+        match work().await {
+            Ok(value) => return Ok(value),
+            Err(e) if started.elapsed() + delay < patience => {
+                tracing::warn!("{what} failed, trying again: {e:#}");
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(MAX_DELAY);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
 
 impl Services {
     pub fn new(config: Arc<Config>) -> Self {
@@ -41,33 +90,48 @@ impl Services {
                 if let Some(region) = &self.config.aws_region {
                     loader = loader.region(aws_config::Region::new(region.clone()));
                 }
-                aws_sdk_s3::Client::new(&loader.load().await)
+                let config = loader.load().await;
+                // Only a test server has an address of its own, and it knows its buckets by path.
+                let paths = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
+                    .iter()
+                    .any(|name| std::env::var(name).is_ok_and(|url| !url.trim().is_empty()));
+                aws_sdk_s3::Client::from_conf(
+                    aws_sdk_s3::config::Builder::from(&config)
+                        .force_path_style(paths)
+                        .build(),
+                )
             })
             .await
     }
 
-    fn bucket(&self) -> Result<&str> {
+    pub fn bucket(&self) -> Result<&str> {
         self.config
             .s3_bucket
             .as_deref()
             .context("RING_S3_BUCKET is not configured")
     }
 
-    /// Uploads a WAV to `key`, compressed when the key says so (`.m4a`; an older ring-server asks
-    /// for WAVs). The compressed copy is gone again afterwards; the WAV stays for the caller to
-    /// delete. Returns the stored size in bytes.
+    /// Stores a WAV under `key`, compressed when the key says so (`.m4a`; an older ring-server
+    /// asks for WAVs). The compressed copy is gone again afterwards; the WAV stays for the caller
+    /// to delete. Returns the stored size in bytes.
     pub async fn store(&self, wav: &Path, key: &str) -> Result<u64> {
-        if key.ends_with(".wav") {
-            self.upload(wav, key, "audio/wav").await?;
-            return Ok(std::fs::metadata(wav).map_or(0, |m| m.len()));
+        // Nothing would help against a missing setting.
+        self.bucket()?;
+        let wanted = !key.ends_with(".wav");
+        let (from, mime) = if wanted {
+            let from = wav.to_owned();
+            let compressed = tokio::task::spawn_blocking(move || compress::wav_file(&from))
+                .await
+                .context("compressing stopped")??;
+            (compressed, compress::MIME)
+        } else {
+            (wav.to_owned(), "audio/wav")
+        };
+        let bytes = std::fs::metadata(&from).map_or(0, |m| m.len());
+        let uploaded = patiently(PATIENCE, "storing audio", || self.upload(&from, key, mime)).await;
+        if wanted {
+            let _ = std::fs::remove_file(&from);
         }
-        let from = wav.to_owned();
-        let compressed = tokio::task::spawn_blocking(move || compress::wav_file(&from))
-            .await
-            .context("compressing stopped")??;
-        let uploaded = self.upload(&compressed, key, compress::MIME).await;
-        let bytes = std::fs::metadata(&compressed).map_or(0, |m| m.len());
-        let _ = std::fs::remove_file(&compressed);
         uploaded.map(|()| bytes)
     }
 
@@ -81,12 +145,7 @@ impl Services {
             .key(key)
             .send()
             .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "S3 download failed: {}",
-                    aws_sdk_s3::error::DisplayErrorContext(&e)
-                )
-            })?;
+            .map_err(|e| anyhow!("S3 download failed: {}", DisplayErrorContext(&e)))?;
         if let Some(dir) = path.parent() {
             tokio::fs::create_dir_all(dir).await?;
         }
@@ -99,42 +158,162 @@ impl Services {
         Ok(())
     }
 
-    /// Uploads a file to `key` in the Ring bucket, encrypted at rest, retrying transient failures.
+    /// Uploads a file to `key` in the Ring bucket, encrypted at rest.
     pub async fn upload(&self, path: &Path, key: &str, content_type: &str) -> Result<()> {
-        let bucket = self.bucket()?;
-        let client = self.s3().await;
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let body = ByteStream::from_path(path)
-                .await
-                .with_context(|| format!("cannot read {}", path.display()))?;
-            let result = client
-                .put_object()
-                .bucket(bucket)
-                .key(key)
-                .content_type(content_type)
-                .server_side_encryption(ServerSideEncryption::Aes256)
-                .body(body)
-                .send()
-                .await;
-            match result {
-                Ok(_) => return Ok(()),
-                Err(e) if attempt < UPLOAD_ATTEMPTS => {
-                    tracing::warn!(
-                        attempt,
-                        "S3 upload failed, retrying: {}",
-                        aws_sdk_s3::error::DisplayErrorContext(&e)
-                    );
-                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
-                }
-                Err(e) => {
-                    return Err(anyhow::anyhow!(
-                        "S3 upload failed: {}",
-                        aws_sdk_s3::error::DisplayErrorContext(&e)
-                    ));
-                }
-            }
-        }
+        let body = ByteStream::from_path(path)
+            .await
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        self.s3()
+            .await
+            .put_object()
+            .bucket(self.bucket()?)
+            .key(key)
+            .content_type(content_type)
+            .server_side_encryption(ServerSideEncryption::Aes256)
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("S3 upload failed: {}", DisplayErrorContext(&e)))?;
+        Ok(())
     }
+
+    /// Stores a small object.
+    pub async fn put(&self, key: &str, bytes: Vec<u8>, content_type: &str) -> Result<()> {
+        self.s3()
+            .await
+            .put_object()
+            .bucket(self.bucket()?)
+            .key(key)
+            .content_type(content_type)
+            .server_side_encryption(ServerSideEncryption::Aes256)
+            .checksum_sha256(STANDARD.encode(Sha256::digest(&bytes)))
+            .body(bytes.into())
+            .send()
+            .await
+            .map_err(|e| anyhow!("S3 upload failed: {}", DisplayErrorContext(&e)))?;
+        Ok(())
+    }
+
+    /// Stores `bytes` in place of the object that had `etag`, or where there was none, and makes
+    /// sure S3 has them. Returns false when somebody else wrote there meanwhile.
+    pub async fn replace(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        metadata: HashMap<String, String>,
+        etag: Option<String>,
+    ) -> Result<bool> {
+        let sum = STANDARD.encode(Sha256::digest(&bytes));
+        let size = bytes.len() as i64;
+        let (client, bucket) = (self.s3().await, self.bucket()?);
+        let put = client
+            .put_object()
+            .bucket(bucket)
+            .key(key)
+            .content_type(content_type)
+            .server_side_encryption(ServerSideEncryption::Aes256)
+            .checksum_sha256(&sum)
+            .set_metadata(Some(metadata))
+            .set_if_none_match(etag.is_none().then(|| "*".into()))
+            .set_if_match(etag)
+            .body(bytes.into())
+            .send()
+            .await;
+        if let Err(e) = put {
+            // Both answers mean that another write came first.
+            if matches!(
+                e.code(),
+                Some("PreconditionFailed" | "ConditionalRequestConflict")
+            ) {
+                return Ok(false);
+            }
+            return Err(anyhow!("S3 upload failed: {}", DisplayErrorContext(&e)));
+        }
+        let head = client
+            .head_object()
+            .bucket(bucket)
+            .key(key)
+            .checksum_mode(ChecksumMode::Enabled)
+            .send()
+            .await
+            .map_err(|e| anyhow!("S3 does not answer: {}", DisplayErrorContext(&e)))?;
+        if head.content_length() != Some(size) || head.checksum_sha256() != Some(sum.as_str()) {
+            bail!("S3 does not have the file as it was sent");
+        }
+        Ok(true)
+    }
+
+    /// Reads a small object, or None when there is none.
+    pub async fn get(&self, key: &str) -> Result<Option<Object>> {
+        let object = self
+            .s3()
+            .await
+            .get_object()
+            .bucket(self.bucket()?)
+            .key(key)
+            .send()
+            .await;
+        let object = match object {
+            Ok(object) => object,
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_no_such_key()) => return Ok(None),
+            Err(e) => return Err(anyhow!("S3 download failed: {}", DisplayErrorContext(&e))),
+        };
+        Ok(Some(Object {
+            metadata: object.metadata.unwrap_or_default(),
+            etag: object.e_tag,
+            age: age(object.last_modified),
+            bytes: object
+                .body
+                .collect()
+                .await
+                .context("S3 download interrupted")?
+                .to_vec(),
+        }))
+    }
+
+    /// Every object whose key starts with `prefix`, in the order of their keys.
+    pub async fn list(&self, prefix: &str) -> Result<Vec<Stored>> {
+        let mut pages = self
+            .s3()
+            .await
+            .list_objects_v2()
+            .bucket(self.bucket()?)
+            .prefix(prefix)
+            .into_paginator()
+            .send();
+        let mut stored = Vec::new();
+        while let Some(page) = pages.next().await {
+            let page = page.map_err(|e| anyhow!("S3 list failed: {}", DisplayErrorContext(&e)))?;
+            stored.extend(
+                page.contents
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|object| {
+                        Some(Stored {
+                            key: object.key?,
+                            age: age(object.last_modified),
+                        })
+                    }),
+            );
+        }
+        Ok(stored)
+    }
+
+    pub async fn delete(&self, key: &str) -> Result<()> {
+        self.s3()
+            .await
+            .delete_object()
+            .bucket(self.bucket()?)
+            .key(key)
+            .send()
+            .await
+            .map_err(|e| anyhow!("S3 delete failed: {}", DisplayErrorContext(&e)))?;
+        Ok(())
+    }
+}
+
+fn age(at: Option<aws_sdk_s3::primitives::DateTime>) -> Option<Duration> {
+    let at = std::time::SystemTime::try_from(at?).ok()?;
+    Some(at.elapsed().unwrap_or_default())
 }

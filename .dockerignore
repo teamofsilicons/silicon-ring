@@ -1,0 +1,11 @@
+# Only what the server programs are built from. Everything else stays out, whatever it is.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!deploy/pods/livekit.yaml
+!deploy/pods/pod-call
+!docs/interface.md
+**/.env*
+**/target
+**/*.sqlite*

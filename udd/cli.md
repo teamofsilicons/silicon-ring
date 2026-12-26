@@ -27,7 +27,7 @@ What happens after `init` and `accept`:
 | Option | Meaning |
 |---|---|
 | `--json` | Machine-readable output on stdout. Errors go to stderr as `{"error":{"code","message","hint","retryable","details"}}`. |
-| `--api-url URL` | API origin. Can also be set with `RING_API_URL`. Defaults to `https://backend.ring.teamofsilicons.com`. A session is bound to its API origin. |
+| `--ring-backend-url URL` | Ring's server. The first of these that is set: this option, `SILICON_RING_BACKEND_URL`, the saved setting (`ring config set '{"ring-backend-url":"URL"}'`), `https://backend.ring.teamofsilicons.com`. It must be `https`, or `http` to this computer. A session is bound to its server. |
 | `--idempotency-key KEY` | Retry a mutation safely with the same key. |
 | `-h`, `--help` | Every command and group has help, with examples and the commands you usually run next. |
 | `-V`, `--version` | Print the version. |
@@ -124,6 +124,7 @@ These count Unicode code points. Text over the limit is rejected, never truncate
 - `ring config show`
 - `ring config set JSON`, for example `'{"voice":"vesper","representative.default_context":"…","representative.context_mode":"append","representative.context_required":false,"voicemail.enabled":true}'`
 - `ring config reset KEY...`
+- `ring config set '{"ring-backend-url":"https://backend.ring.example.com"}'`: saves which Ring server this computer uses. It needs no sign-in and is set on its own, apart from the other settings. `ring config reset ring-backend-url` goes back to the default.
 - `ring voice ls`: lists the Natural Voices. Choose one with `ring config set '{"voice":"ID"}'`.
 - `ring device ls`
 - `ring device revoke ID`

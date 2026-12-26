@@ -38,15 +38,13 @@ SECRET_ID = 'silicon-ring/production'
 
 FIXED = {
     'RUST_LOG': 'info',
-    'RING_PUBLIC_URL': 'https://backend.ring.teamofsilicons.com',
-    'RING_WEB_URL': 'https://ring.teamofsilicons.com',
-    'RING_ALLOWED_ORIGINS': 'https://ring.teamofsilicons.com',
-    'RING_ACCOUNTS_URL': 'https://accounts.teamofsilicons.com',
+    # This server's own two addresses, which it does not guess. Accounts, Ting, the LiveKit address
+    # and the web push contact follow from these or from the defaults in
+    # crates/ring-proto/src/endpoints.rs.
+    'SILICON_RING_BACKEND_URL': 'https://backend.ring.teamofsilicons.com',
+    'SILICON_RING_URL': 'https://ring.teamofsilicons.com',
     'RING_ACCOUNTS_APP_ID': 'ring',
-    'RING_TING_URL': 'https://backend.ting.teamofsilicons.com',
     'RING_LIVEKIT_URL': 'http://127.0.0.1:7880',
-    'RING_LIVEKIT_PUBLIC_URL': 'wss://backend.ring.teamofsilicons.com',
-    'RING_VAPID_SUBJECT': 'https://ring.teamofsilicons.com',
     'RING_S3_BUCKET': 'silicon-ring-assets-smdjuu0paizr',
     'RING_S3_PREFIX': 'production/',
     'AWS_REGION': 'us-west-1',

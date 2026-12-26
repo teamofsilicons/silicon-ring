@@ -24,6 +24,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 #   gh release view v1.0.0 --repo teamofsilicons/silicon-ring --json assets \
 #     --jq '.assets[] | select(.name=="ring-aarch64-unknown-linux-musl.tar.gz") | .digest'
 # and update it here.
+# From the first release after 1.3.0 the CLI reads SILICON_RING_BACKEND_URL instead of RING_API_URL:
+# when this version moves on, change the name below and in ring-demo.service too.
 readonly RING_VERSION=v1.0.0
 readonly RING_ASSET=ring-aarch64-unknown-linux-musl.tar.gz
 readonly RING_SHA256=6ef2902194ad6ab3c573f6b928da413e3478edf767869f410eb3705ea6ae8d55

@@ -13,7 +13,8 @@ SSH: every command goes through AWS Systems Manager.
 
 A release, `deploy/deploy.py release`:
 
-1. Packs `dist/server` (the two programs), `web/out` (the web app) and this folder into one archive.
+1. Packs `dist/server` (the two programs) and this folder into one archive. The web app is not in it: that runs on
+   Vercel.
 2. Uploads it to S3 and runs `install-release.sh` on the host.
 3. The host checks the archive, writes the settings from the secret (`render-config.py`), copies the database,
    switches the `current` link, restarts the services and checks their health.
@@ -47,7 +48,8 @@ Merging to `main` deploys nothing.
 
 ## Settings and addresses
 
-- The addresses Ring answers on are in `Caddyfile`; the ones the server is told about are in `secrets.py`.
+- The host answers only on `backend.ring.teamofsilicons.com` (`Caddyfile`). `secrets.py` tells the server its own
+  address and the site's.
 - All runtime settings are one secret in AWS, `silicon-ring/production`. `secrets.py` shows only key names, and
   builds it from the private `secrets/` folder, which is never committed.
 - A new setting must be added to `secrets.py` and to the lists in `render-config.py`.

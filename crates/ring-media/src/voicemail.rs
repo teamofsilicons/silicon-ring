@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use ring_proto::internal::FromMedia;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -19,6 +19,7 @@ use crate::{
     live,
     recorder::file_name,
     room::{self, Change, Voice},
+    services::{PATIENCE, patiently},
     stt,
     supervisor::Supervisor,
 };
@@ -41,10 +42,11 @@ const CALLER_WAIT: Duration = Duration::from_secs(5);
 pub async fn run(supervisor: Arc<Supervisor>, params: Params, stop: CancellationToken) {
     tracing::info!(ringid = %params.ringid, voicemail_id = %params.voicemail_id, "voicemail starting");
     let finished = match record(&supervisor, &params, &stop).await {
-        // The caller has not been recorded yet: report nothing, so ring-server starts this
-        // voicemail again (greeting first) on the next worker instead of dropping it.
+        // The caller has not been recorded yet, or another worker does it now: report nothing, so
+        // ring-server starts this voicemail again (greeting first) on the next worker instead of
+        // dropping it.
         Err(e) if e.is::<Restarting>() => {
-            tracing::info!(voicemail_id = %params.voicemail_id, "voicemail left for a worker restart");
+            tracing::info!(voicemail_id = %params.voicemail_id, "voicemail left to another worker");
             return;
         }
         Ok((path, duration_ms)) => {
@@ -88,7 +90,8 @@ async fn deliver(
         error: Some(error),
     };
     if let Err(e) = supervisor.services.store(path, s3_key).await {
-        tracing::warn!(%voicemail_id, path = %path.display(), "voicemail kept locally: {e:#}");
+        tracing::error!(%voicemail_id, "voicemail not stored: {e:#}");
+        let _ = std::fs::remove_file(path);
         return failed(format!("{e:#}"));
     }
     let wav = std::fs::read(path);
@@ -168,7 +171,7 @@ async fn record(
         }
         let path = supervisor
             .config
-            .data_dir
+            .scratch_dir
             .join("voicemails")
             .join(format!("{}.wav", file_name(&p.voicemail_id)));
         let max_seconds = match p.max_seconds {
@@ -182,13 +185,13 @@ async fn record(
     result
 }
 
-/// The worker is shutting down before the caller was recorded.
+/// The worker is shutting down before the caller was recorded, or another one took over.
 #[derive(Debug)]
 struct Restarting;
 
 impl std::fmt::Display for Restarting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ring-media is restarting")
+        f.write_str("another worker takes this voicemail")
     }
 }
 
@@ -198,6 +201,8 @@ impl std::error::Error for Restarting {}
 enum Interrupt {
     /// voicemail.stop, call.closed, shutdown, or the caller left the room.
     HungUp,
+    /// Another worker plays this voicemail.
+    Replaced,
     RoomGone(String),
 }
 
@@ -228,6 +233,7 @@ impl Player<'_> {
         match event.map(|e| room::apply(&mut self.feeds, e, room::Cameras::Refused)) {
             Some(Change::Left(who)) if who == self.caller => Some(Interrupt::HungUp),
             Some(Change::Ended) => Some(Interrupt::HungUp),
+            Some(Change::Replaced) => Some(Interrupt::Replaced),
             Some(Change::Disconnected(reason)) => Some(Interrupt::RoomGone(reason)),
             None => Some(Interrupt::RoomGone("closed".into())),
             _ => None,
@@ -289,8 +295,10 @@ impl Player<'_> {
                         break;
                     }
                 }
-                interrupt = self.event() => if interrupt.is_some() {
-                    break;
+                interrupt = self.event() => match interrupt {
+                    Some(interrupt @ Interrupt::Replaced) => return Err(interrupted(interrupt)),
+                    Some(_) => break,
+                    None => {}
                 },
             }
         }
@@ -312,44 +320,49 @@ impl Player<'_> {
 fn interrupted(interrupt: Interrupt) -> anyhow::Error {
     match interrupt {
         Interrupt::HungUp => anyhow::anyhow!("the caller hung up before the beep"),
+        Interrupt::Replaced => Restarting.into(),
         Interrupt::RoomGone(reason) => anyhow::anyhow!("disconnected from the room ({reason})"),
     }
 }
 
-/// Cached greetings not used for this long are deleted (an account's old greetings, or one that
+/// Kept greetings not used for this long are deleted (an account's old greetings, or one that
 /// deleted its Ring account).
 const GREETING_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
-/// How often the greeting cache is swept.
+/// A greeting older than this is written again when it is used, so the sweep keeps it.
+const GREETING_RENEW_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// How often the greetings are swept.
 const GREETING_SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
 
-fn greetings_dir(supervisor: &Supervisor) -> PathBuf {
-    supervisor.config.data_dir.join("greetings")
+/// Where the greetings are in the bucket, so that every worker finds them.
+fn greetings_prefix(supervisor: &Supervisor) -> String {
+    format!("{}greetings/", supervisor.config.s3_prefix)
 }
 
-/// The cache name of a greeting: a digest of its voice and text.
+/// The name of a greeting: a digest of its voice and text.
 fn greeting_name(voice: &str, text: &str) -> String {
     let digest = Sha256::digest(format!("{voice}|{text}").as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A greeting in `voice`, cached by voice and text. Concurrent requests for the same greeting
-/// share one synthesis.
+/// A greeting in `voice`, kept by voice and text. Concurrent requests for the same greeting share
+/// one synthesis.
 async fn greeting(supervisor: &Supervisor, voice: &str, text: &str) -> Result<Vec<i16>> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(Vec::new());
     }
     let name = greeting_name(voice, text);
-    let path = greetings_dir(supervisor).join(format!("{name}.wav"));
-    if let Some(samples) = cached(&path) {
-        tracing::debug!(%voice, "greeting from the cache");
+    let key = format!("{}{name}.wav", greetings_prefix(supervisor));
+    if let Some(samples) = kept(supervisor, &key).await {
+        tracing::debug!(%voice, "greeting already made");
         return Ok(samples);
     }
-    // Whoever gets the lock first synthesizes; the others then find the greeting in the cache.
+    // Whoever gets the lock first synthesizes; the others then find the greeting. Two workers may
+    // still both make it, which only costs a synthesis.
     let lock = supervisor.greetings.lock_for(&name);
     let _synthesizing = lock.lock().await;
-    if let Some(samples) = cached(&path) {
-        tracing::debug!(%voice, "greeting from the cache");
+    if let Some(samples) = kept(supervisor, &key).await {
+        tracing::debug!(%voice, "greeting already made");
         return Ok(samples);
     }
     let samples = live::synthesize(supervisor.config.openai_key()?, voice, text).await?;
@@ -358,28 +371,39 @@ async fn greeting(supervisor: &Supervisor, voice: &str, text: &str) -> Result<Ve
         duration_ms = samples.len() as u64 * 1000 / LIVE_RATE as u64,
         "greeting synthesized"
     );
-    store(&path, &audio::wav_bytes(&samples, LIVE_RATE)).context("could not cache the greeting")?;
+    let wav = audio::wav_bytes(&samples, LIVE_RATE);
+    if let Err(e) = supervisor.services.put(&key, wav, "audio/wav").await {
+        // The caller who waits for it hears it all the same.
+        tracing::warn!(%voice, "could not keep the greeting: {e:#}");
+    }
     Ok(samples)
 }
 
-/// A cached greeting's samples. Reading one marks it used, so the sweep keeps it.
-fn cached(path: &Path) -> Option<Vec<i16>> {
-    let bytes = std::fs::read(path).ok()?;
-    match audio::parse_wav(&bytes) {
-        Ok((LIVE_RATE, samples)) if !samples.is_empty() => {
-            if let Ok(file) = std::fs::File::options().write(true).open(path) {
-                let _ = file.set_modified(std::time::SystemTime::now());
-            }
-            Some(samples)
+/// A greeting made earlier.
+async fn kept(supervisor: &Supervisor, key: &str) -> Option<Vec<i16>> {
+    let object = match supervisor.services.get(key).await {
+        Ok(object) => object?,
+        Err(e) => {
+            tracing::warn!("could not look for a greeting: {e:#}");
+            return None;
         }
-        _ => {
-            tracing::warn!(path = %path.display(), "ignoring an unreadable cached greeting");
-            None
-        }
+    };
+    let Ok((LIVE_RATE, samples)) = audio::parse_wav(&object.bytes) else {
+        tracing::warn!(%key, "ignoring an unreadable greeting");
+        return None;
+    };
+    if object.age.is_some_and(|age| age > GREETING_RENEW_AGE)
+        && let Err(e) = supervisor
+            .services
+            .put(key, object.bytes, "audio/wav")
+            .await
+    {
+        tracing::warn!("could not renew a greeting: {e:#}");
     }
+    (!samples.is_empty()).then_some(samples)
 }
 
-/// Greetings being synthesized, by cache name.
+/// Greetings being synthesized, by name.
 #[derive(Default)]
 pub struct Greetings {
     synthesizing: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
@@ -399,8 +423,8 @@ impl Greetings {
     }
 }
 
-/// `greeting.prepare`: synthesizes a greeting into the cache ahead of need, so a caller who
-/// reaches voicemail hears it at once. Nothing is reported back.
+/// `greeting.prepare`: synthesizes a greeting ahead of need, so a caller who reaches voicemail
+/// hears it at once. Nothing is reported back.
 pub async fn prepare(supervisor: Arc<Supervisor>, voice: String, text: String) {
     let prepared = tokio::select! {
         prepared = greeting(&supervisor, &voice, &text) => prepared,
@@ -413,57 +437,49 @@ pub async fn prepare(supervisor: Arc<Supervisor>, voice: String, text: String) {
     }
 }
 
-/// `greeting.forget`: deletes these greetings in `voice` from the cache.
-pub fn forget(supervisor: &Supervisor, voice: &str, texts: &[String]) {
-    let dir = greetings_dir(supervisor);
-    let mut removed = 0;
+/// `greeting.forget`: deletes these greetings in `voice`.
+pub async fn forget(supervisor: Arc<Supervisor>, voice: String, texts: Vec<String>) {
+    let prefix = greetings_prefix(&supervisor);
     for text in texts.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
-        if std::fs::remove_file(dir.join(format!("{}.wav", greeting_name(voice, text)))).is_ok() {
-            removed += 1;
+        let key = format!("{prefix}{}.wav", greeting_name(&voice, text));
+        let deleted = patiently(PATIENCE, "forgetting a greeting", || {
+            supervisor.services.delete(&key)
+        })
+        .await;
+        if let Err(e) = deleted {
+            tracing::error!(%key, "a greeting was not deleted: {e:#}");
         }
     }
-    tracing::info!(removed, "forgot cached greetings");
+    tracing::info!("forgot an account's greetings");
 }
 
-/// Deletes cached greetings nobody used for `GREETING_MAX_AGE`, now and every
-/// `GREETING_SWEEP_EVERY`, until shutdown.
+/// Deletes greetings nobody used for `GREETING_MAX_AGE`, now and then. Every worker does it: a
+/// second deletion of the same greeting changes nothing.
 pub async fn sweep_greetings(supervisor: Arc<Supervisor>) {
-    loop {
-        let dir = greetings_dir(&supervisor);
-        let removed = std::fs::read_dir(&dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| {
-                        entry
-                            .metadata()
-                            .and_then(|m| m.modified())
-                            .ok()
-                            .and_then(|modified| modified.elapsed().ok())
-                            .is_some_and(|age| age > GREETING_MAX_AGE)
-                    })
-                    .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
-                    .count()
-            })
-            .unwrap_or(0);
-        if removed > 0 {
-            tracing::info!(removed, "deleted greetings unused for 30 days");
+    let prefix = greetings_prefix(&supervisor);
+    while supervisor.services.bucket().is_ok() {
+        match supervisor.services.list(&prefix).await {
+            Ok(greetings) => {
+                let old: Vec<_> = greetings
+                    .iter()
+                    .filter(|g| g.age.is_some_and(|age| age > GREETING_MAX_AGE))
+                    .collect();
+                for greeting in &old {
+                    if let Err(e) = supervisor.services.delete(&greeting.key).await {
+                        tracing::warn!("could not delete an old greeting: {e:#}");
+                    }
+                }
+                if !old.is_empty() {
+                    tracing::info!(removed = old.len(), "deleted greetings unused for 30 days");
+                }
+            }
+            Err(e) => tracing::warn!("could not look for old greetings: {e:#}"),
         }
         tokio::select! {
             _ = tokio::time::sleep(GREETING_SWEEP_EVERY) => {}
-            _ = supervisor.shutdown.cancelled() => return,
+            _ = supervisor.draining.cancelled() => return,
         }
     }
-}
-
-fn store(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let partial = path.with_extension("partial");
-    std::fs::write(&partial, bytes)?;
-    std::fs::rename(&partial, path)?;
-    Ok(())
 }
 
 /// A silicon's text voicemail, spoken in its own voice and uploaded.
@@ -479,14 +495,15 @@ pub async fn synthesize(
         let samples = live::synthesize(supervisor.config.openai_key()?, &voice, &text).await?;
         let path = supervisor
             .config
-            .data_dir
+            .scratch_dir
             .join("voicemails")
             .join(format!("{}.wav", file_name(&voicemail_id)));
-        store(&path, &audio::wav_bytes(&samples, LIVE_RATE))?;
-        let uploaded = supervisor.services.store(&path, &s3_key).await;
-        if uploaded.is_ok() {
-            let _ = std::fs::remove_file(&path);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
+        std::fs::write(&path, audio::wav_bytes(&samples, LIVE_RATE))?;
+        let uploaded = supervisor.services.store(&path, &s3_key).await;
+        let _ = std::fs::remove_file(&path);
         uploaded.map(|_| samples.len() as u64 * 1000 / LIVE_RATE as u64)
     }
     .await;

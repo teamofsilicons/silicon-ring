@@ -5,7 +5,7 @@
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{BufReader, BufWriter, Read, Write},
+    io::{BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -44,52 +44,130 @@ const REACH: usize = 16;
 /// Compresses a WAV written by [`crate::audio`] into an `.m4a` beside it and returns its path.
 /// Blocking, and a minute of audio takes tens of milliseconds: run it on a blocking thread.
 pub fn wav_file(wav: &Path) -> Result<PathBuf> {
-    lower_priority();
     let out = wav.with_extension(EXTENSION);
     let (times, pcm) = open_wav(wav)?;
-    let mut frames = Frames::new(pcm, times)?;
-    let mut encoder = Encoder::new(BITRATE, COMPLEXITY)?;
-    let skip = encoder.lookahead()?;
+    let mut frames = Frames::new(pcm, times);
+    let mut compressor = Compressor::new()?;
     let mut packets = Packets::default();
-    let mut ahead = VecDeque::with_capacity(MARGIN + 1);
-    let mut quiet = 0;
-    let mut bitrate = BITRATE;
-    loop {
-        while ahead.len() <= MARGIN
-            && let Some(frame) = frames.next()?
-        {
-            ahead.push_back(frame);
+    while let Some(samples) = frames.next()? {
+        packets.append(compressor.push(&samples)?);
+    }
+    packets.append(compressor.finish()?);
+    if packets.played() == 0 {
+        bail!("{} holds no audio", wav.display());
+    }
+    std::fs::write(&out, packets.file()?)
+        .with_context(|| format!("cannot write {}", out.display()))?;
+    Ok(out)
+}
+
+/// Turns audio at [`RECORD_RATE`] into Opus packets as it comes. Blocking work, like
+/// [`wav_file`].
+pub struct Compressor {
+    encoder: Encoder,
+    vad: Vad,
+    /// Samples the encoder is behind.
+    skip: u16,
+    /// Samples that do not fill a frame yet.
+    rest: Vec<i16>,
+    /// Frames not encoded yet, and whether someone speaks in them: a frame's bitrate depends on
+    /// the ones after it.
+    ahead: VecDeque<(Vec<i16>, bool)>,
+    quiet: usize,
+    bitrate: i32,
+    /// Samples taken in, and samples the packets so far decode to.
+    taken: u64,
+    given: u64,
+}
+
+impl Compressor {
+    pub fn new() -> Result<Self> {
+        let encoder = Encoder::new(BITRATE, COMPLEXITY)?;
+        Ok(Self {
+            skip: encoder.lookahead()?,
+            encoder,
+            vad: Vad::new()?,
+            rest: Vec::with_capacity(FRAME),
+            ahead: VecDeque::with_capacity(MARGIN + 1),
+            quiet: 0,
+            bitrate: BITRATE,
+            taken: 0,
+            given: 0,
+        })
+    }
+
+    /// Takes the next samples and returns the packets they completed.
+    pub fn push(&mut self, samples: &[i16]) -> Result<Packets> {
+        lower_priority();
+        self.taken += samples.len() as u64;
+        self.rest.extend_from_slice(samples);
+        let mut packets = self.packets();
+        let whole = self.rest.len() / FRAME * FRAME;
+        for frame in self.rest.drain(..whole).collect::<Vec<_>>().chunks(FRAME) {
+            self.queue(frame.to_vec())?;
+            while self.ahead.len() > MARGIN {
+                self.encode(&mut packets)?;
+            }
         }
-        let speech = ahead.iter().any(|(_, speech)| *speech);
+        Ok(packets)
+    }
+
+    /// The last packets, filled up with silence.
+    pub fn finish(mut self) -> Result<Packets> {
+        let mut packets = self.packets();
+        if !self.rest.is_empty() {
+            let mut frame = std::mem::take(&mut self.rest);
+            frame.resize(FRAME, 0);
+            self.queue(frame)?;
+        }
+        while !self.ahead.is_empty() {
+            self.encode(&mut packets)?;
+        }
         // The encoder is `skip` samples behind, so the last words may need one more frame.
-        let (frame, _) = match ahead.pop_front() {
-            Some(frame) => frame,
-            None if packets.samples() < frames.samples + skip as u64 => (vec![0; FRAME], false),
-            None => break,
+        let needed = self.taken + u64::from(self.skip);
+        while self.taken > 0 && self.given < needed {
+            self.ahead.push_back((vec![0; FRAME], false));
+            self.encode(&mut packets)?;
+        }
+        packets.filling = u32::try_from(self.given.saturating_sub(needed))?;
+        Ok(packets)
+    }
+
+    fn packets(&self) -> Packets {
+        Packets {
+            skip: self.skip,
+            ..Packets::default()
+        }
+    }
+
+    fn queue(&mut self, frame: Vec<i16>) -> Result<()> {
+        let mut speech = false;
+        for tick in frame.as_chunks::<VAD_FRAME>().0 {
+            speech |= self.vad.speech(tick);
+        }
+        self.ahead.push_back((frame, speech));
+        Ok(())
+    }
+
+    fn encode(&mut self, packets: &mut Packets) -> Result<()> {
+        let speech = self.ahead.iter().any(|(_, speech)| *speech);
+        let Some((frame, _)) = self.ahead.pop_front() else {
+            return Ok(());
         };
-        quiet = if speech { 0 } else { quiet + 1 };
-        let wanted = if quiet > MARGIN {
+        self.quiet = if speech { 0 } else { self.quiet + 1 };
+        let wanted = if self.quiet > MARGIN {
             QUIET_BITRATE
         } else {
             BITRATE
         };
-        if wanted != bitrate {
-            encoder.set_bitrate(wanted)?;
-            bitrate = wanted;
+        if wanted != self.bitrate {
+            self.encoder.set_bitrate(wanted)?;
+            self.bitrate = wanted;
         }
-        packets.push(encoder.encode(&frame)?);
+        packets.push(self.encoder.encode(&frame)?);
+        self.given += FRAME as u64;
+        Ok(())
     }
-    let samples = frames.samples;
-    if samples == 0 {
-        bail!("{} holds no audio", wav.display());
-    }
-    let mut file = BufWriter::new(
-        File::create(&out).with_context(|| format!("cannot create {}", out.display()))?,
-    );
-    file.write_all(&packets.header(samples, skip)?)?;
-    file.write_all(&packets.data)?;
-    file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    Ok(out)
 }
 
 /// The packets' worth of audio in a WAV, at [`RECORD_RATE`]. The first recordings were 16 kHz and
@@ -102,13 +180,10 @@ struct Frames<R> {
     weights: Vec<[f32; 2 * REACH]>,
     /// Samples read and still needed: `REACH - 1` that were played, then those to play.
     window: Vec<i16>,
-    /// Samples played, at [`RECORD_RATE`].
-    samples: u64,
-    vad: Vad,
 }
 
 impl<R: Read> Frames<R> {
-    fn new(pcm: R, times: usize) -> Result<Self> {
+    fn new(pcm: R, times: usize) -> Self {
         let weights = (0..times)
             .map(|step| {
                 let mut weights = [0.0; 2 * REACH];
@@ -122,17 +197,15 @@ impl<R: Read> Frames<R> {
                 weights.map(|weight| weight / sum)
             })
             .collect();
-        Ok(Self {
+        Self {
             pcm,
             weights,
             window: vec![0; REACH - 1],
-            samples: 0,
-            vad: Vad::new()?,
-        })
+        }
     }
 
-    /// The next frame, filled up with silence at the end, and whether someone speaks in it.
-    fn next(&mut self) -> Result<Option<(Vec<i16>, bool)>> {
+    /// The next frame, shorter at the end.
+    fn next(&mut self) -> Result<Option<Vec<i16>>> {
         let times = self.weights.len();
         let full = REACH - 1 + FRAME / times + REACH;
         let mut bytes = vec![0u8; (full - self.window.len()) * 2];
@@ -159,13 +232,7 @@ impl<R: Read> Frames<R> {
             self.window.truncate(held);
         }
         self.window.drain(..play);
-        self.samples += frame.len() as u64;
-        frame.resize(FRAME, 0);
-        let mut speech = false;
-        for tick in frame.as_chunks::<VAD_FRAME>().0 {
-            speech |= self.vad.speech(tick);
-        }
-        Ok(Some((frame, speech)))
+        Ok(Some(frame))
     }
 }
 
@@ -175,19 +242,16 @@ pub fn to_wav(compressed: &Path, wav: &Path) -> Result<u64> {
     lower_priority();
     let file = std::fs::read(compressed)
         .with_context(|| format!("cannot read {}", compressed.display()))?;
-    let stored = Stored::parse(&file)
+    let stored = Packets::from_file(&file)
         .with_context(|| format!("{} is not a stored recording", compressed.display()))?;
     let mut decoder = Decoder::new()?;
     let mut out = WavWriter::create(wav, RECORD_RATE)?;
-    let mut skip = stored.skip;
-    let mut left = stored.samples;
+    let mut skip = usize::from(stored.skip);
+    let mut left = usize::try_from(stored.played())?;
     let mut at = 0;
-    for size in stored.sizes {
-        let packet = stored
-            .data
-            .get(at..at + size)
-            .context("the recording is cut short")?;
-        at += size;
+    for size in &stored.sizes {
+        let packet = &stored.data[at..at + *size as usize];
+        at += packet.len();
         let decoded = decoder.decode(packet)?;
         let from = skip.min(decoded.len());
         skip -= from;
@@ -199,41 +263,6 @@ pub fn to_wav(compressed: &Path, wav: &Path) -> Result<u64> {
         bail!("the recording ends early");
     }
     Ok(out.finish()?.1)
-}
-
-/// The parts of a stored file that decoding needs.
-struct Stored<'a> {
-    samples: usize,
-    skip: usize,
-    sizes: Vec<usize>,
-    data: &'a [u8],
-}
-
-impl<'a> Stored<'a> {
-    fn parse(file: &'a [u8]) -> Option<Self> {
-        let word = |b: &[u8], at: usize| {
-            Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
-        };
-        let moov = child(file, b"moov")?;
-        let samples = word(child(moov, b"mvhd")?, 16)?;
-        let mut stbl = moov;
-        for kind in [b"trak", b"mdia", b"minf", b"stbl"] {
-            stbl = child(stbl, kind)?;
-        }
-        let stsz = child(stbl, b"stsz")?;
-        let sizes = (0..word(stsz, 8)?)
-            .map(|i| word(stsz, 12 + i * 4))
-            .collect::<Option<Vec<_>>>()?;
-        // stsd: version and flags, the count, then the entry: its header and 28 bytes of its own.
-        let entry = child(stbl, b"stsd")?.get(8..)?;
-        let dops = child(child(entry, b"Opus")?.get(28..)?, b"dOps")?;
-        Some(Self {
-            samples,
-            skip: u16::from_be_bytes(dops.get(2..4)?.try_into().ok()?) as usize,
-            sizes,
-            data: child(file, b"mdat")?,
-        })
-    }
 }
 
 /// The contents of the first box of `kind` directly inside `boxes`.
@@ -300,21 +329,119 @@ fn lower_priority() {
 }
 
 /// Encoded packets, and the MP4 (ISO 14496-12, Opus in ISOBMFF) that describes them.
-#[derive(Default)]
-struct Packets {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Packets {
     data: Vec<u8>,
     sizes: Vec<u32>,
+    /// Samples at the start that a player must skip.
+    skip: u16,
+    /// Samples at the end that were never recorded.
+    filling: u32,
 }
 
 impl Packets {
+    /// How a stored piece begins: this, `skip`, `filling` and the number of packets, then each
+    /// packet's size, then the packets. All numbers are little-endian.
+    const PIECE: &[u8; 4] = b"RNG1";
+
     fn push(&mut self, packet: &[u8]) {
         self.data.extend_from_slice(packet);
         self.sizes.push(packet.len() as u32);
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.sizes.is_empty()
+    }
+
+    /// Adds what was recorded after this. When another encoder made it (a worker that took the
+    /// call over), its first `skip` samples stay: 6.5 ms of silence.
+    pub fn append(&mut self, next: Packets) {
+        if self.is_empty() {
+            self.skip = next.skip;
+        }
+        self.data.extend(next.data);
+        self.sizes.extend(next.sizes);
+        self.filling = next.filling;
+    }
+
     /// Samples the packets decode to.
     fn samples(&self) -> u64 {
         (self.sizes.len() * FRAME) as u64
+    }
+
+    /// Samples a player plays.
+    pub fn played(&self) -> u64 {
+        self.samples()
+            .saturating_sub(u64::from(self.skip) + u64::from(self.filling))
+    }
+
+    pub fn to_piece(&self) -> Vec<u8> {
+        let mut piece = Self::PIECE.to_vec();
+        piece.extend(self.skip.to_le_bytes());
+        piece.extend(self.filling.to_le_bytes());
+        piece.extend((self.sizes.len() as u32).to_le_bytes());
+        piece.extend(self.sizes.iter().flat_map(|size| size.to_le_bytes()));
+        piece.extend(&self.data);
+        piece
+    }
+
+    pub fn from_piece(piece: &[u8]) -> Option<Self> {
+        let rest = piece.strip_prefix(Self::PIECE)?;
+        let (skip, rest) = rest.split_first_chunk()?;
+        let (filling, rest) = rest.split_first_chunk()?;
+        let (count, rest) = rest.split_first_chunk()?;
+        let sizes = u32::from_le_bytes(*count) as usize * 4;
+        let (sizes, data) = rest.split_at_checked(sizes)?;
+        let sizes: Vec<u32> = sizes
+            .as_chunks()
+            .0
+            .iter()
+            .map(|size| u32::from_le_bytes(*size))
+            .collect();
+        let whole = sizes.iter().map(|size| *size as usize).sum::<usize>() == data.len();
+        whole.then(|| Self {
+            data: data.to_vec(),
+            sizes,
+            skip: u16::from_le_bytes(*skip),
+            filling: u32::from_le_bytes(*filling),
+        })
+    }
+
+    /// The packets of a finished `.m4a` this service made.
+    pub fn from_file(file: &[u8]) -> Option<Self> {
+        let word =
+            |b: &[u8], at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+        let moov = child(file, b"moov")?;
+        let played = u64::from(word(child(moov, b"mvhd")?, 16)?);
+        let mut stbl = moov;
+        for kind in [b"trak", b"mdia", b"minf", b"stbl"] {
+            stbl = child(stbl, kind)?;
+        }
+        let stsz = child(stbl, b"stsz")?;
+        let sizes = (0..word(stsz, 8)? as usize)
+            .map(|i| word(stsz, 12 + i * 4))
+            .collect::<Option<Vec<_>>>()?;
+        // stsd: version and flags, the count, then the entry: its header and 28 bytes of its own.
+        let entry = child(stbl, b"stsd")?.get(8..)?;
+        let dops = child(child(entry, b"Opus")?.get(28..)?, b"dOps")?;
+        let data = child(file, b"mdat")?;
+        let whole = sizes.iter().map(|size| *size as usize).sum::<usize>() == data.len();
+        let mut packets = Self {
+            data: data.to_vec(),
+            sizes,
+            skip: u16::from_be_bytes(dops.get(2..4)?.try_into().ok()?),
+            filling: 0,
+        };
+        let filling = packets.played().checked_sub(played)?;
+        packets.filling = u32::try_from(filling).ok()?;
+        whole.then_some(packets)
+    }
+
+    /// The finished `.m4a`.
+    pub fn file(&self) -> Result<Vec<u8>> {
+        let mut file = self.header(self.played(), self.skip)?;
+        file.extend(&self.data);
+        Ok(file)
     }
 
     /// Everything before the audio, index first, so playing can start before the whole file has
@@ -563,12 +690,12 @@ mod tests {
                 .flat_map(|s| (s as i16).to_le_bytes())
                 .collect();
             let times = (RECORD_RATE / rate) as usize;
-            let mut frames = Frames::new(&samples[..], times).unwrap();
+            let mut frames = Frames::new(&samples[..], times);
             let mut played = vec![];
-            while let Some((frame, _)) = frames.next().unwrap() {
+            while let Some(frame) = frames.next().unwrap() {
                 played.extend(frame);
             }
-            assert_eq!(frames.samples, RECORD_RATE as u64);
+            assert_eq!(played.len(), RECORD_RATE as usize);
             let middle = &played[4_800..43_200];
             let kept = strength(middle, hz);
             assert!((9_700.0..10_300.0).contains(&kept), "{rate}: {kept}");
@@ -581,13 +708,12 @@ mod tests {
     fn full_rate_audio_is_left_as_it_is() {
         let samples = tone(RECORD_RATE, 0.5);
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        let mut frames = Frames::new(&bytes[..], 1).unwrap();
+        let mut frames = Frames::new(&bytes[..], 1);
         let mut played = vec![];
-        while let Some((frame, _)) = frames.next().unwrap() {
+        while let Some(frame) = frames.next().unwrap() {
             played.extend(frame);
         }
-        assert_eq!(played[..samples.len()], samples);
-        assert!(played[samples.len()..].iter().all(|s| *s == 0));
+        assert_eq!(played, samples);
     }
 
     #[test]
@@ -628,6 +754,68 @@ mod tests {
             let (a, b) = (energy(a).sqrt(), energy(b).sqrt());
             assert!((a - b).abs() < 1_500.0, "block {i}: {a:.0} became {b:.0}");
         }
+    }
+
+    #[test]
+    fn pieces_make_the_same_file_as_one_go() {
+        let mut samples = tone(48_000, 3.21);
+        samples.extend(vec![0i16; 50_000]);
+        samples.extend(tone(48_000, 2.0));
+        let whole = compress("pieces", &samples, 48_000);
+
+        let mut compressor = Compressor::new().unwrap();
+        let mut pieces = vec![];
+        for part in samples.chunks(31_007) {
+            pieces.push(compressor.push(part).unwrap().to_piece());
+        }
+        pieces.push(compressor.finish().unwrap().to_piece());
+        let mut joined = Packets::default();
+        for piece in &pieces {
+            joined.append(Packets::from_piece(piece).unwrap());
+        }
+        assert_eq!(joined.played() as usize, samples.len());
+        assert!(joined.file().unwrap() == whole);
+        assert_eq!(Packets::from_file(&whole).unwrap(), joined);
+        for cut in [0, 3, 9, 40, pieces[0].len() - 1] {
+            assert!(Packets::from_piece(&pieces[0][..cut]).is_none(), "{cut}");
+        }
+    }
+
+    #[test]
+    fn a_second_worker_continues_where_the_first_one_stopped() {
+        let first = tone(48_000, 6.0);
+        let second = [vec![0i16; 48_000], tone(48_000, 3.0)].concat();
+        // The first one dies: its last frames never become packets.
+        let mut joined = Compressor::new().unwrap().push(&first).unwrap();
+        let kept = joined.played() as usize;
+        assert!(
+            (6 * 48_000 - 5 * FRAME..6 * 48_000).contains(&kept),
+            "{kept}"
+        );
+        let mut compressor = Compressor::new().unwrap();
+        joined.append(compressor.push(&second).unwrap());
+        joined.append(compressor.finish().unwrap());
+        let lead = joined.skip as usize;
+        assert_eq!(joined.played() as usize, kept + lead + second.len());
+
+        let dir = std::env::temp_dir().join(format!("ring-compress-{}-two", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.m4a");
+        std::fs::write(&file, joined.file().unwrap()).unwrap();
+        to_wav(&file, &dir.join("a.wav")).unwrap();
+        let (_, played) = audio::parse_wav(&std::fs::read(dir.join("a.wav")).unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let loudest = |from: usize, to: usize| {
+            played[from..to]
+                .iter()
+                .map(|s| s.unsigned_abs())
+                .max()
+                .unwrap()
+        };
+        // No burst where the encoder changes, silence where it was silent, and the rest after it.
+        assert!(loudest(kept - 4_800, kept + 4_800) < 12_000);
+        assert!(loudest(kept + 9_600, kept + 43_200) < 300);
+        assert!(loudest(kept + 52_800, played.len()) > 7_000);
     }
 
     #[test]

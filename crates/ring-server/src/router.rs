@@ -1,31 +1,54 @@
-//! Routes, CORS, and the small public endpoints (`/healthz`, `/v1/meta`, the Interface guide,
-//! account lookup).
+//! Routes, CORS, and the small public endpoints (`/healthz`, `/readyz`, `/v1/meta`, the Interface
+//! guide, account lookup).
 
 use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderName, HeaderValue, Method, header};
+use axum::http::{
+    Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header,
+};
 use axum::middleware;
 use axum::routing::{delete, get, patch, post, put};
 use ring_proto::{AccountLookup, Health, Limits, Meta, RedirectUris};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::app::AppState;
 use crate::calls::api as calls;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::extract::Auth;
 use crate::{
     blocks, deletion, hooks, idempotency, media, realtime, recordings, sessions, settings, ting,
-    transcript, voicemail, web,
+    transcript, voicemail,
 };
 
+/// Smaller answers gain nothing from being compressed.
+const COMPRESS_ABOVE_BYTES: u16 = 1024;
+/// Postgres answers in milliseconds, or this copy is of no use right now.
+const READY_WITHIN: Duration = Duration::from_secs(2);
+
+/// What only ring-media and LiveKit may reach, on a port of its own (`RING_INTERNAL_BIND`).
+pub fn internal(app: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/readyz", get(ready))
+        .route("/internal/media", get(media::internal_media))
+        .route("/internal/livekit/webhook", post(hooks::livekit_webhook))
+        .fallback(|| async { ApiError::not_found("Route") })
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .with_state(app)
+}
+
+/// What everybody may reach.
 pub fn build(app: AppState) -> Router {
     let idempotent = || middleware::from_fn_with_state(app.clone(), idempotency::layer);
     let api = Router::new()
         .route("/healthz", get(health))
+        .route("/readyz", get(ready))
         .route("/v1/meta", get(meta))
         .route("/v1/interface.md", get(interface_guide))
         .route("/v1/auth/silicon", post(sessions::silicon_login))
@@ -117,10 +140,12 @@ pub fn build(app: AppState) -> Router {
         )
         .route("/v1/ws", get(realtime::ws))
         .route("/v1/accounts/webhook", post(hooks::accounts_webhook))
-        .route("/internal/media", get(media::internal_media))
-        .route("/internal/livekit/webhook", post(hooks::livekit_webhook))
-        .fallback(web::serve)
+        .fallback(|| async { ApiError::not_found("Route") })
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(
+            CompressionLayer::new()
+                .compress_when(SizeAbove::new(COMPRESS_ABOVE_BYTES).and(is_json)),
+        )
         .layer(cors(&app))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
@@ -131,6 +156,12 @@ pub fn build(app: AppState) -> Router {
             HeaderValue::from_static("nosniff"),
         ));
     api.with_state(app)
+}
+
+fn is_json(_: StatusCode, _: Version, headers: &HeaderMap, _: &Extensions) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|ty| ty.as_bytes().starts_with(b"application/json"))
 }
 
 fn cors(app: &AppState) -> CorsLayer {
@@ -158,12 +189,30 @@ fn cors(app: &AppState) -> CorsLayer {
             HeaderName::from_static(crate::extract::DEVICE_HEADER),
             HeaderName::from_static(ring_proto::SUPPORTS_HEADER),
         ])
-        .max_age(Duration::from_secs(600))
+        // A browser asks before most requests, because the site has another address than this server.
+        .max_age(Duration::from_secs(7200))
 }
 
+/// This process runs. Asks nobody else.
 async fn health() -> Json<Health> {
+    status("ok")
+}
+
+/// Whether this copy should get requests: Postgres answers, and it was not told to stop.
+async fn ready(State(app): State<AppState>) -> (StatusCode, Json<Health>) {
+    if app.stopping.is_cancelled() {
+        return (StatusCode::SERVICE_UNAVAILABLE, status("stopping"));
+    }
+    match tokio::time::timeout(READY_WITHIN, app.db.ready()).await {
+        Ok(Ok(true)) => (StatusCode::OK, status("ok")),
+        Ok(Ok(false)) => (StatusCode::SERVICE_UNAVAILABLE, status("not migrated")),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, status("no database")),
+    }
+}
+
+fn status(status: &str) -> Json<Health> {
     Json(Health {
-        status: "ok".into(),
+        status: status.into(),
         app: "ring".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     })
@@ -181,11 +230,14 @@ async fn interface_guide() -> impl axum::response::IntoResponse {
 }
 
 async fn meta(State(app): State<AppState>) -> Json<Meta> {
+    let silicon_video = async { media::silicon_video(&mut *app.db.conn().await?).await };
+    let silicon_video = silicon_video.await.unwrap_or(false);
     Json(Meta {
         app_id: app.config.accounts_app_id.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
         api_version: ring_proto::API_VERSION.into(),
-        accounts_url: app.config.accounts_url.clone(),
+        // Apps open the sign-in page on this one, so it is Accounts' pages, not its server.
+        accounts_url: app.accounts.pages_url().await,
         web_url: app.config.web_url.clone(),
         redirect_uris: RedirectUris {
             native: sessions::NATIVE_REDIRECT_URI.into(),
@@ -199,11 +251,7 @@ async fn meta(State(app): State<AppState>) -> Json<Meta> {
         webpush_public_key: app.config.vapid.as_ref().map(|v| v.public_key.clone()),
         features: ring_proto::features::ALL
             .into_iter()
-            .chain(
-                app.media
-                    .silicon_video()
-                    .then_some(ring_proto::features::SILICON_VIDEO),
-            )
+            .chain(silicon_video.then_some(ring_proto::features::SILICON_VIDEO))
             .map(String::from)
             .collect(),
     })
@@ -215,9 +263,9 @@ async fn account_lookup(
     Path(reference): Path<String>,
 ) -> ApiResult<Json<AccountLookup>> {
     let account = crate::accounts::resolve(&app, &reference).await?;
-    let on_ring = app
-        .db
-        .with(|c| crate::accounts::get_row(c, &account.uuid))?
+    let mut conn = app.db.conn().await?;
+    let on_ring = crate::accounts::get_row(&mut conn, &account.uuid)
+        .await?
         .is_some_and(|r| r.on_ring);
     Ok(Json(AccountLookup { account, on_ring }))
 }

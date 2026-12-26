@@ -4,18 +4,21 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use ring_proto::{
-    AudioStatus, EntryKind, Event, Page, Time, TranscriptEntry, TranscriptStatus, Voicemail,
+    AccountKind, AudioStatus, CallState, EntryKind, Event, Page, Time, TranscriptStatus, Voicemail,
     VoicemailPatch, VoicemailReason,
 };
-use rusqlite::{Connection, params, params_from_iter};
 use serde::Deserialize;
 use serde_json::json;
+use sqlx::FromRow;
 
 use crate::accounts;
 use crate::app::AppState;
 use crate::calls::api::{decode_cursor, encode_cursor, resolve_uuid};
-use crate::calls::enum_from;
+use crate::calls::{self, Effects, enum_from};
+use crate::db::{Conn, Result, exec, maybe, row, rows};
+use crate::deletion;
 use crate::error::{ApiError, ApiResult};
+use crate::events;
 use crate::extract::{ApiJson, ApiQuery, Auth};
 use crate::ting;
 use crate::util::{now_ms, time};
@@ -31,128 +34,159 @@ struct Row {
     recorded: bool,
 }
 
-const COLUMNS: &str = "voicemail_id, ringid, from_uuid, to_uuid, reason, decline_reason, created_at, duration_ms, audio_status, transcript, \
-     transcript_status, read, audio_key, delivered, deleted_at, text";
-
-fn row(conn: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    let from: String = r.get(2)?;
-    let to: String = r.get(3)?;
-    let reason: String = r.get(4)?;
-    let audio: String = r.get(8)?;
-    let transcript_status: String = r.get(10)?;
-    let text: Option<String> = r.get(15)?;
-    Ok(Row {
-        vm: Voicemail {
-            voicemail_id: r.get(0)?,
-            ringid: r.get(1)?,
-            from: accounts::get(conn, &from)?.unwrap_or_else(|| accounts::placeholder(&from)),
-            to: accounts::get(conn, &to)?.unwrap_or_else(|| accounts::placeholder(&to)),
-            reason: enum_from(&reason).unwrap_or(VoicemailReason::Missed),
-            decline_reason: r.get(5)?,
-            created_at: time(r.get(6)?),
-            duration_ms: r.get::<_, Option<i64>>(7)?.map(|d| d.max(0) as u64),
-            audio_status: enum_from(&audio).unwrap_or(AudioStatus::Failed),
-            transcript: r.get(9)?,
-            transcript_status: enum_from(&transcript_status).unwrap_or(TranscriptStatus::Pending),
-            read: r.get::<_, i64>(11)? != 0,
-            audio_url: None,
-        },
-        audio_key: r.get(12)?,
-        delivered: r.get::<_, i64>(13)? != 0,
-        deleted: r.get::<_, Option<i64>>(14)?.is_some(),
-        recorded: text.is_none(),
-    })
-}
-
-fn load_row(conn: &Connection, id: &str) -> rusqlite::Result<Option<Row>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM voicemails WHERE voicemail_id = ?1"
-    ))?;
-    let mut rows = stmt.query([id])?;
-    match rows.next()? {
-        Some(r) => Ok(Some(row(conn, r)?)),
-        None => Ok(None),
-    }
-}
-
-pub fn load(conn: &Connection, id: &str) -> rusqlite::Result<Option<Voicemail>> {
-    Ok(load_row(conn, id)?.map(|r| r.vm))
-}
-
-/// Marks a voicemail delivered and queues the Ting for a silicon recipient. In a transaction.
-pub fn deliver_tx(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
-    let Some(r) = load_row(conn, id)? else {
-        return Ok(false);
+macro_rules! select {
+    ($rest:literal) => {
+        concat!(
+            "SELECT voicemail_id, ringid, from_uuid, to_uuid, reason, decline_reason, created_at, duration_ms, audio_status, transcript,
+               transcript_status, read, audio_key, delivered, deleted_at, text FROM voicemails ",
+            $rest
+        )
     };
-    if r.delivered || r.deleted {
-        return Ok(false);
-    }
-    conn.execute(
-        "UPDATE voicemails SET delivered = 1 WHERE voicemail_id = ?1",
-        [id],
+}
+
+#[derive(FromRow)]
+struct Stored {
+    voicemail_id: String,
+    ringid: String,
+    from_uuid: String,
+    to_uuid: String,
+    reason: String,
+    decline_reason: Option<String>,
+    created_at: i64,
+    duration_ms: Option<i64>,
+    audio_status: String,
+    transcript: Option<String>,
+    transcript_status: String,
+    read: bool,
+    audio_key: Option<String>,
+    delivered: bool,
+    deleted_at: Option<i64>,
+    text: Option<String>,
+}
+
+async fn with_accounts(conn: &mut Conn, stored: Vec<Stored>) -> Result<Vec<Row>> {
+    let uuids: Vec<&str> = stored
+        .iter()
+        .flat_map(|r| [r.from_uuid.as_str(), r.to_uuid.as_str()])
+        .collect();
+    let accounts = accounts::load_many(conn, &uuids).await?;
+    let account = |uuid: &str| {
+        accounts
+            .get(uuid)
+            .cloned()
+            .unwrap_or_else(|| accounts::placeholder(uuid))
+    };
+    Ok(stored
+        .into_iter()
+        .map(|r| Row {
+            vm: Voicemail {
+                from: account(&r.from_uuid),
+                to: account(&r.to_uuid),
+                voicemail_id: r.voicemail_id,
+                ringid: r.ringid,
+                reason: enum_from(&r.reason).unwrap_or(VoicemailReason::Missed),
+                decline_reason: r.decline_reason,
+                created_at: time(r.created_at),
+                duration_ms: r.duration_ms.map(|d| d.max(0) as u64),
+                audio_status: enum_from(&r.audio_status).unwrap_or(AudioStatus::Failed),
+                transcript: r.transcript,
+                transcript_status: enum_from(&r.transcript_status)
+                    .unwrap_or(TranscriptStatus::Pending),
+                read: r.read,
+                audio_url: None,
+            },
+            audio_key: r.audio_key,
+            delivered: r.delivered,
+            deleted: r.deleted_at.is_some(),
+            recorded: r.text.is_none(),
+        })
+        .collect())
+}
+
+async fn load_row(conn: &mut Conn, id: &str) -> Result<Option<Row>> {
+    let stored: Option<Stored> = row!(conn, select!("WHERE voicemail_id = $1"), id)?;
+    let stored = stored.into_iter().collect();
+    Ok(with_accounts(conn, stored).await?.pop())
+}
+
+/// The same, kept as it is until the transaction ends.
+async fn lock_row(conn: &mut Conn, id: &str) -> Result<Option<Row>> {
+    exec!(
+        conn,
+        "SELECT 1 FROM voicemails WHERE voicemail_id = $1 FOR UPDATE",
+        id
     )?;
+    load_row(conn, id).await
+}
+
+pub async fn load(conn: &mut Conn, id: &str) -> Result<Option<Voicemail>> {
+    Ok(load_row(conn, id).await?.map(|r| r.vm))
+}
+
+/// Marks a voicemail delivered and queues the Ting for a silicon recipient, once.
+pub async fn deliver_tx(conn: &mut Conn, id: &str) -> Result<()> {
+    let delivered = exec!(
+        conn,
+        "UPDATE voicemails SET delivered = TRUE WHERE voicemail_id = $1 AND NOT delivered AND deleted_at IS NULL",
+        id
+    )?;
+    if delivered == 0 {
+        return Ok(());
+    }
+    let Some(vm) = load(conn, id).await? else {
+        return Ok(());
+    };
     let payload = json!({
         "voicemail_id": id,
-        "ringid": r.vm.ringid,
-        "from": r.vm.from,
-        "reason": r.vm.reason,
-        "transcript": r.vm.transcript,
+        "ringid": vm.ringid,
+        "from": vm.from,
+        "reason": vm.reason,
+        "transcript": vm.transcript,
     });
     ting::enqueue(
         conn,
-        &r.vm.to,
+        &vm.to,
         ting::types::VOICEMAIL_RECEIVED,
         &format!("voicemail:{id}"),
         payload,
         ting::PRIORITY_INCOMING,
     )
+    .await
 }
 
-/// Tells the recipient (and the sender) about a new or changed voicemail.
-pub fn announce(app: &AppState, id: &str, received: bool) {
-    let Ok(Some(vm)) = app.db.with(|c| load(c, id)) else {
-        return;
+/// Tells the recipient (and the sender) about a new or changed voicemail, when the transaction
+/// commits. Returns the voicemail when it should also be pushed to the recipient's devices then.
+pub async fn announce(conn: &mut Conn, id: &str, received: bool) -> Result<Option<Voicemail>> {
+    let Some(vm) = load(conn, id).await? else {
+        return Ok(None);
+    };
+    tell(conn, &vm, received).await?;
+    Ok((received && vm.to.kind == AccountKind::Carbon).then_some(vm))
+}
+
+async fn tell(conn: &mut Conn, vm: &Voicemail, received: bool) -> Result<()> {
+    let updated = Event::VoicemailUpdated {
+        voicemail: vm.clone(),
     };
     if received {
-        app.hub.send_account(
-            &vm.to.uuid,
-            &Event::VoicemailReceived {
-                voicemail: vm.clone(),
-            },
-        );
-        if vm.to.kind == ring_proto::AccountKind::Carbon {
-            crate::push::voicemail(app, &vm);
-        }
-        if sender_keeps(app, &vm) {
-            let from = vm.from.uuid.clone();
-            app.hub
-                .send_account(&from, &Event::VoicemailUpdated { voicemail: vm });
-        }
+        let event = Event::VoicemailReceived {
+            voicemail: vm.clone(),
+        };
+        events::send(conn, &vm.to.uuid, &event).await?;
     } else {
-        app.hub.send_account(
-            &vm.to.uuid,
-            &Event::VoicemailUpdated {
-                voicemail: vm.clone(),
-            },
-        );
-        if sender_keeps(app, &vm) {
-            let from = vm.from.uuid.clone();
-            app.hub
-                .send_account(&from, &Event::VoicemailUpdated { voicemail: vm });
-        }
+        events::send(conn, &vm.to.uuid, &updated).await?;
     }
+    // Not once the sender has deleted the Ring account it left this voicemail from.
+    let kept = accounts::ring_deleted_at(conn, &vm.from.uuid)
+        .await?
+        .is_none_or(|at| vm.created_at.millis() >= at);
+    if kept {
+        events::send(conn, &vm.from.uuid, &updated).await?;
+    }
+    Ok(())
 }
 
-/// False once the sender has deleted the Ring account it left this voicemail from.
-fn sender_keeps(app: &AppState, vm: &Voicemail) -> bool {
-    app.db
-        .with(|c| accounts::ring_deleted_at(c, &vm.from.uuid))
-        .ok()
-        .flatten()
-        .is_none_or(|at| vm.created_at.millis() >= at)
-}
-
-/// ring-media finished recording/transcribing or synthesising a voicemail.
+/// ring-media finished recording/transcribing or synthesising a voicemail. It may say so twice.
 pub async fn finished(
     app: &AppState,
     id: &str,
@@ -160,50 +194,7 @@ pub async fn finished(
     duration_ms: Option<u64>,
     transcript: Option<String>,
     error: Option<String>,
-) {
-    let transcript = transcript
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
-    // (announce as received?, None when nothing is announced; Ting queued; ringid; new entry)
-    type Done = (Option<bool>, bool, String, Option<TranscriptEntry>);
-    let mut gone = false;
-    let result = app.db.tx(|tx| -> rusqlite::Result<Option<Done>> {
-        let Some(r) = load_row(tx, id)? else {
-            gone = true;
-            return Ok(None);
-        };
-        if r.deleted || r.vm.audio_status == AudioStatus::Ready {
-            gone = r.deleted;
-            return Ok(None);
-        }
-        let empty = r.recorded && transcript.is_none() && duration_ms.is_none_or(|d| d < MIN_MESSAGE_MS);
-        if r.recorded && (empty || (s3_key.is_none() && transcript.is_none())) {
-            // A hang-up during the greeting leaves nothing worth delivering.
-            tx.execute("UPDATE voicemails SET deleted_at = ?2, audio_status = 'failed', transcript_status = 'failed' WHERE voicemail_id = ?1", params![id, now_ms()])?;
-            tx.execute("UPDATE calls SET voicemail_id = NULL WHERE ringid = ?1 AND voicemail_id = ?2", params![r.vm.ringid, id])?;
-            return Ok(Some((None, false, r.vm.ringid, None)));
-        }
-        let audio_status = if s3_key.is_some() { "ready" } else { "failed" };
-        let transcript_status = match (r.recorded, &transcript) {
-            (false, _) => "ready",
-            (true, Some(_)) => "ready",
-            (true, None) => "failed",
-        };
-        tx.execute(
-            "UPDATE voicemails SET audio_status = ?2, audio_key = COALESCE(?3, audio_key), duration_ms = COALESCE(?4, duration_ms),
-               transcript = CASE WHEN text IS NULL THEN ?5 ELSE transcript END, transcript_status = ?6 WHERE voicemail_id = ?1",
-            params![id, audio_status, s3_key, duration_ms.map(|d| d as i64), transcript, transcript_status],
-        )?;
-        let entry = if r.recorded {
-            let from = r.vm.from.clone();
-            Some(crate::transcript::append(tx, &r.vm.ringid, EntryKind::Voicemail, Some(&from), None, json!({"voicemail_id": id}), None)?)
-        } else {
-            None
-        };
-        let first = !r.delivered;
-        let queued = if first { deliver_tx(tx, id)? } else { false };
-        Ok(Some((Some(first), queued, r.vm.ringid, entry)))
-    });
+) -> ApiResult<()> {
     if let Some(error) = &error {
         tracing::warn!(
             voicemail_id = id,
@@ -211,65 +202,104 @@ pub async fn finished(
             "ring-media reported a voicemail problem"
         );
     }
-    // The voicemail was deleted (or its Ring account was) while the audio was uploading.
-    if gone && let Some(key) = s3_key.clone() {
-        crate::deletion::delete_stored(app, vec![key]);
-    }
-    match result {
-        Ok(Some((received, queued, ringid, entry))) => {
-            if queued {
-                app.ting.wake();
-            }
-            if let Some(entry) = entry {
-                let mut fx = crate::calls::Effects::default();
-                fx.entry(entry, None);
-                fx.apply(app, &ringid).await;
-            }
-            if let Some(first) = received {
-                announce(app, id, first);
-            }
-            let Ok(Some(data)) = app.db.with(|c| crate::calls::load(c, &ringid)) else {
-                return;
-            };
-            if data.call.state == ring_proto::CallState::Voicemail {
-                // ring-media stopped on its own (time limit reached): the message is complete.
-                crate::calls::engine::finish_voicemail(app, &ringid).await;
-            } else {
-                crate::calls::broadcast_call(
-                    app,
-                    &data,
-                    data.call.state == ring_proto::CallState::Ended,
-                );
-            }
+    let transcript = transcript
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let mut tx = app.db.begin().await?;
+    let ringid: Option<String> = maybe!(
+        tx,
+        "SELECT ringid FROM voicemails WHERE voicemail_id = $1",
+        id
+    )?;
+    // The call before the voicemail, as everything that changes both does.
+    let call = match &ringid {
+        Some(ringid) => calls::lock(&mut tx, ringid).await?,
+        None => None,
+    };
+    // Still in voicemail, ring-media stopped on its own (time limit reached): the message is
+    // complete, and the call ends with it.
+    let over = call
+        .as_ref()
+        .is_some_and(|c| c.call.state == CallState::Voicemail);
+    let found = lock_row(&mut tx, id).await?.filter(|r| !r.deleted);
+    let gone = found.is_none();
+    let new = found.filter(|r| r.vm.audio_status != AudioStatus::Ready);
+    let (Some(call), Some(r)) = (call, new) else {
+        // The voicemail was deleted (or its Ring account was) while the audio was uploading.
+        if gone && let Some(key) = s3_key {
+            deletion::delete_stored(&mut tx, vec![key]).await?;
         }
-        Ok(None) => {}
-        Err(e) => tracing::error!(error = %e, "could not store finished voicemail"),
+        tx.commit().await?;
+        // Said twice, because the first time did not get this far.
+        if over && let Some(ringid) = &ringid {
+            calls::engine::finish_voicemail(app, ringid).await?;
+        }
+        return Ok(());
+    };
+    let ringid = call.call.ringid.as_str();
+    let mut fx = Effects::default();
+    let empty =
+        r.recorded && transcript.is_none() && duration_ms.is_none_or(|d| d < MIN_MESSAGE_MS);
+    if empty || (r.recorded && s3_key.is_none() && transcript.is_none()) {
+        // A hang-up during the greeting leaves nothing worth delivering.
+        exec!(
+            tx,
+            "UPDATE voicemails SET deleted_at = $2, audio_status = 'failed', transcript_status = 'failed' WHERE voicemail_id = $1",
+            id,
+            now_ms()
+        )?;
+        exec!(
+            tx,
+            "UPDATE calls SET voicemail_id = NULL WHERE ringid = $1 AND voicemail_id = $2",
+            ringid,
+            id
+        )?;
+        deletion::delete_stored(&mut tx, s3_key.into_iter().collect()).await?;
+    } else {
+        let audio_status = if s3_key.is_some() { "ready" } else { "failed" };
+        let transcript_status = if r.recorded && transcript.is_none() {
+            "failed"
+        } else {
+            "ready"
+        };
+        exec!(
+            tx,
+            "UPDATE voicemails SET audio_status = $2, audio_key = COALESCE($3, audio_key), duration_ms = COALESCE($4, duration_ms),
+               transcript = CASE WHEN text IS NULL THEN $5 ELSE transcript END, transcript_status = $6 WHERE voicemail_id = $1",
+            id,
+            audio_status,
+            s3_key,
+            duration_ms.map(|d| d as i64),
+            transcript,
+            transcript_status
+        )?;
+        if r.recorded {
+            let entry = crate::transcript::append(
+                &mut tx,
+                ringid,
+                EntryKind::Voicemail,
+                Some(&r.vm.from),
+                None,
+                json!({"voicemail_id": id}),
+                None,
+            )
+            .await?;
+            fx.entry(entry, None);
+        }
+        if r.delivered {
+            announce(&mut tx, id, false).await?;
+        } else {
+            deliver_tx(&mut tx, id).await?;
+            fx.voicemail = Some(id.to_string());
+        }
     }
-}
-
-/// After a restart, asks ring-media again for text voicemails whose audio never arrived.
-pub fn resume_synthesis(app: &AppState) {
-    let pending: Vec<(String, String, String)> = app
-        .db
-        .with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT v.voicemail_id, v.text, COALESCE(s.voice, ?1) FROM voicemails v LEFT JOIN settings s ON s.account_uuid = v.from_uuid
-                 WHERE v.text IS NOT NULL AND v.audio_status = 'processing' AND v.deleted_at IS NULL",
-            )?;
-            let rows = stmt.query_map([ring_proto::DEFAULT_VOICE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            rows.collect()
-        })
-        .unwrap_or_default();
-    for (voicemail_id, text, voice) in pending {
-        let s3_key = crate::recordings::voicemail_key(app, &voicemail_id);
-        app.media
-            .send(ring_proto::internal::ToMedia::VoicemailSynthesize {
-                voicemail_id,
-                text,
-                voice,
-                s3_key,
-            });
+    fx.call_ended = call.call.state == CallState::Ended;
+    fx.call_updated = !over && !fx.call_ended;
+    fx.commit(app, tx, ringid).await?;
+    if over {
+        calls::engine::finish_voicemail(app, ringid).await?;
     }
+    Ok(())
 }
 
 // ---- HTTP -------------------------------------------------------------------------------------
@@ -306,55 +336,37 @@ pub async fn list(
     let since = parse_time("since", q.since.as_deref())?;
     let until = parse_time("until", q.until.as_deref())?;
     let cursor = decode_cursor(q.cursor.as_deref())?;
-    let mut sql = format!(
-        "SELECT {COLUMNS} FROM voicemails WHERE to_uuid = ? AND deleted_at IS NULL AND delivered = 1"
-    );
-    let mut args: Vec<rusqlite::types::Value> = vec![auth.uuid().to_string().into()];
-    if q.unread == Some(true) {
-        sql.push_str(" AND read = 0");
-    }
-    if let Some(from) = from {
-        sql.push_str(" AND from_uuid = ?");
-        args.push(from.into());
-    }
-    if let Some(since) = since {
-        sql.push_str(" AND created_at >= ?");
-        args.push(since.into());
-    }
-    if let Some(until) = until {
-        sql.push_str(" AND created_at < ?");
-        args.push(until.into());
-    }
-    if let Some((at, id)) = cursor {
-        sql.push_str(" AND (created_at < ? OR (created_at = ? AND voicemail_id < ?))");
-        args.push(at.into());
-        args.push(at.into());
-        args.push(id.into());
-    }
-    sql.push_str(" ORDER BY created_at DESC, voicemail_id DESC LIMIT ?");
-    args.push((limit + 1).into());
-    let (items, next) = app
-        .db
-        .with(|c| -> rusqlite::Result<(Vec<Voicemail>, Option<String>)> {
-            let mut stmt = c.prepare(&sql)?;
-            let mut rows = stmt.query(params_from_iter(args.iter()))?;
-            let mut items = Vec::new();
-            while let Some(r) = rows.next()? {
-                items.push(row(c, r)?.vm);
-            }
-            let next = if items.len() as i64 > limit {
-                items.truncate(limit as usize);
-                items
-                    .last()
-                    .map(|v| encode_cursor(v.created_at.millis(), &v.voicemail_id))
-            } else {
-                None
-            };
-            Ok((items, next))
-        })?;
+    let (before, before_id) = cursor.unzip();
+    let mut conn = app.db.conn().await?;
+    let mut stored: Vec<Stored> = rows!(
+        conn,
+        select!(
+            "WHERE to_uuid = $1 AND deleted_at IS NULL AND delivered AND (NOT $2 OR NOT read)
+               AND ($3::TEXT IS NULL OR from_uuid = $3)
+               AND ($4::BIGINT IS NULL OR created_at >= $4)
+               AND ($5::BIGINT IS NULL OR created_at < $5)
+               AND ($6::BIGINT IS NULL OR created_at < $6 OR (created_at = $6 AND voicemail_id < $7))
+             ORDER BY created_at DESC, voicemail_id DESC LIMIT $8"
+        ),
+        auth.uuid(),
+        q.unread == Some(true),
+        from,
+        since,
+        until,
+        before,
+        before_id,
+        limit + 1
+    )?;
+    let more = stored.len() as i64 > limit;
+    stored.truncate(limit as usize);
+    let next_cursor = stored
+        .last()
+        .filter(|_| more)
+        .map(|r| encode_cursor(r.created_at, &r.voicemail_id));
+    let items = with_accounts(&mut conn, stored).await?;
     Ok(Json(Page {
-        items,
-        next_cursor: next,
+        items: items.into_iter().map(|r| r.vm).collect(),
+        next_cursor,
     }))
 }
 
@@ -371,12 +383,12 @@ pub async fn get(
     auth: Auth,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Voicemail>> {
-    let (row, mine_since) = app.db.with(|c| {
-        Ok((
-            load_row(c, &id)?,
-            accounts::ring_deleted_at(c, auth.uuid())?.unwrap_or(0),
-        ))
-    })?;
+    let (row, mine_since) = {
+        let mut conn = app.db.conn().await?;
+        let row = load_row(&mut conn, &id).await?;
+        let deleted_at = accounts::ring_deleted_at(&mut conn, auth.uuid()).await?;
+        (row, deleted_at.unwrap_or(0))
+    };
     let r = row
         .filter(|r| visible(&auth, r, mine_since))
         .ok_or_else(|| ApiError::not_found("Voicemail"))?;
@@ -403,24 +415,18 @@ pub async fn patch(
     Path(id): Path<String>,
     ApiJson(patch): ApiJson<VoicemailPatch>,
 ) -> ApiResult<Json<Voicemail>> {
-    let r = app
-        .db
-        .with(|c| load_row(c, &id))?
-        .filter(|r| !r.deleted && r.delivered && r.vm.to.uuid == auth.account.uuid);
-    if r.is_none() {
-        return Err(ApiError::not_found("Voicemail"));
-    }
-    app.db.with(|c| {
-        c.execute(
-            "UPDATE voicemails SET read = ?2 WHERE voicemail_id = ?1",
-            params![id, patch.read as i64],
-        )
-    })?;
-    announce(&app, &id, false);
-    let vm = app
-        .db
-        .with(|c| load(c, &id))?
-        .ok_or_else(|| ApiError::not_found("Voicemail"))?;
+    let mut tx = app.db.begin().await?;
+    let changed = exec!(
+        tx,
+        "UPDATE voicemails SET read = $2 WHERE voicemail_id = $1 AND to_uuid = $3 AND delivered AND deleted_at IS NULL",
+        &id,
+        patch.read,
+        auth.uuid()
+    )?;
+    let vm = load(&mut tx, &id).await?.filter(|_| changed == 1);
+    let vm = vm.ok_or_else(|| ApiError::not_found("Voicemail"))?;
+    tell(&mut tx, &vm, false).await?;
+    tx.commit().await?;
     Ok(Json(vm))
 }
 
@@ -429,25 +435,30 @@ pub async fn delete(
     auth: Auth,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let r = app
-        .db
-        .with(|c| load_row(c, &id))?
+    let mut tx = app.db.begin().await?;
+    let r = lock_row(&mut tx, &id)
+        .await?
         .filter(|r| !r.deleted && r.delivered && r.vm.to.uuid == auth.account.uuid)
         .ok_or_else(|| ApiError::not_found("Voicemail"))?;
     // The row stays as a marker (the call still points at it); its words and audio go. The audio
     // is deleted from S3 durably, retried until it is gone.
-    app.db.tx(|tx| -> rusqlite::Result<()> {
-        tx.execute(
-            "UPDATE voicemails SET deleted_at = ?2, transcript = NULL, text = NULL, audio_key = NULL WHERE voicemail_id = ?1",
-            params![id, now_ms()],
-        )?;
-        // A silicon's notification carried the transcript.
-        tx.execute(
-            "DELETE FROM ting_outbox WHERE key = ?1",
-            [format!("voicemail:{id}")],
-        )?;
-        crate::deletion::queue_files(tx, r.audio_key.iter())
-    })?;
-    crate::deletion::flush_files(&app);
+    exec!(
+        tx,
+        "UPDATE voicemails SET deleted_at = $2, transcript = NULL, text = NULL, audio_key = NULL WHERE voicemail_id = $1",
+        &id,
+        now_ms()
+    )?;
+    // A silicon's notification carried the transcript.
+    exec!(
+        tx,
+        "DELETE FROM ting_outbox WHERE key = $1",
+        format!("voicemail:{id}")
+    )?;
+    // Without a key its audio is still being made: this is where it would be.
+    let audio = r
+        .audio_key
+        .unwrap_or_else(|| crate::recordings::voicemail_key(&app, true, &id));
+    deletion::delete_stored(&mut tx, vec![audio]).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1,7 +1,8 @@
 # Operating Silicon Ring
 
 This is the runbook for the production service: one Graviton host in us-west-1 that serves
-`ring.teamofsilicons.com` (web app) and `backend.ring.teamofsilicons.com` (API and media). Every
+`backend.ring.teamofsilicons.com` (API and media). The web app, `ring.teamofsilicons.com`, runs on
+Vercel (`web/README.md`) and never passes through the host. Every
 command runs from the repository root on an operator machine with AWS credentials for the account
 that owns the `silicon-ring` CloudFormation stack. Nothing here opens SSH: the host is administered
 through SSM only.
@@ -15,7 +16,7 @@ tokens or conversation text.
 |---|---|---|
 | Stack `silicon-ring` | `deploy/stack.yaml` | EC2 t4g.small (the template defaults to t4g.medium; AL2023 arm64, IMDSv2, encrypted gp3 30 GiB), Elastic IP 13.57.4.48, S3 bucket `silicon-ring-assets-smdjuu0paizr`, the instance role, the security group |
 | Runtime secret | Secrets Manager `silicon-ring/production` | One JSON object of environment variables, written by `deploy/secrets.py` |
-| `caddy.service` | `/etc/caddy/Caddyfile` (`deploy/Caddyfile`) | TLS on 80/443 (and HTTP/3 on udp/443), the static web export, `/v1/*` → ring-server, `/rtc*` → LiveKit, `/internal/*` blocked; admin API only on `/var/lib/caddy/admin.sock` (caddy user) |
+| `caddy.service` | `/etc/caddy/Caddyfile` (`deploy/Caddyfile`) | TLS on 80/443 (and HTTP/3 on udp/443), `/rtc*` → LiveKit, everything else → ring-server, `/internal/*` blocked; admin API only on `/var/lib/caddy/admin.sock` (caddy user) |
 | `ring-server.service` | 127.0.0.1:8765, `/etc/ring/server.env` | Control plane; SQLite at `/var/lib/ring/ring.sqlite3` |
 | `ring-media.service` | no listener, `/etc/ring/media.env` | Representatives, recorder, voicemail, Deepgram STT; working files in `/var/lib/ring/media` |
 | `livekit.service` | 127.0.0.1:7880, `/etc/livekit/livekit.yaml` (`deploy/livekit.yaml.tmpl`) | ICE 7881/tcp and 7882–7892/udp, TURN 3478/udp |
@@ -24,7 +25,7 @@ tokens or conversation text.
 Host layout:
 
 ```
-/opt/ring/releases/<id>/{bin,web,deploy,RELEASE.json}   one directory per release
+/opt/ring/releases/<id>/{bin,deploy,RELEASE.json}       one directory per release
 /opt/ring/current, /opt/ring/previous                   symlinks the units run from
 /opt/ring/tools/{caddy-2.11.7,livekit-1.13.10}/         pinned upstream binaries (sha256-checked)
 /etc/ring/{server,media}.env                            0600 root, rendered from the secret
@@ -46,8 +47,8 @@ application's objects under `production/`:
 
 - AWS CLI v2 with credentials for the account, region `us-west-1`.
 - Python 3.9 or newer.
-- For builds: Rust 1.98, colima (an arm64 docker host), Node 24+ for the web app, and
-  `cargo-zigbuild` and `cargo-xwin` for the CLI.
+- For builds: Rust 1.98, colima (an arm64 docker host), and `cargo-zigbuild` and `cargo-xwin` for
+  the CLI.
 - For platform steps: `silicon-apps`, `silicon-accounts` and `ting`, signed in as si:tos.
 
 ## Build a release
@@ -55,7 +56,6 @@ application's objects under `production/`:
 ```sh
 colima start                          # if it is not running
 scripts/build-linux-server.sh         # ring-server + ring-media for aarch64 AL2023 → dist/server/
-(cd web && npm ci && npm run build)   # static export → web/out/
 deploy/deploy.py package              # → dist/release/<id>.tar.gz and <id>.json
 ```
 
@@ -93,8 +93,7 @@ output. On the host the installer:
 6. restarts in dependency order: LiveKit (only when its binary or configuration changed, because a
    restart drops calls in progress), ring-server (until `/healthz` answers), ring-media (until it
    stays up without restarting), then Caddy (reloaded when only the Caddyfile changed);
-7. checks `https://backend.ring.teamofsilicons.com/healthz`, `https://ring.teamofsilicons.com/` and
-   `/v1/meta` against 127.0.0.1. A fresh host gets its certificates here, which can take a minute.
+7. checks `/healthz` and `/v1/meta` on `https://backend.ring.teamofsilicons.com` against 127.0.0.1. A fresh host gets its certificates here, which can take a minute.
 
 If any step fails, the installer puts back the previous release, configuration and database
 snapshot, restarts the services and exits non-zero; `deploy.py` prints the host's output and exits 1.
@@ -107,6 +106,11 @@ deploy/deploy.py rollback                    # to /opt/ring/previous
 deploy/deploy.py rollback --to <release id>  # to any release still on the host
 deploy/deploy.py rollback --restore-db       # also restore the snapshot taken before the current release
 ```
+
+A rollback renders the configuration from the secret as it is now. Releases up to 1.3.0 read other
+setting names (`RING_PUBLIC_URL`, `RING_WEB_URL` and others) and served the web app from the host, so
+going back to one also needs the secret's version from before the change, and `ring.` pointing at the
+host again.
 
 Without `--restore-db` the database stays as it is, which is right unless the release being rolled
 back changed the schema in a way the older one cannot read. Pre-deploy snapshots older than 35 days
@@ -258,11 +262,11 @@ deploy/secrets.py --apply             # write it
 
 | Key | Source |
 |---|---|
-| `RING_PUBLIC_URL`, `RING_WEB_URL`, `RING_ALLOWED_ORIGINS` | fixed: `https://backend.ring.teamofsilicons.com`, `https://ring.teamofsilicons.com`, `https://ring.teamofsilicons.com` |
-| `RING_LIVEKIT_URL`, `RING_LIVEKIT_PUBLIC_URL` | fixed: `http://127.0.0.1:7880`, `wss://backend.ring.teamofsilicons.com` |
-| `RING_ACCOUNTS_URL`, `RING_ACCOUNTS_APP_ID`, `RING_TING_URL` | fixed: `https://accounts.teamofsilicons.com`, `ring`, `https://backend.ting.teamofsilicons.com` |
+| `SILICON_RING_BACKEND_URL`, `SILICON_RING_URL` | fixed: `https://backend.ring.teamofsilicons.com`, `https://ring.teamofsilicons.com` |
+| `RING_LIVEKIT_URL` | fixed: `http://127.0.0.1:7880`. Clients connect to it through `SILICON_RING_BACKEND_URL` |
+| `RING_ACCOUNTS_APP_ID` | fixed: `ring`. Accounts and Ting are at their defaults (`crates/ring-proto/src/endpoints.rs`); `SILICON_ACCOUNTS_BACKEND_URL` and `SILICON_TING_BACKEND_URL` change them |
 | `RING_S3_BUCKET`, `RING_S3_PREFIX`, `AWS_REGION` | fixed: `silicon-ring-assets-smdjuu0paizr`, `production/`, `us-west-1` |
-| `RING_VAPID_SUBJECT`, `RUST_LOG` | fixed: `https://ring.teamofsilicons.com`, `info` |
+| `RUST_LOG` | fixed: `info` |
 | `RING_LIVEKIT_API_KEY`, `RING_LIVEKIT_API_SECRET`, `RING_MEDIA_SECRET`, `RING_ENCRYPTION_KEY` | generated on the first 1.0 write, then kept |
 | `RING_ACCOUNTS_APP_SECRET` | `secrets/platform/ring-app.private.json` (`app_secret`) |
 | `RING_ACCOUNTS_WEBHOOK_SECRET` | the `whsec_…` value in `secrets/platform/accounts-webhook.private.json` (saved `silicon-apps webhook ring set\|rotate --json` output); kept from the current secret when that file is absent |
@@ -412,8 +416,8 @@ case run `deploy/deploy.py backup` first, then after the update, once the instan
 `aws ssm describe-instance-information`, run `deploy/deploy.py release --restore-backup s3://…`.
 
 The bucket and the Elastic IP are kept across replacement (`DeletionPolicy: Retain` on the bucket;
-the EIP association moves to the new instance), so DNS (Namecheap: `ring.` and `backend.ring.` →
-13.57.4.48) never changes.
+the EIP association moves to the new instance), so DNS (Namecheap: `backend.ring.` → 13.57.4.48)
+never changes.
 
 ## Moving to 1.0 (one time)
 
@@ -425,12 +429,12 @@ The pre-1.0 host is an x86_64 t3.small with a different secret and layout. In or
    backup is for the record).
 4. `deploy/deploy.py stack`, check that `Instance` is replaced and `Assets`/`Address` are not, then
    `--execute`.
-5. Wait for SSM, then `deploy/deploy.py release` with a fresh `dist/server` and `web/out`.
+5. Wait for SSM, then `deploy/deploy.py release` with a fresh `dist/server`.
 6. `deploy/ting-types.py --apply --retire`.
 7. Smoke test:
    ```sh
    curl -fsS https://backend.ring.teamofsilicons.com/healthz
-   curl -fsS https://ring.teamofsilicons.com/v1/meta
+   curl -fsS https://backend.ring.teamofsilicons.com/v1/meta
    silicon-accounts login --app ring -q | ring login --slt-stdin
    ring login status --json && ring call init c:<you> --start "Hello from Ring 1.0."
    ```

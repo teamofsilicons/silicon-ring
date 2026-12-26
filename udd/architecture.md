@@ -5,10 +5,7 @@
 ```
                     ┌──────────────────── EC2 (us-west-1, Elastic IP 13.57.4.48) ────────────────────┐
  carbons ─HTTPS/WSS─►  Caddy :443                                                                     │
- (native/web)       │   ring.teamofsilicons.com          /v1/*,/v1/ws → ring-server :8765           │
-                    │                                    /rtc*        → livekit-server :7880         │
-                    │                                    *            → static web export            │
-                    │   backend.ring.teamofsilicons.com  /rtc*        → livekit-server :7880         │
+ (native/web)       │   backend.ring.teamofsilicons.com  /rtc*        → livekit-server :7880         │
                     │                                    *            → ring-server :8765            │
  carbons ─UDP/TCP──►  livekit-server  7881/tcp (ICE-TCP), 7882-7892/udp (ICE), 3478/udp (TURN)        │
  silicons ─HTTPS───►│                                                                                 │
@@ -18,6 +15,8 @@
                     │                                                           │  voicemail player   │
                     │                                                           │  Deepgram STT       │
                     └───────────────────────────────────────────────────────────┴─────────────────────┘
+   Vercel      → ring.teamofsilicons.com: the web app's pages only. The browser calls
+                 backend.ring.teamofsilicons.com itself; the backend serves no pages
    ring-server → Silicon Accounts (sign-in, lookups, proofs), Ting (silicon notifications),
                  APNs (VoIP + alert), FCM v1, Web Push (VAPID)
    ring-media  → LiveKit (as server participants), OpenAI GPT-Live, Deepgram, S3
@@ -82,7 +81,7 @@ A single binary pinned to v1.13.10, run by systemd with no Redis. Its configurat
 | Android | Kotlin + Jetpack Compose (`android/`) | LiveKit Android 2.29.0 | FCM high-priority data → core-telecom + CallStyle full-screen notification |
 | Windows | WinUI 3, C# (`windows/`) | `ring-ffi.dll` (Rust, LiveKit `PlatformAudio`: WASAPI + AEC3) | Tray process at login with a persistent WebSocket; IncomingCall toast plus a ringing window |
 | Linux | GTK4/libadwaita, Rust (`linux/`) | `ring-core` media (LiveKit `PlatformAudio`: Pulse/ALSA + AEC3) | Autostart background process with a persistent WebSocket; portal `call.incoming` notification plus a ringing window |
-| Web | Next.js 16 static export + Silicon UI (`web/`) | `livekit-client` 2.22.4 | WebSocket while open; Web Push (VAPID) service worker when closed |
+| Web | Next.js 16 on Vercel + Silicon UI (`web/`) | `livekit-client` 2.22.4 | WebSocket while open; Web Push (VAPID) service worker when closed |
 | CLI (silicons) | Rust (`crates/ring-cli`) | none (the representative speaks on the server) | Ting (`ring.callIncoming`) to the silicon's local webhook |
 
 Every client publishes one mono microphone track to the same spec: platform echo cancellation, noise suppression and gain control on, capture at 48 kHz where the platform allows it (Bluetooth HFP runs at 16 kHz), and Opus at up to 32 kbps with DTX off (so quiet word onsets are never dropped) and RED on (redundant frames against uplink loss).
@@ -166,9 +165,10 @@ Measured on production in December 2026 (one t4g.small in us-west-1, 1.2.0) and 
 ## Identity and security
 - Every record is keyed by the Silicon Accounts **uuid**. `c:`/`si:` ids are for display and lookup only, because they can change. The Accounts webhook keeps ids, names and photos current.
 - Ring sessions are opaque tokens (`rst_…`, stored only as SHA-256 hashes). Each session is one device.
-  - The Accounts refresh token is stored encrypted with AES-256-GCM (`RING_ENCRYPTION_KEY`). It is introspected without rotation when a WebSocket connects and every 10 minutes.
+  - The Accounts refresh token is stored encrypted with AES-256-GCM (`RING_ENCRYPTION_KEY`). It is introspected without rotation when a WebSocket connects and every 10 minutes, and once an hour without one.
   - It is refreshed (under a per-session lock) only when an access token is needed to mint a Ting registration proof.
-- The web app uses an HttpOnly `ring_session` cookie, and mutations require the `X-Ring-Client` header (CSRF).
+- The web app uses an HttpOnly `ring_session` cookie that belongs to `backend.ring.teamofsilicons.com` alone. The server accepts it only from pages on `ring.teamofsilicons.com` (exact CORS origin, checked on the WebSocket too), and mutations require the `X-Ring-Client` header (CSRF).
+- Sessions are tied to the Accounts server that issued them; see [accounts.md](accounts.md#addresses).
 - **Account deletion** (`DELETE /v1/me`, or Accounts' `account.deleted`) is first recorded in `pending_deletions` (for the webhook, in the same transaction that marks the event handled). It then runs under a per-account lock: the account leaves its live calls, its sessions are revoked, then one transaction deletes its own data and every call of its that nobody else still has (someone else has a call if they can see it, which the target of a `hidden` invitation cannot, have Ring settings, and have not deleted their own Ring account since), records the S3 keys of their audio in `pending_files`, and removes the `pending_deletions` row. A worker retries pending deletions and S3 deletes at startup and every minute (backoff 1, 2, 4 … minutes, at most an hour). While a deletion is pending, the transactions that create a session, a call, an acceptance or an invitation for that account refuse, so the deletion's scan of live calls cannot miss one. So does a settings change, during the deletion or after it, because a settings row is what marks the account as using Ring again. A request that only changes the account's other rows (a device's push tokens, for example) and was already in flight when its session was revoked can still commit after the deletion. A recording or voicemail that finishes uploading for a call or voicemail that is already gone is queued for deletion when ring-media reports it, and so is the audio of a deleted voicemail. The account's row stays as a tombstone (`on_ring = 0`, `ring_deleted_at`) with its revoked, unnamed sessions, so a repeated request is recognised and calls created before `ring_deleted_at` are never shown to it again, even after it signs in anew; the other people on a kept call still see its name and photo.
 - The LiveKit API secret, Accounts app secret, Ting proofs, APNs/FCM keys and the OpenAI/Deepgram keys exist only on the server.
 - Ring collects and sends no telemetry. Logs are local (`RUST_LOG`) and never contain tokens or conversation text.
@@ -177,4 +177,5 @@ Measured on production in December 2026 (one t4g.small in us-west-1, 1.2.0) and 
 - CloudFormation stack `silicon-ring` (us-west-1): EC2 t4g.small (arm64, AL2023), Elastic IP `13.57.4.48`, S3 bucket `silicon-ring-assets-smdjuu0paizr`, Secrets Manager `silicon-ring/production`, SSM-only administration with no SSH.
 - systemd units: `caddy`, `livekit`, `ring-server`, `ring-media`.
 - Releases are tarballs in S3 (`releases/<version>-<sha>.tar.gz`). `deploy/deploy.py` installs them over SSM, with a health check and rollback.
-- DNS (Namecheap) is unchanged: `ring.` and `backend.ring.` both point to the Elastic IP.
+- DNS (Namecheap): `backend.ring.` points to the Elastic IP, `ring.` to Vercel, which builds the web app from `web/`.
+- Each part keeps its addresses in one file and reads them at run time; see Addresses in the [README](../README.md#addresses).

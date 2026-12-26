@@ -1,0 +1,197 @@
+# What Ring needs to run in pods, in the format of our pod standard. The values for production live
+# in the infrastructure repo. How the three programs work together: deploy/pods/README.md.
+#
+# THE THREE PROGRAMS STOP DIFFERENTLY:
+#
+#   ring-server          one copy. An update stops the old one first, then starts the new one. It
+#   (the main program)   gets 30 seconds. Apps connect again; calls go on without it meanwhile.
+#   livekit, media       never stop_first: the new copies start beside the old ones. The old ones
+#   (under `workers`)    get 18000 seconds, because people are talking on them.
+#
+# So `update`, `scale` and `stop_seconds` at the top level are only ring-server's, and each worker
+# has its own.
+name: ring
+group: app
+host: backend.ring.teamofsilicons.com
+serve: ["/ring-server", "serve"]
+migrate: ["/ring-server", "migrate"]
+port: 8080
+inner_ports: [8081]                       # only for Ring's own pods, as ring:8081: ring-media's socket
+                                          # and LiveKit's webhook
+paths: [{ path: /rtc, worker: livekit, port: 7880 }]
+
+needs:
+  postgres: true
+  valkey: true                            # only LiveKit uses it; it must stay up while calls run
+  files:
+    - name: audio
+      holds: Recordings of calls, voicemail and greetings
+      env: RING_S3_BUCKET
+      browser: true                       # people play and download audio with signed links
+      # What each program does under the prefix in RING_S3_PREFIX. The role is written from this.
+      #
+      #              ring-server            ring-media                 ring-move-data
+      #   calls/     read, restore, delete  read, write                -
+      #   pieces/    list, delete           read, write, list, delete  -
+      #   voicemail/ read, delete           read, write                -
+      #   playback/  read, delete           write                      -
+      #   recordings/ read, delete          read                       -
+      #   greetings/ -                      read, write, list, delete  -
+      #   kept/      -                      -                          read, write
+      #
+      # All three also need s3:ListBucket on the whole bucket, without a condition on the prefix:
+      # without it S3 answers "forbidden" instead of "not found" for a file that is not there, and
+      # that would look like missing rights. The bucket's own rules stay as they are today: calls/
+      # goes into the archive class after a day, playback/ expires after a day. No other prefix may
+      # be archived, and pieces/, voicemail/ and kept/ must never expire: a piece can be the only
+      # copy of what was said.
+  udp: ["7882-7892", 3478]                # LiveKit: sound and video, and TURN
+  tcp: [7881]                             # LiveKit: sound and video where UDP is blocked
+  # These go straight from people's devices to the server that has their call, not through the load
+  # balancer. LiveKit tells the devices that server's own public address, which it finds out itself
+  # when it starts (deploy/pods/livekit.yaml).
+
+workers:
+  # Sound and video between the people on a call. It gets ports of the call server with the same
+  # numbers (needs.udp and needs.tcp), so there is one copy per call server. A call stays on the copy
+  # it started on.
+  - name: livekit
+    command: ["/livekit-server", "--config", "/etc/livekit.yaml"]
+    calls_server: true
+    public_ports: true
+    inner_ports: [7880]                   # for Ring's own pods, as ring-livekit:7880
+    update: start_first                   # NEVER stop_first: that would end every running call
+    size: { cpu: 1000m, memory: 512Mi, memory_limit: 2Gi, tmp: 16Mi }
+    scale: { min: 1, max: 1 }             # per call server: one server normally, two during an update
+    # It has no /healthz on 8080. Port 7880 answers "OK" at /, but not while Valkey is away, although
+    # its calls go on then. So a failed answer must never stop it; a check that the port is open is
+    # enough.
+    health: false
+    # Approved by the co-CTO, although the general limit is 660: after SIGTERM it takes no new calls
+    # and ends when its last call does. Nobody waits for that; new copies take over at once.
+    stop_seconds: 18000
+    secrets:
+      LIVEKIT_KEYS: RING_LIVEKIT_KEYS     # "key: secret", the same pair as the two below
+      LIVEKIT_WEBHOOK_API_KEY: RING_LIVEKIT_API_KEY
+      LIVEKIT_REDIS_PASSWORD: RING_VALKEY_PASSWORD
+
+  # Silicons' voices on calls, recordings, voicemail and speech-to-text. It runs on the call servers
+  # too, close to the sound, and LiveKit comes first when the processor is short: LiveKit's larger
+  # `cpu` gives it the larger share. It reaches LiveKit over the private address, also on the other
+  # call server.
+  - name: media
+    command: ["/ring-media"]
+    calls_server: true
+    update: start_first                   # NEVER stop_first: silicons would fall silent in their calls
+    # tmp: a WAV of a whole call is made there when an app cannot play Opus or an old recording is
+    # compressed, one at a time: 345 MB for an hour, 1.7 GB for five.
+    size: { cpu: 500m, memory: 256Mi, memory_limit: 2Gi, tmp: 4Gi }
+    scale: { min: 1, max: 4, cpu_percent: 60 }
+    health: true
+    stop_seconds: 18000                   # approved like LiveKit's; RING_MEDIA_DRAIN_SECONDS is shorter
+    secrets:
+      RING_MEDIA_SECRET: RING_MEDIA_SECRET
+      OPENAI_API_KEY: OPENAI_API_KEY
+      DEEPGRAM_API_KEY: DEEPGRAM_API_KEY
+
+env:
+  RUST_LOG: What is logged, default info
+  RING_BIND: Where ring-server's public port listens, default 0.0.0.0:8080
+  RING_INTERNAL_BIND: Where its port for our own pods listens, default 0.0.0.0:8081
+  RING_WORKER_THREADS: How many threads run ring-server, default 2
+  RING_DATABASE_CONNECTIONS: How many connections it opens to Postgres, default 5
+  SILICON_RING_BACKEND_URL: Ring's own address, where web sign-in returns to
+  SILICON_RING_URL: The site people open; its pages may call the server from the browser
+  # Always Accounts' public address, never one inside the cluster: Ring remembers which Accounts a
+  # sign-in came from, and `migrate` with another address signs everybody out (until it is put back).
+  SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers, https://backend.accounts.teamofsilicons.com
+  SILICON_ACCOUNTS_URL: Accounts' sign-in page, only when Accounts does not name it itself
+  SILICON_TING_BACKEND_URL: Where Ting answers
+  RING_ALLOWED_ORIGINS: More websites whose pages may call the server, separated by commas
+  RING_ACCOUNTS_APP_ID: Ring's app at Accounts, default ring
+  RING_APNS_KEY_ID: Apple push, the key's id
+  RING_APNS_TEAM_ID: Apple push, the team's id
+  RING_APNS_BUNDLE_ID: Apple push, the app's id
+  RING_VAPID_PUBLIC_KEY: Web push, the public key
+  RING_VAPID_SUBJECT: Web push, whom a push service can write to, default the site's address
+  RING_S3_PREFIX: What every key in the bucket begins with, such as production/
+  AWS_REGION: Region of the bucket
+  # ring-server and ring-media
+  RING_LIVEKIT_URL: LiveKit inside the cluster, port 7880 of any copy, such as http://ring-livekit:7880
+  # ring-server
+  RING_LIVEKIT_PUBLIC_URL: Where devices open their connection to LiveKit, default Ring's own address
+  # ring-media
+  RING_MEDIA_SERVER_URL: ring-server's inner port, ws://ring:8081/internal/media
+  RING_GPT_LIVE_MODEL: The model silicons speak with, default gpt-live-1.2
+  RING_DELEGATION_MODEL: The model it hands questions to, default gpt-6.1-terra
+  RING_MEDIA_DRAIN_SECONDS: How long its calls may go on after SIGTERM, default 17700
+  RING_MEDIA_SCRATCH_DIR: Scratch files of a single task, default ring-media in /tmp
+  RING_MEDIA_HEALTH_BIND: Where /healthz and /readyz answer, default 0.0.0.0:8080
+  # LiveKit, which reads these besides /etc/livekit.yaml. That file expects ring-server's inner port
+  # at http://ring:8081.
+  NODE_IP: The call server's public address, only with LIVEKIT_RTC_USE_EXTERNAL_IP=false
+  LIVEKIT_RTC_USE_EXTERNAL_IP: false when NODE_IP gives the address, else LiveKit asks STUN servers for it
+  LIVEKIT_REDIS_ADDRESS: Valkey as host:port
+  LIVEKIT_REDIS_USE_TLS: Whether Valkey wants TLS, true or false
+  LIVEKIT_REDIS_USERNAME: The user at Valkey
+
+secrets:
+  - DATABASE_URL
+  - RING_ENCRYPTION_KEY                   # seals Accounts' refresh tokens; a new one signs everybody out
+  - RING_ACCOUNTS_APP_SECRET
+  - RING_ACCOUNTS_WEBHOOK_SECRET
+  - RING_LIVEKIT_API_KEY
+  - RING_LIVEKIT_API_SECRET
+  - RING_MEDIA_SECRET                     # shared by ring-server and ring-media
+  - RING_APNS_KEY_BASE64
+  - RING_FCM_SERVICE_ACCOUNT_BASE64
+  - RING_VAPID_PRIVATE_KEY
+
+optional:
+  - RUST_LOG
+  - RING_BIND
+  - RING_INTERNAL_BIND
+  - RING_WORKER_THREADS
+  - RING_DATABASE_CONNECTIONS
+  - SILICON_ACCOUNTS_URL
+  - RING_ALLOWED_ORIGINS
+  - RING_ACCOUNTS_APP_ID
+  - RING_VAPID_SUBJECT
+  - RING_LIVEKIT_PUBLIC_URL
+  - RING_GPT_LIVE_MODEL
+  - RING_DELEGATION_MODEL
+  - RING_MEDIA_DRAIN_SECONDS
+  - RING_MEDIA_SCRATCH_DIR
+  - RING_MEDIA_HEALTH_BIND
+  - NODE_IP
+  - LIVEKIT_RTC_USE_EXTERNAL_IP
+  - LIVEKIT_REDIS_USE_TLS
+  - LIVEKIT_REDIS_USERNAME
+  - RING_VALKEY_PASSWORD
+  # Push. Leave these seven out in practice, so that nobody's phone rings: without them ring-server
+  # sends none, but it does not start with a made-up key.
+  - RING_APNS_KEY_BASE64
+  - RING_APNS_KEY_ID
+  - RING_APNS_TEAM_ID
+  - RING_APNS_BUNDLE_ID
+  - RING_FCM_SERVICE_ACCOUNT_BASE64
+  - RING_VAPID_PRIVATE_KEY
+  - RING_VAPID_PUBLIC_KEY
+
+# In practice nothing may cost money. Any value will do.
+practice_stand_ins:
+  - OPENAI_API_KEY
+  - DEEPGRAM_API_KEY
+
+calls: [accounts, ting]
+
+# From here on: ring-server only.
+update: stop_first                        # ring-server only. Never two copies of it at the same time
+scale: { min: 1, max: 1 }                 # ring-server only
+stop_seconds: 30                          # ring-server only
+size: { cpu: 100m, memory: 128Mi, memory_limit: 256Mi, tmp: 16Mi }
+live_connections: true                    # apps keep a WebSocket open
+max_request_mb: 2
+max_request_seconds: 30
+
+data_today: sqlite                        # and some audio files; `ring-move-data` copies both

@@ -217,12 +217,18 @@ impl LiveKit {
 
     /// Whether `identity` is connected to `room` right now; `None` when LiveKit could not say.
     pub async fn has_participant(&self, room: &str, identity: &str) -> Option<bool> {
+        let present = self.participants(room).await?;
+        Some(present.iter().any(|i| i == identity))
+    }
+
+    /// The identities connected to `room` right now; `None` when LiveKit could not say.
+    pub async fn participants(&self, room: &str) -> Option<Vec<String>> {
         match self.rooms.list_participants(room).await {
-            Ok(participants) => Some(participants.iter().any(|p| p.identity == identity)),
+            Ok(participants) => Some(participants.into_iter().map(|p| p.identity).collect()),
             Err(error) => {
                 let error = error.to_string();
                 if error.contains("not_found") || error.contains("404") {
-                    Some(false)
+                    Some(vec![])
                 } else {
                     tracing::warn!(%error, "could not list LiveKit participants");
                     None

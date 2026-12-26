@@ -2,7 +2,7 @@ export type Appearance = 'system' | 'light' | 'dark';
 
 export const THEME_KEY = 'ring.theme';
 
-/** Runs before first paint (inlined in the root layout, and pinned by hash in the page's CSP). Keep it ES5. */
+/** Runs before first paint (inlined in the root layout with the page's CSP nonce). Keep it ES5. */
 export const themeBootScript = `try{var t=localStorage.getItem('${THEME_KEY}');var d=t==='dark'||(t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.dataset.theme=d?'dark':'light'}catch(e){}`;
 
 export function readAppearance(): Appearance {

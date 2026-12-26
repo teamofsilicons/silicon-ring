@@ -1,7 +1,5 @@
 //! HTTP handlers for `/v1/calls…` and `/v1/people/recent`.
 
-use std::collections::HashMap;
-
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -11,12 +9,12 @@ use ring_proto::{
     InviteToCall, InvitedCall, Items, LeaveVoicemail, OfferHandoff, OfferedHandoff, Page,
     RecentPerson, SilenceCall, Time, Voicemail,
 };
-use rusqlite::params_from_iter;
 use serde::Deserialize;
 
-use super::{engine, handoff, load, render};
+use super::{engine, handoff, load_many, render};
 use crate::accounts;
 use crate::app::AppState;
+use crate::db::rows;
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, ApiQuery, Auth, JsonOrEmpty};
 use crate::util::time;
@@ -131,12 +129,9 @@ pub async fn get(
     auth: Auth,
     Path(ringid): Path<String>,
 ) -> ApiResult<Json<Call>> {
-    let (data, call) = super::load_rendered(&app, &ringid, auth.uuid())?
-        .ok_or_else(|| ApiError::not_found("Call"))?;
-    if !data.can_view(auth.uuid()) {
-        return Err(ApiError::not_participant());
-    }
-    Ok(Json(call))
+    let mut conn = app.db.conn().await?;
+    let data = engine::load_for(&mut conn, &ringid, auth.uuid()).await?;
+    Ok(Json(render(&data, auth.uuid())))
 }
 
 #[derive(Deserialize)]
@@ -189,9 +184,11 @@ pub async fn resolve_uuid(app: &AppState, reference: &str) -> ApiResult<String> 
     if !(normalized.starts_with("c:") || normalized.starts_with("si:")) {
         return Ok(normalized);
     }
-    if let Some(row) = app.db.with(|c| accounts::find_by_id(c, &normalized))? {
+    let mut conn = app.db.conn().await?;
+    if let Some(row) = accounts::find_by_id(&mut conn, &normalized).await? {
         return Ok(row.account.uuid);
     }
+    drop(conn);
     Ok(accounts::resolve(app, &normalized).await?.uuid)
 }
 
@@ -211,9 +208,10 @@ pub async fn list(
             })
             .collect::<ApiResult<_>>()?,
     };
-    let direction = match q.direction.as_deref() {
+    let outgoing = match q.direction.as_deref() {
         None | Some("") | Some("all") => None,
-        Some(d @ ("incoming" | "outgoing")) => Some(d.to_string()),
+        Some("outgoing") => Some(true),
+        Some("incoming") => Some(false),
         Some(_) => {
             return Err(ApiError::invalid(
                 "direction must be incoming, outgoing or all.",
@@ -228,82 +226,52 @@ pub async fn list(
     let until = parse_time("until", q.until.as_deref())?;
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let cursor = decode_cursor(q.cursor.as_deref())?;
-    let viewer = auth.uuid().to_string();
+    let viewer = auth.uuid();
+    let mut conn = app.db.conn().await?;
     // Calls from before the viewer deleted a previous Ring account are not theirs.
-    let mine_since = app
-        .db
-        .with(|c| accounts::ring_deleted_at(c, &viewer))?
+    let mine_since = accounts::ring_deleted_at(&mut conn, viewer)
+        .await?
         .unwrap_or(0);
-
-    let mut sql = String::from(
-        "SELECT ringid, created_at FROM calls c WHERE (c.ringid IN (SELECT ringid FROM participants WHERE account_uuid = ?1)
-           OR c.ringid IN (SELECT ringid FROM invitations WHERE to_uuid = ?1 AND hidden = 0)) AND c.created_at >= ?2",
-    );
-    let mut args: Vec<rusqlite::types::Value> = vec![viewer.clone().into(), mine_since.into()];
-    if !states.is_empty() {
-        sql.push_str(&format!(
-            " AND c.state IN ({})",
-            vec!["?"; states.len()].join(",")
-        ));
-        args.extend(states.iter().cloned().map(Into::into));
-    }
-    match direction.as_deref() {
-        Some("outgoing") => {
-            sql.push_str(" AND c.created_by = ?1");
-        }
-        Some("incoming") => {
-            sql.push_str(" AND c.created_by != ?1");
-        }
-        _ => {}
-    }
-    if let Some(with) = with {
-        sql.push_str(" AND (c.ringid IN (SELECT ringid FROM participants WHERE account_uuid = ?) OR c.ringid IN (SELECT ringid FROM invitations WHERE to_uuid = ?))");
-        args.push(with.clone().into());
-        args.push(with.into());
-    }
-    if let Some(since) = since {
-        sql.push_str(" AND c.created_at >= ?");
-        args.push(since.into());
-    }
-    if let Some(until) = until {
-        sql.push_str(" AND c.created_at < ?");
-        args.push(until.into());
-    }
-    if let Some((at, id)) = &cursor {
-        sql.push_str(" AND (c.created_at < ? OR (c.created_at = ? AND c.ringid < ?))");
-        args.push((*at).into());
-        args.push((*at).into());
-        args.push(id.clone().into());
-    }
-    sql.push_str(" ORDER BY c.created_at DESC, c.ringid DESC LIMIT ?");
-    args.push((limit + 1).into());
-
-    let (items, next) = app
-        .db
-        .with(|c| -> rusqlite::Result<(Vec<Call>, Option<String>)> {
-            let mut stmt = c.prepare(&sql)?;
-            let mut rows: Vec<(String, i64)> = stmt
-                .query_map(params_from_iter(args.iter()), |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            let next = if rows.len() as i64 > limit {
-                rows.truncate(limit as usize);
-                rows.last().map(|(id, at)| encode_cursor(*at, id))
-            } else {
-                None
-            };
-            let mut items = Vec::with_capacity(rows.len());
-            for (ringid, _) in rows {
-                if let Some(data) = load(c, &ringid)? {
-                    items.push(render(c, &data, &viewer)?);
-                }
-            }
-            Ok((items, next))
-        })?;
+    let (before, before_id) = match &cursor {
+        Some((at, id)) => (Some(*at), Some(id.as_str())),
+        None => (None, None),
+    };
+    let mut found: Vec<(String, i64)> = rows!(
+        conn,
+        "SELECT ringid, created_at FROM calls c
+         WHERE (c.ringid IN (SELECT ringid FROM participants WHERE account_uuid = $1)
+             OR c.ringid IN (SELECT ringid FROM invitations WHERE to_uuid = $1 AND NOT hidden))
+           AND c.created_at >= $2
+           AND (cardinality($3::TEXT[]) = 0 OR c.state = ANY($3))
+           AND ($4::BOOLEAN IS NULL OR (c.created_by = $1) = $4)
+           AND ($5::TEXT IS NULL OR c.ringid IN (SELECT ringid FROM participants WHERE account_uuid = $5)
+             OR c.ringid IN (SELECT ringid FROM invitations WHERE to_uuid = $5))
+           AND ($6::BIGINT IS NULL OR c.created_at >= $6)
+           AND ($7::BIGINT IS NULL OR c.created_at < $7)
+           AND ($8::BIGINT IS NULL OR (c.created_at, c.ringid) < ($8, $9::TEXT))
+         ORDER BY c.created_at DESC, c.ringid DESC LIMIT $10",
+        viewer,
+        mine_since,
+        states,
+        outgoing,
+        with,
+        since,
+        until,
+        before,
+        before_id,
+        limit + 1
+    )?;
+    let next_cursor = if found.len() as i64 > limit {
+        found.truncate(limit as usize);
+        found.last().map(|(id, at)| encode_cursor(*at, id))
+    } else {
+        None
+    };
+    let ringids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+    let calls = load_many(&mut conn, &ringids).await?;
     Ok(Json(Page {
-        items,
-        next_cursor: next,
+        items: calls.iter().map(|data| render(data, viewer)).collect(),
+        next_cursor,
     }))
 }
 
@@ -322,44 +290,57 @@ pub async fn recent_people(
     let needle =
         q.q.map(|s| s.trim().trim_start_matches('@').to_lowercase())
             .filter(|s| !s.is_empty());
-    let viewer = auth.uuid().to_string();
-    let items = app.db.with(|c| -> rusqlite::Result<Vec<RecentPerson>> {
-        let mut stmt = c.prepare(
-            "WITH mine AS (
-               SELECT m.ringid FROM (
-                 SELECT ringid FROM participants WHERE account_uuid = ?1
-                 UNION SELECT ringid FROM invitations WHERE to_uuid = ?1 AND hidden = 0
-               ) m JOIN calls c ON c.ringid = m.ringid WHERE c.created_at >= ?2
-             ), others AS (
-               SELECT p.ringid, p.account_uuid AS other FROM participants p JOIN mine m ON m.ringid = p.ringid
-               UNION SELECT i.ringid, i.to_uuid FROM invitations i JOIN mine m ON m.ringid = i.ringid
-               UNION SELECT i.ringid, i.from_uuid FROM invitations i JOIN mine m ON m.ringid = i.ringid
-             )
-             SELECT o.other, MAX(c.created_at), COUNT(DISTINCT c.ringid),
-               (SELECT c2.ringid FROM calls c2 JOIN others o2 ON o2.ringid = c2.ringid WHERE o2.other = o.other ORDER BY c2.created_at DESC LIMIT 1)
-             FROM others o JOIN calls c ON c.ringid = o.ringid
-             WHERE o.other != ?1
-             GROUP BY o.other ORDER BY MAX(c.created_at) DESC LIMIT 1000",
-        )?;
-        let mine_since = accounts::ring_deleted_at(c, &viewer)?.unwrap_or(0);
-        let rows: Vec<(String, i64, i64, String)> =
-            stmt.query_map(rusqlite::params![viewer, mine_since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
-        let accounts: HashMap<String, ring_proto::Account> = accounts::load_many(c, rows.iter().map(|r| r.0.as_str()))?;
-        let mut out = Vec::new();
-        for (uuid, last, count, ringid) in rows {
-            let account = accounts.get(&uuid).cloned().unwrap_or_else(|| accounts::placeholder(&uuid));
-            if let Some(n) = &needle {
-                let name = account.display_name.clone().unwrap_or_default().to_lowercase();
-                if !account.id.contains(n.as_str()) && !name.contains(n.as_str()) {
-                    continue;
-                }
-            }
-            out.push(RecentPerson { account, last_call_at: time(last), last_ringid: ringid, calls: count as u64 });
-            if out.len() >= limit {
-                break;
+    let viewer = auth.uuid();
+    let mut conn = app.db.conn().await?;
+    let mine_since = accounts::ring_deleted_at(&mut conn, viewer)
+        .await?
+        .unwrap_or(0);
+    let found: Vec<(String, i64, i64, String)> = rows!(
+        conn,
+        "WITH mine AS (
+           SELECT c.ringid, c.created_at FROM calls c JOIN (
+             SELECT ringid FROM participants WHERE account_uuid = $1
+             UNION SELECT ringid FROM invitations WHERE to_uuid = $1 AND NOT hidden
+           ) m ON m.ringid = c.ringid WHERE c.created_at >= $2
+         ), others AS (
+           SELECT p.ringid, p.account_uuid AS other FROM participants p JOIN mine m ON m.ringid = p.ringid
+           UNION SELECT i.ringid, i.to_uuid FROM invitations i JOIN mine m ON m.ringid = i.ringid
+           UNION SELECT i.ringid, i.from_uuid FROM invitations i JOIN mine m ON m.ringid = i.ringid
+         )
+         SELECT o.other, max(m.created_at) AS last, count(*), (array_agg(m.ringid ORDER BY m.created_at DESC, m.ringid DESC))[1]
+         FROM others o JOIN mine m ON m.ringid = o.ringid
+         WHERE o.other != $1
+         GROUP BY o.other ORDER BY last DESC, o.other LIMIT 1000",
+        viewer,
+        mine_since
+    )?;
+    let uuids: Vec<&str> = found.iter().map(|r| r.0.as_str()).collect();
+    let accounts = accounts::load_many(&mut conn, &uuids).await?;
+    let mut items = Vec::new();
+    for (uuid, last, count, ringid) in found {
+        let account = accounts
+            .get(&uuid)
+            .cloned()
+            .unwrap_or_else(|| accounts::placeholder(&uuid));
+        if let Some(n) = &needle {
+            let name = account
+                .display_name
+                .clone()
+                .unwrap_or_default()
+                .to_lowercase();
+            if !account.id.contains(n.as_str()) && !name.contains(n.as_str()) {
+                continue;
             }
         }
-        Ok(out)
-    })?;
+        items.push(RecentPerson {
+            account,
+            last_call_at: time(last),
+            last_ringid: ringid,
+            calls: count as u64,
+        });
+        if items.len() >= limit {
+            break;
+        }
+    }
     Ok(Json(Items { items }))
 }

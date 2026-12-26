@@ -1,6 +1,9 @@
 // Ring's service worker: shows incoming calls and voicemail from Web Push while no Ring tab is open.
 // Payloads are the push objects in udd/api.md ("Push payloads"). Nothing is cached and nothing is reported anywhere.
 
+// The page that registered this worker says where the backend is (lib/push.ts).
+const BACKEND = new URL(self.location.href).searchParams.get('backend');
+
 const ICON = '/icons/icon-192.png';
 const BADGE = '/icons/badge-96.png';
 
@@ -148,7 +151,7 @@ self.addEventListener('pushsubscriptionchange', event => {
       subscription = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     }
     if (!subscription) return;
-    await fetch('/v1/devices/current', {
+    await fetch(`${BACKEND}/v1/devices/current`, {
       method: 'PUT',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', 'X-Ring-Client': 'web' },
@@ -169,7 +172,7 @@ async function openRing(url) {
 }
 
 async function declineFromNotification(data) {
-  const response = await fetch(`/v1/calls/${encodeURIComponent(data.ringid)}/decline`, {
+  const response = await fetch(`${BACKEND}/v1/calls/${encodeURIComponent(data.ringid)}/decline`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'X-Ring-Client': 'web' },
@@ -180,7 +183,7 @@ async function declineFromNotification(data) {
 
 // Not now. If it fails, the offer ends by itself within a minute.
 async function turnDownHandoff(data) {
-  await fetch(`/v1/calls/${encodeURIComponent(data.ringid)}/handoff`, {
+  await fetch(`${BACKEND}/v1/calls/${encodeURIComponent(data.ringid)}/handoff`, {
     method: 'DELETE',
     credentials: 'include',
     headers: { 'X-Ring-Client': 'web' },

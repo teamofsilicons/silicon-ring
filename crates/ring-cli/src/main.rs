@@ -23,7 +23,7 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => return usage_error(error),
     };
-    let ctx = Ctx::new(cli.json, cli.api_url, cli.idempotency_key);
+    let ctx = Ctx::new(cli.json, cli.ring_backend_url, cli.idempotency_key);
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

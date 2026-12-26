@@ -187,8 +187,35 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl From<rusqlite::Error> for ApiError {
-    fn from(error: rusqlite::Error) -> Self {
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        let code = error
+            .as_database_error()
+            .and_then(|e| e.code())
+            .unwrap_or_default();
+        match &*code {
+            // The two things Postgres refuses that came from the request itself.
+            "22021" | "22P05" => return ApiError::invalid("Text must not contain NUL characters."),
+            "54000" => return ApiError::invalid("A value in this request is too long."),
+            _ => {}
+        }
+        // Postgres is away or too busy, or two changes got in each other's way: worth another try.
+        let away = matches!(
+            error,
+            sqlx::Error::Io(_)
+                | sqlx::Error::Tls(_)
+                | sqlx::Error::Protocol(_)
+                | sqlx::Error::PoolTimedOut
+                | sqlx::Error::PoolClosed
+                | sqlx::Error::WorkerCrashed
+        ) || ["08", "53", "57"]
+            .iter()
+            .any(|class| code.starts_with(class))
+            || matches!(&*code, "40001" | "40P01" | "55P03" | "25P03");
+        if away {
+            tracing::warn!(%error, "the database did not answer in time");
+            return ApiError::dependency("Ring's database");
+        }
         tracing::error!(%error, "database error");
         ApiError::internal()
     }

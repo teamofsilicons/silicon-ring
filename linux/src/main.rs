@@ -54,11 +54,11 @@ fn main() -> glib::ExitCode {
         None,
     );
     gtk_app.add_main_option(
-        "api-url",
+        "ring-backend-url",
         glib::Char::from(0),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Ring API origin (default: $RING_API_URL or the production API)",
+        "Ring server (default: $SILICON_RING_BACKEND_URL, the saved setting or Team of Silicons' own)",
         Some("URL"),
     );
     gtk_app.add_main_option(
@@ -113,7 +113,7 @@ fn main() -> glib::ExitCode {
             // Registering below runs `startup`, which reads these, so they are set first.
             let wants_background = options.contains("background");
             background.set(wants_background);
-            if let Ok(Some(url)) = options.lookup::<String>("api-url") {
+            if let Ok(Some(url)) = options.lookup::<String>("ring-backend-url") {
                 api_url.replace(Some(url));
             }
             if options.contains("new-call") && app.register(None::<&gio::Cancellable>).is_ok() {
@@ -141,11 +141,9 @@ fn main() -> glib::ExitCode {
             style::install();
             fonts::check();
             app::install_actions(gtk_app);
-            let api_url = api_url
-                .borrow()
-                .clone()
-                .or_else(|| std::env::var("RING_API_URL").ok().filter(|u| !u.is_empty()))
-                .unwrap_or_else(|| ring_core::DEFAULT_API_URL.to_string());
+            let saved = config::Config::load().ring_backend_url;
+            let api_url = ring_proto::endpoints::RING_BACKEND
+                .choose(api_url.borrow().as_deref(), saved.as_deref());
             tracing::info!("Ring {VERSION} using {api_url}");
             match app::App::new(
                 gtk_app,
@@ -156,7 +154,7 @@ fn main() -> glib::ExitCode {
             ) {
                 Ok(app) => app.start(),
                 Err(err) => {
-                    eprintln!("ring-desktop: invalid API URL {api_url}: {err}");
+                    eprintln!("ring-desktop: invalid server address {api_url}: {err}");
                     gtk_app.quit();
                 }
             }

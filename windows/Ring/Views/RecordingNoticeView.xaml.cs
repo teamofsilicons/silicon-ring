@@ -92,7 +92,7 @@ public sealed partial class RecordingNoticeView : UserControl
     {
         try
         {
-            Process.Start(new ProcessStartInfo(AppServices.PrivacyUrl) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(Services.PrivacyUrl) { UseShellExecute = true });
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

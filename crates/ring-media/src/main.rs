@@ -1,6 +1,6 @@
 //! ring-media: Silicon Ring's media worker. It runs the server-side LiveKit participants
 //! (silicon representatives, the call recorder with live speech-to-text, and the voicemail
-//! player) on behalf of ring-server, which directs it over a loopback WebSocket.
+//! player) on behalf of ring-server, which directs it over a WebSocket.
 
 mod archive;
 mod audio;
@@ -8,9 +8,11 @@ mod codec;
 mod compress;
 mod config;
 mod gate;
+mod health;
 mod link;
 mod live;
 mod peer;
+mod pieces;
 mod preroll;
 mod recorder;
 mod representative;
@@ -24,16 +26,18 @@ mod voicemail;
 
 use std::{process::ExitCode, sync::Arc, time::Duration};
 
+use ring_proto::internal::FromMedia;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use crate::{config::Config, link::Reporter, supervisor::Supervisor};
+use crate::{config::Config, health::Health, link::Reporter, supervisor::Supervisor};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// How long shutdown waits for sessions to finish uploads and reports. With the final
-/// hand-over to ring-server this stays inside systemd's 60 s stop timeout for the unit.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long sessions have to store what they hold and leave, once their calls took too long to end.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(240);
+/// How long ring-server has to hear that this worker is stopping before that stops mattering.
+const TOLD_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HELP: &str = "\
 ring-media: Silicon Ring media worker (representatives, recorder, voicemail, speech-to-text)
@@ -41,6 +45,7 @@ ring-media: Silicon Ring media worker (representatives, recorder, voicemail, spe
 Usage: ring-media [--version | --help]
 
 Connects to ring-server's internal media socket and runs the LiveKit participants it asks for.
+On SIGTERM it takes no new calls and ends once the ones it has are over.
 
 Environment:
   RING_MEDIA_SERVER_URL   ring-server's internal socket, e.g. ws://127.0.0.1:8765/internal/media
@@ -52,9 +57,13 @@ Environment:
   RING_DELEGATION_MODEL   the OpenAI model representatives delegate to, default gpt-6.1-terra;
                           client sends every delegation straight to the silicon
   DEEPGRAM_API_KEY        speech-to-text
-  RING_S3_BUCKET          bucket for recordings and voicemail
+  RING_S3_BUCKET          bucket for recordings, voicemail and greetings
+  RING_S3_PREFIX          what the greetings' keys begin with, e.g. production/
   AWS_REGION              region of that bucket
-  RING_MEDIA_DATA_DIR     working files and the greeting cache, default data/media
+  RING_MEDIA_SCRATCH_DIR  files of a single task, default ring-media in the temporary folder
+  RING_MEDIA_HEALTH_BIND  where /healthz and /readyz answer, default 0.0.0.0:8080
+  RING_MEDIA_DRAIN_SECONDS  how long calls may go on after SIGTERM, default 17700; five minutes
+                          less than the pod's own limit, to store what is left
   RUST_LOG                log filter, default info
 ";
 
@@ -77,7 +86,11 @@ fn main() -> ExitCode {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     // The AWS SDK logs credential details at info.
     let filter = filter.add_directive("aws_config=warn".parse().expect("static directive"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    tracing_subscriber::fmt()
+        .json()
+        .flatten_event(true)
+        .with_env_filter(filter)
+        .init();
     // Several TLS stacks are linked (LiveKit, AWS, reqwest); pick one provider for all of them.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
@@ -111,28 +124,51 @@ async fn run() -> anyhow::Result<()> {
     );
 
     let (reporter, outgoing) = Reporter::channel();
-    let shutdown = CancellationToken::new();
-    let supervisor = Arc::new(Supervisor::new(config.clone(), reporter, shutdown.clone()));
+    let health = Health::default();
+    health::serve(config.health_bind, health.clone()).await?;
+    let supervisor = Arc::new(Supervisor::new(
+        config.clone(),
+        reporter,
+        health.draining.clone(),
+    ));
+    tracing::info!(worker_id = %supervisor.worker_id, "this worker");
     tokio::spawn(voicemail::sweep_greetings(supervisor.clone()));
-    let link_stop = CancellationToken::new();
+    let (told, link_stop) = (CancellationToken::new(), CancellationToken::new());
     let link = tokio::spawn(link::run(
-        config,
+        config.clone(),
         supervisor.clone(),
         outgoing,
+        health.connected.clone(),
+        told.clone(),
         link_stop.clone(),
     ));
 
     terminated().await;
-    tracing::info!("shutting down: finishing calls in progress");
-    shutdown.cancel();
+    tracing::info!(
+        calls = supervisor.active_rings().len(),
+        "stopping: no new calls, and the ones here go on until they end"
+    );
+    supervisor.draining.cancel();
+    supervisor.reporter.send(FromMedia::Draining);
     supervisor.tracker.close();
+    let over = async {
+        // A call given to this worker before ring-server heard of the signal has arrived by then.
+        let _ = tokio::time::timeout(TOLD_TIMEOUT, told.cancelled()).await;
+        supervisor.tracker.wait().await;
+    };
     tokio::select! {
-        _ = supervisor.tracker.wait() => {}
-        _ = tokio::time::sleep(DRAIN_TIMEOUT) => tracing::warn!("sessions did not finish in time"),
+        _ = over => {}
+        _ = tokio::time::sleep(config.drain) => {
+            tracing::warn!("calls did not end in time; leaving them to another worker");
+            supervisor.shutdown.cancel();
+            if tokio::time::timeout(LEAVE_TIMEOUT, supervisor.tracker.wait()).await.is_err() {
+                tracing::error!("sessions did not finish in time");
+            }
+        }
         _ = terminated() => tracing::warn!("second signal: exiting now"),
     }
     link_stop.cancel();
-    if tokio::time::timeout(Duration::from_secs(10), link)
+    if tokio::time::timeout(Duration::from_secs(20), link)
         .await
         .is_err()
     {

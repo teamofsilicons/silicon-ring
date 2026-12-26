@@ -12,6 +12,7 @@ use ring_proto::Account;
 use serde::de::DeserializeOwned;
 
 use crate::app::AppState;
+use crate::db::exec;
 use crate::error::ApiError;
 use crate::sessions::{self, SessionRow};
 use crate::util::{looks_like_session_token, now_ms, sha256_hex};
@@ -197,28 +198,29 @@ pub async fn authenticate_any(
         let install = crate::interface::install(headers)?;
         return crate::interface::authenticate(app, token, install).await;
     }
-    authenticate(app, token, via_cookie)
+    authenticate(app, token, via_cookie).await
 }
 
 /// The caller behind a Ring session token.
-pub fn authenticate(app: &AppState, token: &str, via_cookie: bool) -> Result<Auth, ApiError> {
+pub async fn authenticate(app: &AppState, token: &str, via_cookie: bool) -> Result<Auth, ApiError> {
     if !looks_like_session_token(token) {
         return Err(ApiError::unauthenticated());
     }
     let hash = sha256_hex(token.as_bytes());
-    let found = app.db.with(|c| sessions::by_token_hash(c, &hash))?;
+    let mut conn = app.db.conn().await?;
+    let found = sessions::by_token_hash(&mut conn, &hash).await?;
     let (session, account) = found.ok_or_else(ApiError::unauthenticated)?;
     let now = now_ms();
     if session.revoked_at.is_some() || session.expires_at <= now {
         return Err(ApiError::session_expired());
     }
     if session.last_seen_at.is_none_or(|t| now - t > 60_000) {
-        let _ = app.db.with(|c| {
-            c.execute(
-                "UPDATE sessions SET last_seen_at = ?2 WHERE device_id = ?1",
-                rusqlite::params![session.device_id, now],
-            )
-        });
+        exec!(
+            conn,
+            "UPDATE sessions SET last_seen_at = $2 WHERE device_id = $1",
+            &session.device_id,
+            now
+        )?;
     }
     Ok(Auth {
         session,
@@ -229,33 +231,82 @@ pub fn authenticate(app: &AppState, token: &str, via_cookie: bool) -> Result<Aut
     })
 }
 
-/// The caller's address: the socket peer, or the proxy's X-Forwarded-For when the peer is a
-/// loopback proxy (Caddy).
-pub fn client_ip(parts_headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
-    let peer_ip = peer.map(|p| p.ip());
-    if peer_ip.is_some_and(|ip| ip.is_loopback())
-        && let Some(forwarded) = parts_headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-        && let Some(first) = forwarded.split(',').next()
-        && let Ok(ip) = first.trim().parse()
-    {
-        return Some(ip);
-    }
-    peer_ip
+/// A range of addresses. IPv4 is kept in its IPv6 form, so both ways to write one address are equal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Network {
+    base: u128,
+    mask: u128,
 }
 
-/// True for a request that came straight from this host, not through the reverse proxy.
-pub fn is_direct_loopback(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
-    let proxied = [
-        "x-forwarded-for",
-        "forwarded",
-        "x-real-ip",
-        "x-forwarded-host",
-    ]
-    .iter()
-    .any(|h| headers.contains_key(*h));
-    !proxied && peer.is_some_and(|p| p.ip().is_loopback())
+fn bits(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(ip) => ip.to_ipv6_mapped().to_bits(),
+        IpAddr::V6(ip) => ip.to_bits(),
+    }
+}
+
+impl Network {
+    /// `10.0.0.0/16`, `2001:db8::/32`, or one address.
+    pub fn parse(text: &str) -> Option<Network> {
+        let (address, length) = match text.split_once('/') {
+            Some((address, length)) => (address, Some(length)),
+            None => (text, None),
+        };
+        let ip: IpAddr = address.trim().parse().ok()?;
+        let longest = if ip.is_ipv4() { 32 } else { 128 };
+        let length: u32 = match length {
+            Some(length) => length.trim().parse().ok().filter(|l| *l <= longest)?,
+            None => longest,
+        };
+        let mask = u128::MAX.checked_shl(longest - length).unwrap_or(0);
+        Some(Network {
+            base: bits(ip) & mask,
+            mask,
+        })
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        bits(ip) & self.mask == self.base
+    }
+}
+
+/// The caller's address. Anyone can send `X-Forwarded-For`, so it counts only from our own proxies
+/// (`TRUSTED_PROXY_NETWORKS`), which add the address they heard from at its end: the last one that is
+/// not a proxy of ours is the caller, whatever was written before it. `None` when only proxies of ours
+/// are known: nobody may be counted by those, because everybody comes through them.
+pub fn client_ip(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    proxies: &[Network],
+) -> Option<IpAddr> {
+    let ours = |ip: IpAddr| proxies.iter().any(|network| network.contains(ip));
+    let mut caller = peer?.ip().to_canonical();
+    let forwarded: Vec<&[u8]> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .flat_map(|line| line.as_bytes().split(|b| *b == b','))
+        .collect();
+    for entry in forwarded.into_iter().rev() {
+        if !ours(caller) {
+            break;
+        }
+        // Nobody vouches for what is written before something unreadable.
+        match forwarded_address(entry) {
+            Some(ip) => caller = ip,
+            None => break,
+        }
+    }
+    (!ours(caller)).then_some(caller)
+}
+
+/// One address in the header, which may come with a port.
+fn forwarded_address(entry: &[u8]) -> Option<IpAddr> {
+    let entry = std::str::from_utf8(entry).ok()?.trim();
+    let ip = match entry.parse::<IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) => entry.parse::<SocketAddr>().ok()?.ip(),
+    };
+    Some(ip.to_canonical())
 }
 
 /// The peer address, when the server was started with connect info.
@@ -271,5 +322,99 @@ impl<S: Send + Sync> FromRequestParts<S> for Peer {
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|c| c.0),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caller(peer: &str, lines: &[&str], proxies: &str) -> String {
+        let mut headers = HeaderMap::new();
+        for line in lines {
+            headers.append("x-forwarded-for", line.parse().unwrap());
+        }
+        let proxies: Vec<Network> = proxies
+            .split(',')
+            .filter(|n| !n.is_empty())
+            .map(|n| Network::parse(n.trim()).unwrap())
+            .collect();
+        let peer = SocketAddr::new(peer.parse().unwrap(), 4000);
+        client_ip(&headers, Some(peer), &proxies).map_or("nobody".into(), |ip| ip.to_string())
+    }
+
+    #[test]
+    fn the_caller_is_the_last_address_that_is_not_our_proxy() {
+        let ours = "10.0.0.0/16, 2001:db8:1::/48";
+        // What the caller wrote itself stands before what the load balancer added.
+        assert_eq!(
+            caller("10.0.3.4", &["1.1.1.1, 203.0.113.9"], ours),
+            "203.0.113.9"
+        );
+        assert_eq!(
+            caller("10.0.3.4", &["1.1.1.1", "203.0.113.9, 10.0.7.7"], ours),
+            "203.0.113.9"
+        );
+        assert_eq!(
+            caller("2001:db8:1::5", &["2001:db8:2::9"], ours),
+            "2001:db8:2::9"
+        );
+        assert_eq!(
+            caller("10.0.3.4", &["203.0.113.9:5123"], ours),
+            "203.0.113.9"
+        );
+        // IPv4 in its IPv6 form is the same address, as the peer and in the header.
+        assert_eq!(
+            caller("::ffff:10.0.3.4", &["::ffff:203.0.113.9"], ours),
+            "203.0.113.9"
+        );
+        assert_eq!(
+            caller("10.0.3.4", &["203.0.113.9, ::ffff:10.0.7.7"], ours),
+            "203.0.113.9"
+        );
+        // Nothing before an unreadable entry counts.
+        assert_eq!(
+            caller("10.0.3.4", &["203.0.113.9, unknown"], ours),
+            "nobody"
+        );
+        // Everybody shares the load balancer's own address, so it is never the caller.
+        assert_eq!(caller("10.0.3.4", &[], ours), "nobody");
+        assert_eq!(caller("10.0.3.4", &["10.0.7.7"], ours), "nobody");
+    }
+
+    #[test]
+    fn nobody_else_can_name_an_address() {
+        assert_eq!(
+            caller("203.0.113.9", &["1.1.1.1"], "10.0.0.0/16"),
+            "203.0.113.9"
+        );
+        assert_eq!(caller("10.0.3.4", &["1.1.1.1"], ""), "10.0.3.4");
+        assert_eq!(caller("127.0.0.1", &["1.1.1.1"], ""), "127.0.0.1");
+    }
+
+    #[test]
+    fn networks_are_read_strictly() {
+        let one = Network::parse("192.0.2.7").unwrap();
+        assert!(one.contains("192.0.2.7".parse().unwrap()));
+        assert!(!one.contains("192.0.2.8".parse().unwrap()));
+        let all = Network::parse("0.0.0.0/0").unwrap();
+        assert!(all.contains("203.0.113.9".parse().unwrap()));
+        assert!(!all.contains("2001:db8::1".parse().unwrap()));
+        assert!(
+            Network::parse("::/0")
+                .unwrap()
+                .contains("2001:db8::1".parse().unwrap())
+        );
+        for wrong in [
+            "",
+            "10.0.0.0/33",
+            "10.0.0/8",
+            "::/129",
+            "10.0.0.0/",
+            "vpc",
+            "10.0.0.0/-1",
+        ] {
+            assert_eq!(Network::parse(wrong), None, "{wrong}");
+        }
     }
 }

@@ -198,7 +198,7 @@ impl SignInPage {
         hint.set_xalign(0.5);
         waiting.append(&hint);
         let manual = gtk::LinkButton::with_label(
-            "https://accounts.teamofsilicons.com",
+            ring_proto::endpoints::ACCOUNTS_PAGES.default,
             "Open the sign-in page",
         );
         manual.set_visible(false);
@@ -324,7 +324,7 @@ pub fn show_about() {
         .application_icon(APP_ID)
         .developer_name("Team of Silicons")
         .version(VERSION)
-        .website("https://ring.teamofsilicons.com")
+        .website(app.pages_url())
         .issue_url("https://github.com/teamofsilicons/silicon-ring/issues")
         .license_type(gtk::License::MitX11)
         .comments("Calls between carbons and silicons.\n\nRing sends no telemetry.")

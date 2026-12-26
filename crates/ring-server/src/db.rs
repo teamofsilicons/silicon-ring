@@ -1,452 +1,245 @@
-//! SQLite in WAL mode with versioned migrations. A handful of connections are shared round-robin;
-//! WAL lets readers proceed while one writer commits, and every write is a short transaction.
+//! Ring's records in Postgres, shared by every copy of this server.
+//!
+//! What all code here follows, because several copies and many requests change the same rows:
+//! - **One connection per request.** A copy has few of them. Take one with `Db::conn` or `Db::begin`,
+//!   pass it down as `&mut Conn`, and drop it before anything that takes its own (`accounts::resolve`,
+//!   `fx.commit`) or that waits for the network.
+//! - **Look again under the lock.** What was read before a lock may have changed. A change to a call
+//!   starts its transaction with `calls::lock`, which returns the call as it is now; other
+//!   read-then-write work needs `FOR UPDATE`, `ON CONFLICT` or `lock_account`.
+//! - **Tell the others in the same transaction.** Events, timers, media commands and tings are written
+//!   with the change they belong to, so they happen exactly when it commits. Only pushes go out
+//!   after the commit.
 
-use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, Transaction};
+use sqlx::migrate::Migrator;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
-const POOL_SIZE: usize = 6;
+pub type Conn = PgConnection;
+pub type Tx = Transaction<'static, Postgres>;
+pub type Result<T> = std::result::Result<T, sqlx::Error>;
 
+static MIGRATIONS: Migrator = sqlx::migrate!();
+
+/// How long a request waits for a free connection before it gives up.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Postgres ends what takes longer than these. A copy that froze or lost its network in the middle of
+/// a change must not keep a call locked for the others.
+const LIMITS: [(&str, &str); 3] = [
+    ("statement_timeout", "30s"),
+    ("lock_timeout", "10s"),
+    ("idle_in_transaction_session_timeout", "30s"),
+];
+
+/// Lets the macros below take a connection and a transaction alike.
+pub fn on(conn: &mut Conn) -> &mut Conn {
+    conn
+}
+
+/// `exec!(conn, "UPDATE … WHERE id = $1", id).await`-style statements, awaited inside. Returns how
+/// many rows changed.
+macro_rules! exec {
+    ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
+        sqlx::query($sql)$(.bind($value))*
+            .execute($crate::db::on(&mut *$conn))
+            .await
+            .map(|done| done.rows_affected())
+    };
+}
+
+/// The one row of a query, if there is one, as a tuple or a `FromRow` type.
+macro_rules! row {
+    ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
+        sqlx::query_as($sql)$(.bind($value))*.fetch_optional($crate::db::on(&mut *$conn)).await
+    };
+}
+
+/// Every row of a query.
+macro_rules! rows {
+    ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
+        sqlx::query_as($sql)$(.bind($value))*.fetch_all($crate::db::on(&mut *$conn)).await
+    };
+}
+
+/// The one value of a query that always has a row.
+macro_rules! value {
+    ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
+        sqlx::query_scalar($sql)$(.bind($value))*.fetch_one($crate::db::on(&mut *$conn)).await
+    };
+}
+
+/// The one value of a query, if it has a row.
+macro_rules! maybe {
+    ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
+        sqlx::query_scalar($sql)$(.bind($value))*.fetch_optional($crate::db::on(&mut *$conn)).await
+    };
+}
+
+/// One value of every row.
+macro_rules! values {
+    ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
+        sqlx::query_scalar($sql)$(.bind($value))*.fetch_all($crate::db::on(&mut *$conn)).await
+    };
+}
+
+pub(crate) use {exec, maybe, row, rows, value, values};
+
+#[derive(Clone)]
 pub struct Db {
-    conns: Vec<Mutex<Connection>>,
-    next: AtomicUsize,
+    pool: PgPool,
+    options: PgConnectOptions,
 }
 
 impl Db {
-    pub fn open(dir: &Path) -> anyhow_like::Result<Db> {
-        create_private_dir(dir)?;
-        let path = dir.join("ring.sqlite3");
-        let mut conns = Vec::with_capacity(POOL_SIZE);
-        for i in 0..POOL_SIZE {
-            let conn = Connection::open_with_flags(
-                &path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE
-                    | OpenFlags::SQLITE_OPEN_CREATE
-                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            conn.busy_timeout(Duration::from_secs(10))?;
-            conn.pragma_update(None, "journal_mode", "WAL")?;
-            conn.pragma_update(None, "synchronous", "NORMAL")?;
-            conn.pragma_update(None, "foreign_keys", "ON")?;
-            if i == 0 {
-                migrate(&conn)?;
-            }
-            conns.push(Mutex::new(conn));
-        }
-        restrict_file(&path);
-        Ok(Db {
-            conns,
-            next: AtomicUsize::new(0),
+    /// Uses at most `connections`, one of which is for listening (`events::listen`). Connects when
+    /// first asked, so the server starts, and says it is not ready, while Postgres is away.
+    pub fn new(url: &str, connections: u32) -> Result<Db> {
+        let options = url
+            .parse::<PgConnectOptions>()?
+            .application_name("ring-server")
+            .options(LIMITS);
+        let pool = PgPoolOptions::new()
+            .max_connections(connections.saturating_sub(1).max(1))
+            .acquire_timeout(ACQUIRE_TIMEOUT)
+            .idle_timeout(Duration::from_secs(5 * 60))
+            .connect_lazy_with(options.clone());
+        Ok(Db { pool, options })
+    }
+
+    /// A connection for reading, or for one statement on its own.
+    pub async fn conn(&self) -> Result<sqlx::pool::PoolConnection<Postgres>> {
+        self.pool.acquire().await
+    }
+
+    /// A transaction. It is undone unless `commit` is called.
+    pub async fn begin(&self) -> Result<Tx> {
+        self.pool.begin().await
+    }
+
+    /// A pool of one, for the listening connection.
+    pub async fn listening(&self) -> Result<PgPool> {
+        PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(ACQUIRE_TIMEOUT)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(self.options.clone())
+            .await
+    }
+
+    /// Brings the database up to this version (`ring-server migrate`). Copies doing it at the same
+    /// time take turns.
+    pub async fn migrate(&self) -> std::result::Result<(), sqlx::migrate::MigrateError> {
+        // A step may take longer than a request may.
+        let options = self.options.clone().options([
+            ("statement_timeout", "0"),
+            ("lock_timeout", "0"),
+            ("idle_in_transaction_session_timeout", "0"),
+        ]);
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        MIGRATIONS.run(&pool).await?;
+        pool.close().await;
+        Ok(())
+    }
+
+    /// Whether Postgres answers and `migrate` of this version (or a later one) has run.
+    pub async fn ready(&self) -> Result<bool> {
+        let mut conn = self.conn().await?;
+        let applied: Option<i64> = value!(
+            conn,
+            "SELECT max(version) FROM _sqlx_migrations WHERE success"
+        )?;
+        let newest = MIGRATIONS.iter().map(|m| m.version).max();
+        Ok(applied >= newest)
+    }
+
+    #[cfg(test)]
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+}
+
+/// Keeps these accounts' deletions from starting until the transaction ends (`lock_account`). Whatever
+/// gives an account something new (a call, a session, settings) checks `deletion::pending` after this.
+pub async fn share_accounts(conn: &mut Conn, uuids: &[&str]) -> Result<()> {
+    let mut uuids = uuids.to_vec();
+    // Always in the same order, so two transactions never wait for each other.
+    uuids.sort_unstable();
+    uuids.dedup();
+    for uuid in uuids {
+        exec!(
+            conn,
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended('account:' || $1, 0))",
+            uuid
+        )?;
+    }
+    Ok(())
+}
+
+/// One transaction at a time for this account, until it ends.
+pub async fn lock_account(conn: &mut Conn, uuid: &str) -> Result<()> {
+    exec!(
+        conn,
+        "SELECT pg_advisory_xact_lock(hashtextextended('account:' || $1, 0))",
+        uuid
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub mod testing {
+    //! A database of its own for one test, on the server `RING_TEST_DATABASE_URL` names.
+
+    use super::*;
+
+    pub struct TestDb {
+        pub db: Db,
+        pub url: String,
+        name: String,
+        admin: String,
+    }
+
+    /// `None`, with a message, when no database server is given.
+    pub async fn database() -> Option<TestDb> {
+        let Ok(admin) = std::env::var("RING_TEST_DATABASE_URL") else {
+            eprintln!("skipped: RING_TEST_DATABASE_URL names no Postgres to test against");
+            return None;
+        };
+        let name = format!("ring_test_{}", uuid::Uuid::new_v4().simple());
+        let pool = PgPool::connect(&admin).await.expect("the test Postgres");
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&pool)
+            .await
+            .expect("a database for the test");
+        pool.close().await;
+        let mut url = url::Url::parse(&admin).expect("RING_TEST_DATABASE_URL is a URL");
+        url.set_path(&name);
+        let url = url.to_string();
+        let db = Db::new(&url, 5).expect("a database address");
+        db.migrate().await.expect("migrations");
+        Some(TestDb {
+            db,
+            url,
+            name,
+            admin,
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        for conn in &self.conns {
-            if let Ok(guard) = conn.try_lock() {
-                return guard;
-            }
+    impl TestDb {
+        /// Removes the database. A failed test leaves it to the container's end.
+        pub async fn remove(self) {
+            self.db.close().await;
+            let pool = PgPool::connect(&self.admin)
+                .await
+                .expect("the test Postgres");
+            let drop = format!("DROP DATABASE {} WITH (FORCE)", self.name);
+            let _ = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&pool).await;
+            pool.close().await;
         }
-        let i = self.next.fetch_add(1, Ordering::Relaxed) % self.conns.len();
-        self.conns[i]
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-
-    /// Runs `f` with a connection (reads, single statements).
-    pub fn with<T>(
-        &self,
-        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-    ) -> rusqlite::Result<T> {
-        let conn = self.conn();
-        f(&conn)
-    }
-
-    /// Runs `f` inside an IMMEDIATE transaction and commits when it returns `Ok`.
-    pub fn tx<T, E: From<rusqlite::Error>>(
-        &self,
-        f: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let value = f(&tx)?;
-        tx.commit()?;
-        Ok(value)
-    }
-}
-
-/// Minimal error plumbing for startup (no external error crate).
-pub mod anyhow_like {
-    pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-}
-
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
-    Ok(())
-}
-
-fn restrict_file(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
-/// Each entry is one schema version; never edit an applied migration, append a new one.
-const MIGRATIONS: &[&str] = &[
-    // 1: initial schema
-    r#"
-    CREATE TABLE accounts (
-        uuid TEXT PRIMARY KEY,
-        id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        display_name TEXT,
-        pfp_url TEXT,
-        on_ring INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'active',
-        profile_checked_at INTEGER NOT NULL DEFAULT 0,
-        lookup_checked_at INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
-    );
-    CREATE INDEX accounts_by_id ON accounts(id);
-
-    CREATE TABLE sessions (
-        device_id TEXT PRIMARY KEY,
-        token_hash TEXT NOT NULL UNIQUE,
-        account_uuid TEXT NOT NULL REFERENCES accounts(uuid),
-        name TEXT,
-        platform TEXT,
-        app_version TEXT,
-        ring_enabled INTEGER NOT NULL DEFAULT 1,
-        created_at INTEGER NOT NULL,
-        last_seen_at INTEGER,
-        expires_at INTEGER NOT NULL,
-        refresh_sealed BLOB,
-        signed_in_at INTEGER NOT NULL,
-        introspected_at INTEGER,
-        revoked_at INTEGER,
-        revoke_reason TEXT
-    );
-    CREATE INDEX sessions_by_account ON sessions(account_uuid);
-
-    CREATE TABLE push_tokens (
-        device_id TEXT NOT NULL REFERENCES sessions(device_id) ON DELETE CASCADE,
-        kind TEXT NOT NULL,
-        token TEXT NOT NULL,
-        environment TEXT,
-        created_at INTEGER NOT NULL,
-        PRIMARY KEY (device_id, kind)
-    );
-    CREATE INDEX push_tokens_by_token ON push_tokens(token);
-
-    CREATE TABLE auth_claims (
-        hash TEXT PRIMARY KEY,
-        kind TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE calls (
-        ringid TEXT PRIMARY KEY,
-        state TEXT NOT NULL,
-        created_by TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        answered_at INTEGER,
-        ended_at INTEGER,
-        end_reason TEXT,
-        voicemail_id TEXT,
-        voicemail_reason TEXT,
-        decline_reason TEXT,
-        recording_status TEXT NOT NULL DEFAULT 'none',
-        recording_duration_ms INTEGER,
-        recording_key TEXT,
-        next_seq INTEGER NOT NULL DEFAULT 1
-    );
-    CREATE INDEX calls_by_state ON calls(state);
-    CREATE INDEX calls_by_created ON calls(created_at);
-
-    CREATE TABLE participants (
-        ringid TEXT NOT NULL REFERENCES calls(ringid),
-        account_uuid TEXT NOT NULL,
-        state TEXT NOT NULL,
-        joined_at INTEGER NOT NULL,
-        left_at INTEGER,
-        invited_by TEXT,
-        device_id TEXT,
-        media_identity TEXT,
-        rep_status TEXT,
-        rep_voice TEXT,
-        rep_context TEXT,
-        rep_start TEXT,
-        ting_seq INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (ringid, account_uuid)
-    );
-    CREATE INDEX participants_by_account ON participants(account_uuid);
-
-    CREATE TABLE invitations (
-        invitation_id TEXT PRIMARY KEY,
-        ringid TEXT NOT NULL REFERENCES calls(ringid),
-        from_uuid TEXT NOT NULL,
-        to_uuid TEXT NOT NULL,
-        state TEXT NOT NULL,
-        reason TEXT,
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL,
-        answered_at INTEGER,
-        silenced INTEGER NOT NULL DEFAULT 0,
-        call_uuid TEXT NOT NULL,
-        acted_device_id TEXT
-    );
-    CREATE INDEX invitations_by_ring ON invitations(ringid);
-    CREATE INDEX invitations_by_to ON invitations(to_uuid);
-
-    CREATE TABLE silicon_reservations (
-        account_uuid TEXT PRIMARY KEY,
-        ringid TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE transcript_entries (
-        ringid TEXT NOT NULL REFERENCES calls(ringid),
-        seq INTEGER NOT NULL,
-        at INTEGER NOT NULL,
-        offset_ms INTEGER,
-        kind TEXT NOT NULL,
-        actor_uuid TEXT,
-        text TEXT,
-        data TEXT NOT NULL DEFAULT '{}',
-        owner_uuid TEXT,
-        PRIMARY KEY (ringid, seq)
-    );
-
-    CREATE TABLE delegations (
-        delegation_id TEXT PRIMARY KEY,
-        ringid TEXT NOT NULL REFERENCES calls(ringid),
-        silicon_uuid TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        request TEXT,
-        context TEXT NOT NULL DEFAULT '[]'
-    );
-    CREATE INDEX delegations_by_ring ON delegations(ringid, silicon_uuid);
-
-    CREATE TABLE delegation_replies (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        delegation_id TEXT NOT NULL REFERENCES delegations(delegation_id),
-        message_id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        text TEXT NOT NULL,
-        at INTEGER NOT NULL
-    );
-    CREATE INDEX delegation_replies_by_delegation ON delegation_replies(delegation_id);
-
-    CREATE TABLE messages (
-        message_id TEXT PRIMARY KEY,
-        ringid TEXT NOT NULL REFERENCES calls(ringid),
-        silicon_uuid TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        text TEXT NOT NULL,
-        delegation_id TEXT,
-        seq INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        delivered_at INTEGER
-    );
-
-    CREATE TABLE voicemails (
-        voicemail_id TEXT PRIMARY KEY,
-        ringid TEXT NOT NULL REFERENCES calls(ringid),
-        from_uuid TEXT NOT NULL,
-        to_uuid TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        decline_reason TEXT,
-        created_at INTEGER NOT NULL,
-        duration_ms INTEGER,
-        audio_status TEXT NOT NULL,
-        audio_key TEXT,
-        transcript TEXT,
-        transcript_status TEXT NOT NULL,
-        text TEXT,
-        read INTEGER NOT NULL DEFAULT 0,
-        delivered INTEGER NOT NULL DEFAULT 0,
-        deleted_at INTEGER
-    );
-    CREATE INDEX voicemails_by_to ON voicemails(to_uuid, created_at);
-
-    CREATE TABLE settings (
-        account_uuid TEXT PRIMARY KEY,
-        voice TEXT NOT NULL,
-        default_context TEXT NOT NULL DEFAULT '',
-        context_mode TEXT NOT NULL DEFAULT 'append',
-        context_required INTEGER NOT NULL DEFAULT 0,
-        voicemail_enabled INTEGER NOT NULL DEFAULT 1,
-        greeting_busy TEXT,
-        greeting_declined TEXT,
-        greeting_missed TEXT,
-        revision INTEGER NOT NULL DEFAULT 1,
-        context_revision INTEGER NOT NULL DEFAULT 1,
-        updated_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE context_preparations (
-        preparation_id TEXT PRIMARY KEY,
-        account_uuid TEXT NOT NULL,
-        action TEXT NOT NULL,
-        target TEXT,
-        default_context TEXT NOT NULL,
-        default_revision INTEGER NOT NULL,
-        supplied_context TEXT,
-        mode TEXT NOT NULL,
-        effective_context TEXT NOT NULL,
-        uses_default INTEGER NOT NULL,
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE context_approvals (
-        approval_id TEXT PRIMARY KEY,
-        account_uuid TEXT NOT NULL,
-        default_revision INTEGER NOT NULL,
-        mode TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL,
-        revoked_at INTEGER
-    );
-    CREATE INDEX context_approvals_by_account ON context_approvals(account_uuid);
-
-    CREATE TABLE ting_subscriptions (
-        account_uuid TEXT PRIMARY KEY,
-        enabled INTEGER NOT NULL,
-        subscription_id TEXT,
-        last_error TEXT,
-        updated_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE ting_outbox (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        key TEXT NOT NULL UNIQUE,
-        recipient_uuid TEXT NOT NULL,
-        type TEXT NOT NULL,
-        body BLOB NOT NULL,
-        priority INTEGER NOT NULL,
-        status TEXT NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        next_attempt_at INTEGER NOT NULL,
-        last_error TEXT,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-    );
-    CREATE INDEX ting_outbox_due ON ting_outbox(status, next_attempt_at);
-
-    CREATE TABLE idempotency (
-        scope TEXT PRIMARY KEY,
-        request_hash TEXT NOT NULL,
-        status INTEGER,
-        body BLOB,
-        created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE webhook_events (
-        event_id TEXT PRIMARY KEY,
-        source TEXT NOT NULL,
-        received_at INTEGER NOT NULL
-    );
-    "#,
-    // 2: account deletion. Calls created before `ring_deleted_at` no longer belong to that
-    // account, even after it signs in to Ring again.
-    r#"
-    ALTER TABLE accounts ADD COLUMN ring_deleted_at INTEGER;
-    "#,
-    // 3: durable deletion, blocking, and the devices each invitation rang.
-    r#"
-    -- Ring accounts being deleted; the row goes when the deletion commits, and is retried until then.
-    CREATE TABLE pending_deletions (
-        account_uuid TEXT PRIMARY KEY,
-        initiator TEXT NOT NULL,
-        requested_at INTEGER NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        next_attempt_at INTEGER NOT NULL,
-        last_error TEXT
-    );
-
-    -- Stored audio (S3 keys) to delete; a row goes once S3 confirms.
-    CREATE TABLE pending_files (
-        key TEXT PRIMARY KEY,
-        created_at INTEGER NOT NULL,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        next_attempt_at INTEGER NOT NULL,
-        last_error TEXT
-    );
-    CREATE INDEX pending_files_due ON pending_files(next_attempt_at);
-
-    CREATE TABLE blocks (
-        blocker_uuid TEXT NOT NULL,
-        blocked_uuid TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        PRIMARY KEY (blocker_uuid, blocked_uuid)
-    );
-
-    -- An invitation from someone the invitee blocked: it never rings any of the invitee's devices
-    -- and the invitee never sees it.
-    ALTER TABLE invitations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
-
-    -- The devices an invitation's incoming push went to, so only they get the cancel push.
-    CREATE TABLE invitation_pushes (
-        invitation_id TEXT NOT NULL,
-        device_id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        PRIMARY KEY (invitation_id, device_id, kind)
-    );
-    "#,
-    // 4: video calls, and one device per Interface install.
-    r#"
-    -- 1 when the call started as a video call or someone turned a camera on during it.
-    ALTER TABLE calls ADD COLUMN video INTEGER NOT NULL DEFAULT 0;
-
-    -- 1 for a Silicon Interface's device: no Ring session token exists for it.
-    ALTER TABLE sessions ADD COLUMN interface INTEGER NOT NULL DEFAULT 0;
-    -- The name the Interface gave itself.
-    ALTER TABLE sessions ADD COLUMN app TEXT;
-    -- Until when the Interface's webhook may still be told about calls, past its last token.
-    ALTER TABLE sessions ADD COLUMN webhook_until INTEGER;
-    "#,
-    // 5: recordings asked for back from the archive, and by whom.
-    r#"
-    CREATE TABLE recording_restores (
-        ringid TEXT PRIMARY KEY,
-        requested_at INTEGER NOT NULL,
-        next_check_at INTEGER NOT NULL
-    );
-    CREATE TABLE recording_requests (
-        ringid TEXT NOT NULL,
-        account_uuid TEXT NOT NULL,
-        PRIMARY KEY (ringid, account_uuid)
-    );
-    "#,
-];
-
-pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    for (index, sql) in MIGRATIONS.iter().enumerate() {
-        let version = index as i64 + 1;
-        if version <= current {
-            continue;
-        }
-        let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", version)?;
-        tx.commit()?;
-        tracing::info!(version, "applied database migration");
-    }
-    Ok(())
 }

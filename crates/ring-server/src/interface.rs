@@ -21,11 +21,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
-use rusqlite::params;
+use ring_proto::Account;
 use silicon_accounts_client::{Error as AccountsError, Jwks, TokenError, VerifyOptions};
 
 use crate::accounts;
 use crate::app::AppState;
+use crate::db::{Result as DbResult, exec, lock_account};
 use crate::error::{ApiError, ApiResult, accounts_error};
 use crate::extract::{Auth, DEVICE_HEADER};
 use crate::sessions::{self, SessionRow};
@@ -56,6 +57,8 @@ struct Checked {
     at: Instant,
 }
 
+/// What Accounts said a moment ago. Every copy of this server asks and remembers for itself: these are
+/// only copies of Accounts' answers.
 #[derive(Default)]
 pub struct InterfaceTokens {
     checked: Mutex<HashMap<String, Checked>>,
@@ -249,109 +252,128 @@ async fn check(app: &AppState, token: &str) -> ApiResult<Checked> {
 }
 
 /// Makes sure the Interface device exists and lasts as long as this token.
-fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiResult<()> {
+async fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -> ApiResult<()> {
     let uuid = checked.uuid.as_str();
     let device = device_id(uuid, install);
     let now = now_ms();
     let webhook_until = now + WEBHOOK_AFTER_TOKEN_MS;
-    app.db.tx(|tx| -> ApiResult<()> {
-        if crate::deletion::gone(tx, uuid)? {
-            return Err(ApiError::forbidden(
-                "This account deleted its Ring account.",
-            )
-            .hint("Sign in to Ring itself to start again: the Ring apps, https://ring.teamofsilicons.com or the ring CLI."));
-        }
-        match sessions::by_device(tx, &device)? {
-            Some(row) if row.account_uuid != uuid => return Err(ApiError::internal()),
-            Some(row) => match row.revoked_at {
-                Some(revoked) if checked.issued_at <= revoked => return Err(ended()),
-                Some(_) => {
-                    tx.execute(
-                        "UPDATE sessions SET revoked_at = NULL, revoke_reason = NULL, signed_in_at = ?2, last_seen_at = ?2,
-                           introspected_at = ?2, expires_at = ?3, webhook_until = ?4, interface = 1 WHERE device_id = ?1",
-                        params![device, now, checked.expires_at, webhook_until],
-                    )?;
-                }
-                None => {
-                    tx.execute(
-                        "UPDATE sessions SET introspected_at = ?2, expires_at = MAX(expires_at, ?3), webhook_until = ?4, interface = 1
-                         WHERE device_id = ?1",
-                        params![device, now, checked.expires_at, webhook_until],
-                    )?;
-                }
-            },
-            None => {
-                let live = sessions::live_for_account(tx, uuid)?;
-                if live.iter().filter(|s| s.interface).count() as i64 >= MAX_DEVICES {
-                    return Err(ApiError::conflict(
-                        "This account has too many Silicon Interface devices.",
-                    )
-                    .hint("Keep one X-Ring-Device key per install, and remove old devices with DELETE /v1/devices/{device_id}."));
-                }
-                tx.execute(
-                    "INSERT INTO sessions (device_id, token_hash, account_uuid, name, ring_enabled, created_at, last_seen_at,
-                       expires_at, signed_in_at, introspected_at, webhook_until, interface)
-                     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5, ?6, ?5, ?5, ?7, 1)",
-                    params![
-                        device,
-                        no_token_hash(uuid, install),
-                        uuid,
-                        DEVICE_NAME,
-                        now,
-                        checked.expires_at,
-                        webhook_until
-                    ],
+    let accounts = &app.config.accounts_url;
+    let mut tx = app.db.begin().await?;
+    // Two requests of one install must not both create its device, nor two installs both be the
+    // fiftieth, and a deletion that has begun always signs this device out.
+    lock_account(&mut tx, uuid).await?;
+    if crate::deletion::gone(&mut tx, uuid).await? {
+        return Err(
+            ApiError::forbidden("This account deleted its Ring account.").hint(format!(
+                "Sign in to Ring itself to start again: the Ring apps, {} or the ring CLI.",
+                app.config.web_url
+            )),
+        );
+    }
+    match sessions::by_device(&mut tx, &device).await? {
+        Some(row) if row.account_uuid != uuid => return Err(ApiError::internal()),
+        Some(row) => match row.revoked_at {
+            Some(revoked) if checked.issued_at <= revoked => return Err(ended()),
+            Some(_) => {
+                exec!(
+                    tx,
+                    "UPDATE sessions SET revoked_at = NULL, revoke_reason = NULL, signed_in_at = $2, last_seen_at = $2,
+                       introspected_at = $2, expires_at = $3, webhook_until = $4, interface = TRUE,
+                       accounts_backend = $5, other_accounts = FALSE WHERE device_id = $1",
+                    &device,
+                    now,
+                    checked.expires_at,
+                    webhook_until,
+                    accounts
                 )?;
-                tracing::info!(device_id = %device, "interface device created");
             }
+            None => {
+                exec!(
+                    tx,
+                    "UPDATE sessions SET introspected_at = $2, expires_at = GREATEST(expires_at, $3), webhook_until = $4, interface = TRUE
+                     WHERE device_id = $1",
+                    &device,
+                    now,
+                    checked.expires_at,
+                    webhook_until
+                )?;
+            }
+        },
+        None => {
+            let live = sessions::live_for_account(&mut tx, uuid).await?;
+            if live.iter().filter(|s| s.interface).count() as i64 >= MAX_DEVICES {
+                return Err(ApiError::conflict(
+                    "This account has too many Silicon Interface devices.",
+                )
+                .hint("Keep one X-Ring-Device key per install, and remove old devices with DELETE /v1/devices/{device_id}."));
+            }
+            exec!(
+                tx,
+                "INSERT INTO sessions (device_id, token_hash, account_uuid, name, ring_enabled, created_at, last_seen_at,
+                   expires_at, signed_in_at, introspected_at, webhook_until, interface, accounts_backend)
+                 VALUES ($1, $2, $3, $4, TRUE, $5, $5, $6, $5, $5, $7, TRUE, $8)",
+                &device,
+                no_token_hash(uuid, install),
+                uuid,
+                DEVICE_NAME,
+                now,
+                checked.expires_at,
+                webhook_until,
+                accounts
+            )?;
+            tracing::info!(device_id = %device, "interface device created");
         }
-        // The same as any sign-in: the account is on Ring and has settings.
-        tx.execute(
-            "UPDATE accounts SET on_ring = 1, updated_at = ?2 WHERE uuid = ?1 AND on_ring = 0",
-            params![uuid, now],
-        )?;
-        crate::settings::ensure_row(tx, uuid)?;
-        Ok(())
-    })
+    }
+    // The same as any sign-in: the account is on Ring and has settings.
+    exec!(
+        tx,
+        "UPDATE accounts SET on_ring = TRUE, updated_at = $2 WHERE uuid = $1 AND NOT on_ring",
+        uuid,
+        now
+    )?;
+    crate::settings::ensure_row(&mut tx, uuid).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
-/// The token, checked now or within the last minute, and whether that was now.
-async fn checked(app: &AppState, token: &str) -> ApiResult<(Checked, bool)> {
-    let hash = sha256_hex(token.as_bytes());
-    if let Some(checked) = app.interfaces.recall(&hash, now_ms()) {
-        return Ok((checked, false));
-    }
+async fn find(app: &AppState, device: &str) -> DbResult<Option<(SessionRow, Account)>> {
+    let mut conn = app.db.conn().await?;
+    let Some(session) = sessions::by_device(&mut conn, device).await? else {
+        return Ok(None);
+    };
+    let account = accounts::get(&mut conn, &session.account_uuid).await?;
+    Ok(account.map(|account| (session, account)))
+}
+
+/// The token, checked now.
+async fn check_now(app: &AppState, token: &str, hash: String) -> ApiResult<Checked> {
     let checked = check(app, token).await?;
     // Stores the account (or refuses one that is not active) before a device is made for it.
     accounts::resolve(app, &checked.uuid).await?;
     app.interfaces.remember(hash, checked.clone(), now_ms());
-    Ok((checked, true))
+    Ok(checked)
 }
 
 /// The signed-in device behind an Accounts access token for Ring.
 pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) -> ApiResult<Auth> {
-    let (checked, fresh) = checked(app, token).await?;
-    let device = device_id(&checked.uuid, install);
-    let find = || {
-        app.db.with(|c| -> rusqlite::Result<_> {
-            let Some(session) = sessions::by_device(c, &device)? else {
-                return Ok(None);
-            };
-            let account = accounts::get(c, &session.account_uuid)?;
-            Ok(account.map(|account| (session, account)))
-        })
-    };
-    // One token may come from several installs, so a device can be new, or signed out, while the
-    // token was checked a moment ago.
-    let mut found = if fresh { None } else { find()? };
-    let current = found.as_ref().is_some_and(|(session, _)| {
-        session.interface
-            && session.revoked_at.is_none()
-            && session.expires_at >= checked.expires_at
-    });
-    if !current {
-        open_device(app, &checked, install)?;
-        found = find()?;
+    let hash = sha256_hex(token.as_bytes());
+    let mut found = None;
+    // Checked within the last minute, and nothing has happened to its device since.
+    if let Some(checked) = app.interfaces.recall(&hash, now_ms()) {
+        let device = device_id(&checked.uuid, install);
+        found = find(app, &device).await?.filter(|(session, _)| {
+            session.interface
+                && session.revoked_at.is_none()
+                && session.expires_at >= checked.expires_at
+        });
+    }
+    // Otherwise the device is new (one token may come from several installs), or a sign-in of this
+    // account ended, and what Accounts said before that does not count any more.
+    if found.is_none() {
+        let checked = check_now(app, token, hash).await?;
+        let device = device_id(&checked.uuid, install);
+        open_device(app, &checked, install).await?;
+        found = find(app, &device).await?;
     }
     let (session, account) = found.ok_or_else(ended)?;
     let now = now_ms();
@@ -359,12 +381,13 @@ pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) ->
         return Err(ended());
     }
     if session.last_seen_at.is_none_or(|t| now - t > 60_000) {
-        let _ = app.db.with(|c| {
-            c.execute(
-                "UPDATE sessions SET last_seen_at = ?2 WHERE device_id = ?1",
-                params![session.device_id, now],
-            )
-        });
+        let mut conn = app.db.conn().await?;
+        exec!(
+            conn,
+            "UPDATE sessions SET last_seen_at = $2 WHERE device_id = $1",
+            &session.device_id,
+            now
+        )?;
     }
     Ok(Auth {
         session,
@@ -373,19 +396,6 @@ pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) ->
         silicon_video: false,
         opus_audio: false,
     })
-}
-
-/// True when this is an Interface device and no live token has been seen for it. Its socket then
-/// closes, and the Interface opens a new one with a fresh token.
-pub fn lapsed(app: &AppState, device: &str) -> bool {
-    let row: rusqlite::Result<Option<SessionRow>> = app.db.with(|c| sessions::by_device(c, device));
-    match row {
-        Ok(Some(session)) => {
-            session.interface && (session.revoked_at.is_some() || session.expires_at <= now_ms())
-        }
-        Ok(None) => true,
-        Err(_) => false,
-    }
 }
 
 #[cfg(test)]

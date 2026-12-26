@@ -3,18 +3,21 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use ring_proto::internal::ToMedia;
 use ring_proto::{
     Account, AccountKind, ApproveContext, ContextAction, ContextApproval, ContextMode,
     ContextPreview, ContextPreviewRequest, Greetings, Items, RepresentativeSettings, Settings,
     SettingsPatch, VoiceList, VoicemailReason, VoicemailSettings, limits, merge_context,
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
+use sqlx::FromRow;
 
 use crate::app::AppState;
 use crate::calls::{enum_from, enum_str};
+use crate::db::{Conn, Result, exec, row, rows, share_accounts};
 use crate::error::{ApiError, ApiResult};
 use crate::extract::{ApiJson, Auth};
+use crate::media;
 use crate::util::{check_len, new_id, now_ms, time};
 
 const PREPARATION_TTL_MS: i64 = 15 * 60 * 1000;
@@ -26,50 +29,79 @@ pub struct StoredSettings {
     pub context_revision: u64,
 }
 
-pub fn ensure_row(conn: &Connection, uuid: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT OR IGNORE INTO settings (account_uuid, voice, updated_at) VALUES (?1, ?2, ?3)",
-        params![uuid, ring_proto::DEFAULT_VOICE, now_ms()],
+#[derive(FromRow)]
+struct Row {
+    voice: String,
+    default_context: String,
+    context_mode: String,
+    context_required: bool,
+    voicemail_enabled: bool,
+    greeting_busy: Option<String>,
+    greeting_declined: Option<String>,
+    greeting_missed: Option<String>,
+    revision: i64,
+    context_revision: i64,
+}
+
+pub async fn ensure_row(conn: &mut Conn, uuid: &str) -> Result<()> {
+    exec!(
+        conn,
+        "INSERT INTO settings (account_uuid, voice, updated_at) VALUES ($1, $2, $3) ON CONFLICT (account_uuid) DO NOTHING",
+        uuid,
+        ring_proto::DEFAULT_VOICE,
+        now_ms()
     )?;
     Ok(())
 }
 
-pub fn load(conn: &Connection, uuid: &str) -> rusqlite::Result<StoredSettings> {
-    let row = conn
-        .query_row(
-            "SELECT voice, default_context, context_mode, context_required, voicemail_enabled, greeting_busy, greeting_declined,
-               greeting_missed, revision, context_revision FROM settings WHERE account_uuid = ?1",
-            [uuid],
-            |r| {
-                let mode: String = r.get(2)?;
-                Ok(StoredSettings {
-                    settings: Settings {
-                        voice: r.get(0)?,
-                        representative: RepresentativeSettings {
-                            default_context: r.get(1)?,
-                            context_mode: enum_from(&mode).unwrap_or(ContextMode::Append),
-                            context_required: r.get::<_, i64>(3)? != 0,
-                        },
-                        voicemail: VoicemailSettings {
-                            enabled: r.get::<_, i64>(4)? != 0,
-                            greetings: Greetings { busy: r.get(5)?, declined: r.get(6)?, missed: r.get(7)? },
-                        },
-                        revision: r.get::<_, i64>(8)? as u64,
-                    },
-                    context_revision: r.get::<_, i64>(9)? as u64,
-                })
+pub async fn load(conn: &mut Conn, uuid: &str) -> Result<StoredSettings> {
+    let found: Option<Row> = row!(
+        conn,
+        "SELECT voice, default_context, context_mode, context_required, voicemail_enabled, greeting_busy, greeting_declined,
+           greeting_missed, revision, context_revision FROM settings WHERE account_uuid = $1",
+        uuid
+    )?;
+    let Some(r) = found else {
+        return Ok(StoredSettings {
+            settings: Settings {
+                voice: ring_proto::DEFAULT_VOICE.into(),
+                representative: RepresentativeSettings::default(),
+                voicemail: VoicemailSettings::default(),
+                revision: 1,
             },
-        )
-        .optional()?;
-    Ok(row.unwrap_or_else(|| StoredSettings {
+            context_revision: 1,
+        });
+    };
+    Ok(StoredSettings {
         settings: Settings {
-            voice: ring_proto::DEFAULT_VOICE.into(),
-            representative: RepresentativeSettings::default(),
-            voicemail: VoicemailSettings::default(),
-            revision: 1,
+            voice: r.voice,
+            representative: RepresentativeSettings {
+                default_context: r.default_context,
+                context_mode: enum_from(&r.context_mode).unwrap_or(ContextMode::Append),
+                context_required: r.context_required,
+            },
+            voicemail: VoicemailSettings {
+                enabled: r.voicemail_enabled,
+                greetings: Greetings {
+                    busy: r.greeting_busy,
+                    declined: r.greeting_declined,
+                    missed: r.greeting_missed,
+                },
+            },
+            revision: r.revision as u64,
         },
-        context_revision: 1,
-    }))
+        context_revision: r.context_revision as u64,
+    })
+}
+
+/// The same, kept as it is until the transaction ends. For what is decided from the settings.
+async fn load_locked(conn: &mut Conn, uuid: &str) -> Result<StoredSettings> {
+    exec!(
+        conn,
+        "SELECT 1 FROM settings WHERE account_uuid = $1 FOR UPDATE",
+        uuid
+    )?;
+    load(conn, uuid).await
 }
 
 /// What the caller hears before the beep, in the callee's voice.
@@ -105,22 +137,34 @@ pub fn greeting_text(settings: &Settings, callee: &Account, reason: VoicemailRea
 
 /// Has ring-media prepare the account's three effective greetings in its voice, so a caller who
 /// reaches voicemail hears the greeting at once instead of waiting for it to be synthesized.
-pub fn prepare_greetings(app: &AppState, settings: &Settings, account: &Account) {
+/// `ringid`: the call that may need them, so the worker that has it prepares them.
+pub async fn prepare_greetings(
+    conn: &mut Conn,
+    ringid: Option<&str>,
+    settings: &Settings,
+    account: &Account,
+) -> Result<()> {
     if !settings.voicemail.enabled {
-        return;
+        return Ok(());
     }
-    for reason in [
+    let commands = [
         VoicemailReason::Busy,
         VoicemailReason::Declined,
         VoicemailReason::Missed,
-    ] {
-        app.media
-            .prepare_greeting(&settings.voice, &greeting_text(settings, account, reason));
+    ]
+    .map(|reason| ToMedia::GreetingPrepare {
+        voice: settings.voice.clone(),
+        text: greeting_text(settings, account, reason),
+    });
+    match ringid {
+        Some(ringid) => media::send_for(conn, ringid, &commands).await,
+        None => media::send(conn, &commands).await,
     }
 }
 
 pub async fn get_settings(State(app): State<AppState>, auth: Auth) -> ApiResult<Json<Settings>> {
-    Ok(Json(app.db.with(|c| load(c, auth.uuid()))?.settings))
+    let mut conn = app.db.conn().await?;
+    Ok(Json(load(&mut conn, auth.uuid()).await?.settings))
 }
 
 pub async fn patch_settings(
@@ -163,85 +207,91 @@ pub async fn patch_settings(
             }
         }
     }
-    let uuid = auth.uuid().to_string();
-    let (settings, greetings_changed) = app.db.tx(|tx| -> ApiResult<(Settings, bool)> {
-        // A request still in flight when its Ring account was deleted must not bring its settings
-        // back: they are what marks an account as using Ring again.
-        if crate::deletion::gone(tx, &uuid)? {
-            return Err(ApiError::session_expired());
-        }
-        ensure_row(tx, &uuid)?;
-        let before = load(tx, &uuid)?;
-        let mut s = before.settings.clone();
-        if let Some(voice) = &patch.voice {
-            s.voice = voice.clone();
-        }
-        let mut context_changed = false;
-        if let Some(rep) = &patch.representative {
-            if let Some(text) = &rep.default_context {
-                let text = text.trim().to_string();
-                context_changed |= text != s.representative.default_context;
-                s.representative.default_context = text;
-            }
-            if let Some(mode) = rep.context_mode {
-                context_changed |= mode != s.representative.context_mode;
-                s.representative.context_mode = mode;
-            }
-            if let Some(required) = rep.context_required {
-                s.representative.context_required = required;
-            }
-        }
-        if let Some(vm) = &patch.voicemail {
-            if let Some(enabled) = vm.enabled {
-                s.voicemail.enabled = enabled;
-            }
-            if let Some(g) = &vm.greetings {
-                let set = |slot: &mut Option<String>, value: &Option<Option<String>>| {
-                    if let Some(v) = value {
-                        *slot = v.as_ref().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-                    }
-                };
-                set(&mut s.voicemail.greetings.busy, &g.busy);
-                set(&mut s.voicemail.greetings.declined, &g.declined);
-                set(&mut s.voicemail.greetings.missed, &g.missed);
-            }
-        }
-        let greetings_changed = s.voice != before.settings.voice || s.voicemail != before.settings.voicemail;
-        let mut revision = before.settings.revision;
-        if s != before.settings {
-            revision += 1;
-        }
-        s.revision = revision;
-        let context_revision = before.context_revision + context_changed as u64;
-        let now = now_ms();
-        tx.execute(
-            "UPDATE settings SET voice = ?2, default_context = ?3, context_mode = ?4, context_required = ?5, voicemail_enabled = ?6,
-               greeting_busy = ?7, greeting_declined = ?8, greeting_missed = ?9, revision = ?10, context_revision = ?11, updated_at = ?12
-             WHERE account_uuid = ?1",
-            params![
-                uuid,
-                s.voice,
-                s.representative.default_context,
-                s.representative.context_mode.as_str(),
-                s.representative.context_required as i64,
-                s.voicemail.enabled as i64,
-                s.voicemail.greetings.busy,
-                s.voicemail.greetings.declined,
-                s.voicemail.greetings.missed,
-                revision as i64,
-                context_revision as i64,
-                now
-            ],
-        )?;
-        if context_changed {
-            tx.execute("UPDATE context_approvals SET revoked_at = ?2 WHERE account_uuid = ?1 AND revoked_at IS NULL", params![uuid, now])?;
-        }
-        Ok((s, greetings_changed))
-    })?;
-    if greetings_changed {
-        prepare_greetings(&app, &settings, &auth.account);
+    let uuid = auth.uuid();
+    let mut tx = app.db.begin().await?;
+    // A request still in flight when its Ring account was deleted must not bring its settings
+    // back: they are what marks an account as using Ring again.
+    share_accounts(&mut tx, &[uuid]).await?;
+    if crate::deletion::gone(&mut tx, uuid).await? {
+        return Err(ApiError::session_expired());
     }
-    Ok(Json(settings))
+    ensure_row(&mut tx, uuid).await?;
+    let before = load_locked(&mut tx, uuid).await?;
+    let mut s = before.settings.clone();
+    if let Some(voice) = &patch.voice {
+        s.voice = voice.clone();
+    }
+    let mut context_changed = false;
+    if let Some(rep) = &patch.representative {
+        if let Some(text) = &rep.default_context {
+            let text = text.trim().to_string();
+            context_changed |= text != s.representative.default_context;
+            s.representative.default_context = text;
+        }
+        if let Some(mode) = rep.context_mode {
+            context_changed |= mode != s.representative.context_mode;
+            s.representative.context_mode = mode;
+        }
+        if let Some(required) = rep.context_required {
+            s.representative.context_required = required;
+        }
+    }
+    if let Some(vm) = &patch.voicemail {
+        if let Some(enabled) = vm.enabled {
+            s.voicemail.enabled = enabled;
+        }
+        if let Some(g) = &vm.greetings {
+            let set = |slot: &mut Option<String>, value: &Option<Option<String>>| {
+                if let Some(v) = value {
+                    *slot = v
+                        .as_ref()
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty());
+                }
+            };
+            set(&mut s.voicemail.greetings.busy, &g.busy);
+            set(&mut s.voicemail.greetings.declined, &g.declined);
+            set(&mut s.voicemail.greetings.missed, &g.missed);
+        }
+    }
+    let greetings_changed =
+        s.voice != before.settings.voice || s.voicemail != before.settings.voicemail;
+    if s != before.settings {
+        s.revision = before.settings.revision + 1;
+    }
+    let context_revision = before.context_revision + context_changed as u64;
+    let now = now_ms();
+    exec!(
+        tx,
+        "UPDATE settings SET voice = $2, default_context = $3, context_mode = $4, context_required = $5, voicemail_enabled = $6,
+           greeting_busy = $7, greeting_declined = $8, greeting_missed = $9, revision = $10, context_revision = $11, updated_at = $12
+         WHERE account_uuid = $1",
+        uuid,
+        &s.voice,
+        &s.representative.default_context,
+        s.representative.context_mode.as_str(),
+        s.representative.context_required,
+        s.voicemail.enabled,
+        &s.voicemail.greetings.busy,
+        &s.voicemail.greetings.declined,
+        &s.voicemail.greetings.missed,
+        s.revision as i64,
+        context_revision as i64,
+        now
+    )?;
+    if context_changed {
+        exec!(
+            tx,
+            "UPDATE context_approvals SET revoked_at = $2 WHERE account_uuid = $1 AND revoked_at IS NULL",
+            uuid,
+            now
+        )?;
+    }
+    if greetings_changed {
+        prepare_greetings(&mut tx, None, &s, &auth.account).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(s))
 }
 
 pub async fn voices() -> Json<VoiceList> {
@@ -253,101 +303,110 @@ pub async fn voices() -> Json<VoiceList> {
 
 // ---- context ----------------------------------------------------------------------------------
 
-fn approval_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ContextApproval> {
-    let mode: String = r.get(2)?;
-    Ok(ContextApproval {
-        approval_id: r.get(0)?,
-        default_revision: r.get::<_, i64>(1)? as u64,
-        mode: enum_from(&mode).unwrap_or(ContextMode::Append),
-        created_at: time(r.get(3)?),
-        expires_at: time(r.get(4)?),
-    })
+#[derive(FromRow)]
+struct ApprovalRow {
+    approval_id: String,
+    default_revision: i64,
+    mode: String,
+    created_at: i64,
+    expires_at: i64,
+}
+
+impl From<ApprovalRow> for ContextApproval {
+    fn from(r: ApprovalRow) -> ContextApproval {
+        ContextApproval {
+            approval_id: r.approval_id,
+            default_revision: r.default_revision as u64,
+            mode: enum_from(&r.mode).unwrap_or(ContextMode::Append),
+            created_at: time(r.created_at),
+            expires_at: time(r.expires_at),
+        }
+    }
 }
 
 /// A live approval covering this account, default revision and mode (a specific one if given).
-fn valid_approval(
-    conn: &Connection,
+async fn valid_approval(
+    conn: &mut Conn,
     uuid: &str,
     revision: u64,
     mode: ContextMode,
     approval_id: Option<&str>,
-) -> rusqlite::Result<Option<ContextApproval>> {
-    conn.query_row(
+) -> Result<Option<ContextApproval>> {
+    let found: Option<ApprovalRow> = row!(
+        conn,
         "SELECT approval_id, default_revision, mode, created_at, expires_at FROM context_approvals
-         WHERE account_uuid = ?1 AND default_revision = ?2 AND mode = ?3 AND revoked_at IS NULL AND expires_at > ?4
-           AND (?5 IS NULL OR approval_id = ?5)
+         WHERE account_uuid = $1 AND default_revision = $2 AND mode = $3 AND revoked_at IS NULL AND expires_at > $4
+           AND ($5::TEXT IS NULL OR approval_id = $5)
          ORDER BY expires_at DESC LIMIT 1",
-        params![uuid, revision as i64, mode.as_str(), now_ms(), approval_id],
-        approval_from_row,
-    )
-    .optional()
+        uuid,
+        revision as i64,
+        mode.as_str(),
+        now_ms(),
+        approval_id
+    )?;
+    Ok(found.map(ContextApproval::from))
 }
 
-struct Prepared {
-    preview: ContextPreview,
-}
-
-fn prepare(
-    conn: &Connection,
+/// The context a call would get, and whether its stored part still needs approval (`store` keeps the
+/// preview for that).
+async fn prepare(
+    conn: &mut Conn,
     uuid: &str,
     action: ContextAction,
-    target: Option<&str>,
     supplied: Option<String>,
     mode: Option<ContextMode>,
     approval_id: Option<&str>,
-) -> ApiResult<Prepared> {
+) -> ApiResult<ContextPreview> {
     let supplied = supplied
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     if let Some(text) = &supplied {
         check_len("context", text, limits::CONTEXT)?;
     }
-    let stored = load(conn, uuid)?;
+    let stored = load(conn, uuid).await?;
     let rep = &stored.settings.representative;
     let mode = mode.unwrap_or(rep.context_mode);
     let (effective, uses_default) = merge_context(&rep.default_context, supplied.as_deref(), mode);
     check_len("context", &effective, limits::CONTEXT)?;
     let approval = if uses_default {
-        valid_approval(conn, uuid, stored.context_revision, mode, approval_id)?
+        valid_approval(conn, uuid, stored.context_revision, mode, approval_id).await?
     } else {
         None
     };
-    let now = now_ms();
-    let preparation_id = new_id(ring_proto::prefix::PREPARATION);
-    let expires_at = now + PREPARATION_TTL_MS;
-    conn.execute(
-        "INSERT INTO context_preparations (preparation_id, account_uuid, action, target, default_context, default_revision, supplied_context,
-           mode, effective_context, uses_default, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            preparation_id,
-            uuid,
-            enum_str(&action),
-            target,
-            rep.default_context,
-            stored.context_revision as i64,
-            supplied,
-            mode.as_str(),
-            effective,
-            uses_default as i64,
-            now,
-            expires_at
-        ],
-    )?;
-    Ok(Prepared {
-        preview: ContextPreview {
-            preparation_id,
-            action,
-            default_context: rep.default_context.clone(),
-            default_revision: stored.context_revision,
-            supplied_context: supplied,
-            mode,
-            effective_context: effective,
-            uses_default,
-            approval_required: uses_default && approval.is_none(),
-            approval,
-            expires_at: time(expires_at),
-        },
+    Ok(ContextPreview {
+        preparation_id: new_id(ring_proto::prefix::PREPARATION),
+        action,
+        default_context: rep.default_context.clone(),
+        default_revision: stored.context_revision,
+        supplied_context: supplied,
+        mode,
+        effective_context: effective,
+        uses_default,
+        approval_required: uses_default && approval.is_none(),
+        approval,
+        expires_at: time(now_ms() + PREPARATION_TTL_MS),
     })
+}
+
+async fn store(conn: &mut Conn, uuid: &str, target: &str, preview: &ContextPreview) -> Result<()> {
+    exec!(
+        conn,
+        "INSERT INTO context_preparations (preparation_id, account_uuid, action, target, default_context, default_revision, supplied_context,
+           mode, effective_context, uses_default, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        &preview.preparation_id,
+        uuid,
+        enum_str(&preview.action),
+        target,
+        &preview.default_context,
+        preview.default_revision as i64,
+        &preview.supplied_context,
+        preview.mode.as_str(),
+        &preview.effective_context,
+        preview.uses_default,
+        now_ms(),
+        preview.expires_at.millis()
+    )?;
+    Ok(())
 }
 
 pub struct ResolvedContext {
@@ -356,7 +415,7 @@ pub struct ResolvedContext {
 
 /// The effective context for `init`/`accept`. Fails with `context_required` or
 /// `context_approval_required` (whose details are the preview to approve).
-pub fn resolve_context(
+pub async fn resolve_context(
     app: &AppState,
     uuid: &str,
     action: ContextAction,
@@ -365,17 +424,13 @@ pub fn resolve_context(
     mode: Option<ContextMode>,
     approval_id: Option<String>,
 ) -> ApiResult<ResolvedContext> {
-    let required = app
-        .db
-        .with(|c| load(c, uuid))?
+    let mut conn = app.db.conn().await?;
+    let required = load(&mut conn, uuid)
+        .await?
         .settings
         .representative
         .context_required;
-    let supplied_clean = supplied
-        .as_ref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if required && supplied_clean.is_none() {
+    if required && supplied.as_ref().is_none_or(|s| s.trim().is_empty()) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             ring_proto::codes::CONTEXT_REQUIRED,
@@ -383,44 +438,32 @@ pub fn resolve_context(
         )
         .hint("Pass --context with what the representative should know."));
     }
-    // A preview is stored only when approval is needed, so plain calls leave no rows behind.
-    let outcome = app
-        .db
-        .tx(|tx| -> ApiResult<Result<String, ContextPreview>> {
-            let prepared = prepare(
-                tx,
-                uuid,
-                action,
-                Some(target),
-                supplied.clone(),
-                mode,
-                approval_id.as_deref(),
-            )?;
-            if prepared.preview.approval_required {
-                Ok(Err(prepared.preview))
-            } else {
-                tx.execute(
-                    "DELETE FROM context_preparations WHERE preparation_id = ?1",
-                    [&prepared.preview.preparation_id],
-                )?;
-                Ok(Ok(prepared.preview.effective_context))
-            }
-        })?;
-    match outcome {
-        Ok(text) => Ok(ResolvedContext { text }),
-        Err(preview) => {
-            let approve = format!("ring context approve {} --for 1h", preview.preparation_id);
-            Err(ApiError::new(
-                StatusCode::CONFLICT,
-                ring_proto::codes::CONTEXT_APPROVAL_REQUIRED,
-                "Approve your stored default context first.",
-            )
-            .hint(format!(
-                "Review the effective context, run `{approve}`, then repeat the command."
-            ))
-            .details(serde_json::to_value(&preview).unwrap_or_else(|_| json!({}))))
-        }
+    let preview = prepare(
+        &mut conn,
+        uuid,
+        action,
+        supplied,
+        mode,
+        approval_id.as_deref(),
+    )
+    .await?;
+    if !preview.approval_required {
+        return Ok(ResolvedContext {
+            text: preview.effective_context,
+        });
     }
+    // A preview is stored only when approval is needed, so plain calls leave no rows behind.
+    store(&mut conn, uuid, target, &preview).await?;
+    let approve = format!("ring context approve {} --for 1h", preview.preparation_id);
+    Err(ApiError::new(
+        StatusCode::CONFLICT,
+        ring_proto::codes::CONTEXT_APPROVAL_REQUIRED,
+        "Approve your stored default context first.",
+    )
+    .hint(format!(
+        "Review the effective context, run `{approve}`, then repeat the command."
+    ))
+    .details(serde_json::to_value(&preview).unwrap_or_else(|_| json!({}))))
 }
 
 pub async fn preview(
@@ -441,35 +484,31 @@ pub async fn preview(
                 .ok_or_else(|| ApiError::invalid("`to` is required for action init."))?;
             crate::accounts::resolve(&app, to).await?.id
         }
-        ContextAction::Accept => {
-            let ringid = req
-                .ringid
-                .clone()
-                .ok_or_else(|| ApiError::invalid("`ringid` is required for action accept."))?;
-            let data = app
-                .db
-                .with(|c| crate::calls::load(c, &ringid))?
-                .ok_or_else(|| ApiError::not_found("Call"))?;
-            if !data.can_view(auth.uuid()) {
-                return Err(ApiError::not_participant());
-            }
-            ringid
-        }
+        ContextAction::Accept => req
+            .ringid
+            .clone()
+            .ok_or_else(|| ApiError::invalid("`ringid` is required for action accept."))?,
     };
-    let preview = app
-        .db
-        .tx(|tx| {
-            prepare(
-                tx,
-                auth.uuid(),
-                req.action,
-                Some(&target),
-                req.context.clone(),
-                req.context_mode,
-                None,
-            )
-        })?
-        .preview;
+    let uuid = auth.uuid();
+    let mut conn = app.db.conn().await?;
+    if matches!(req.action, ContextAction::Accept) {
+        let data = crate::calls::load(&mut conn, &target)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Call"))?;
+        if !data.can_view(uuid) {
+            return Err(ApiError::not_participant());
+        }
+    }
+    let preview = prepare(
+        &mut conn,
+        uuid,
+        req.action,
+        req.context,
+        req.context_mode,
+        None,
+    )
+    .await?;
+    store(&mut conn, uuid, &target, &preview).await?;
     Ok(Json(preview))
 }
 
@@ -489,37 +528,45 @@ pub async fn approve(
             "valid_for_seconds must be between 1 and 86400.",
         ));
     }
-    let uuid = auth.uuid().to_string();
-    let approval = app.db.tx(|tx| -> ApiResult<ContextApproval> {
-        let prep: Option<(i64, String, i64)> = tx
-            .query_row(
-                "SELECT default_revision, mode, expires_at FROM context_preparations WHERE preparation_id = ?1 AND account_uuid = ?2",
-                params![req.preparation_id, uuid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let (revision, mode, expires_at) = prep.ok_or_else(|| ApiError::not_found("Preparation"))?;
-        if expires_at <= now_ms() {
-            return Err(ApiError::conflict("This preview expired.").hint("Run the preview again."));
-        }
-        let current = load(tx, &uuid)?.context_revision as i64;
-        if current != revision {
-            return Err(ApiError::conflict("Your default context changed after this preview.").hint("Preview again and approve the new text."));
-        }
-        let now = now_ms();
-        let approval = ContextApproval {
-            approval_id: new_id(ring_proto::prefix::APPROVAL),
-            default_revision: revision as u64,
-            mode: enum_from(&mode).unwrap_or(ContextMode::Append),
-            created_at: time(now),
-            expires_at: time(now + seconds as i64 * 1000),
-        };
-        tx.execute(
-            "INSERT INTO context_approvals (approval_id, account_uuid, default_revision, mode, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![approval.approval_id, uuid, revision, mode, now, approval.expires_at.millis()],
-        )?;
-        Ok(approval)
-    })?;
+    let uuid = auth.uuid();
+    let mut tx = app.db.begin().await?;
+    let prep: Option<(i64, String, i64)> = row!(
+        tx,
+        "SELECT default_revision, mode, expires_at FROM context_preparations WHERE preparation_id = $1 AND account_uuid = $2",
+        &req.preparation_id,
+        uuid
+    )?;
+    let (revision, mode, expires_at) = prep.ok_or_else(|| ApiError::not_found("Preparation"))?;
+    if expires_at <= now_ms() {
+        return Err(ApiError::conflict("This preview expired.").hint("Run the preview again."));
+    }
+    // Locked, so a change of the default context comes after this approval and revokes it.
+    let current = load_locked(&mut tx, uuid).await?.context_revision as i64;
+    if current != revision {
+        return Err(
+            ApiError::conflict("Your default context changed after this preview.")
+                .hint("Preview again and approve the new text."),
+        );
+    }
+    let now = now_ms();
+    let approval = ContextApproval {
+        approval_id: new_id(ring_proto::prefix::APPROVAL),
+        default_revision: revision as u64,
+        mode: enum_from(&mode).unwrap_or(ContextMode::Append),
+        created_at: time(now),
+        expires_at: time(now + seconds as i64 * 1000),
+    };
+    exec!(
+        tx,
+        "INSERT INTO context_approvals (approval_id, account_uuid, default_revision, mode, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6)",
+        &approval.approval_id,
+        uuid,
+        revision,
+        mode,
+        now,
+        approval.expires_at.millis()
+    )?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(approval)))
 }
 
@@ -527,14 +574,15 @@ pub async fn list_approvals(
     State(app): State<AppState>,
     auth: Auth,
 ) -> ApiResult<Json<Items<ContextApproval>>> {
-    let items = app.db.with(|c| {
-        let mut stmt = c.prepare(
-            "SELECT approval_id, default_revision, mode, created_at, expires_at FROM context_approvals
-             WHERE account_uuid = ?1 AND revoked_at IS NULL AND expires_at > ?2 ORDER BY created_at DESC",
-        )?;
-        let rows = stmt.query_map(params![auth.uuid(), now_ms()], approval_from_row)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-    })?;
+    let mut conn = app.db.conn().await?;
+    let found: Vec<ApprovalRow> = rows!(
+        conn,
+        "SELECT approval_id, default_revision, mode, created_at, expires_at FROM context_approvals
+         WHERE account_uuid = $1 AND revoked_at IS NULL AND expires_at > $2 ORDER BY created_at DESC",
+        auth.uuid(),
+        now_ms()
+    )?;
+    let items = found.into_iter().map(ContextApproval::from).collect();
     Ok(Json(Items { items }))
 }
 
@@ -543,12 +591,14 @@ pub async fn revoke_approval(
     auth: Auth,
     Path(approval_id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let changed = app.db.with(|c| {
-        c.execute(
-            "UPDATE context_approvals SET revoked_at = ?3 WHERE approval_id = ?1 AND account_uuid = ?2 AND revoked_at IS NULL",
-            params![approval_id, auth.uuid(), now_ms()],
-        )
-    })?;
+    let mut conn = app.db.conn().await?;
+    let changed = exec!(
+        conn,
+        "UPDATE context_approvals SET revoked_at = $3 WHERE approval_id = $1 AND account_uuid = $2 AND revoked_at IS NULL",
+        &approval_id,
+        auth.uuid(),
+        now_ms()
+    )?;
     if changed == 0 {
         return Err(ApiError::not_found("Approval"));
     }

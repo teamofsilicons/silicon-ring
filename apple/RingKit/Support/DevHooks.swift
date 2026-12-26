@@ -70,7 +70,7 @@ enum DevHooks {
         // `-RingDevServer https://…` persists like the developer setting, so push-woken launches
         // (which get no arguments) keep talking to the same server.
         if let server = launchValue("RingDevServer").flatMap(ServerConfig.normalize) {
-            ServerConfig.override = server == ServerConfig.defaultURL ? nil : server
+            ServerConfig.saved = server == ServerConfig.defaultURL ? nil : server
         }
         if let token = defaults.string(forKey: "RingDevSession"),
            let uuid = defaults.string(forKey: "RingDevAccountUUID"),

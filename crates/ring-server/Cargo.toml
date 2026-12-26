@@ -19,18 +19,19 @@ serde_json.workspace = true
 chrono.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, features = ["json"] }
 url.workspace = true
 uuid.workspace = true
 livekit-api.workspace = true
 
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "ws"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
-tower-http = { version = "0.6", default-features = false, features = ["cors", "fs", "limit", "set-header"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "cors", "fs", "limit", "set-header"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "form"] }
-rusqlite = { version = "0.38", features = ["bundled"] }
-silicon-accounts-client = "0.9.1"
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-ring-webpki"] }
+silicon-accounts-client = { git = "https://github.com/teamofsilicons/silicon-accounts", rev = "595da90ad98bf89e1e59ab2104083524ed0bb684" }
 aes-gcm = "0.10"
 sha2 = "0.10"
 hmac = "0.12"

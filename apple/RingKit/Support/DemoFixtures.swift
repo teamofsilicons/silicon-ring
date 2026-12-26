@@ -63,8 +63,8 @@ struct DemoFixtures: Sendable {
             Voice(id: "meridian", name: "Meridian", description: "Clear and balanced"),
         ]
         meta = Meta(
-            appID: "ring", version: AppInfo.version, apiVersion: "1", accountsURL: AppInfo.defaultAccountsURL.absoluteString,
-            webURL: "https://ring.teamofsilicons.com",
+            appID: "ring", version: AppInfo.version, apiVersion: "1", accountsURL: Endpoints.accountsPages.absoluteString,
+            webURL: Endpoints.ringPages.absoluteString,
             redirectURIs: RedirectURIs(native: AppInfo.nativeRedirectURI, loopback: "http://127.0.0.1/auth/callback"),
             limits: .standard, ringingSeconds: 60, voicemailMaxSeconds: 120, voices: voices, defaultVoice: "gleam",
             webpushPublicKey: nil, features: ["video", "handoff", "silicon_video"])

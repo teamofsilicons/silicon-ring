@@ -125,6 +125,13 @@ pub enum FromMedia {
     #[serde(rename = "hello")]
     Hello {
         version: String,
+        /// This process, for as long as it runs: `ring-server` gives each call to one worker, and
+        /// finds it again after either side reconnects.
+        #[serde(default)]
+        worker_id: String,
+        /// It is stopping: it keeps the calls it has until they end and takes no new ones.
+        #[serde(default)]
+        draining: bool,
         active_rings: Vec<String>,
         /// Whether representatives can see cameras. Absent from older workers.
         #[serde(default)]
@@ -134,6 +141,9 @@ pub enum FromMedia {
         #[serde(default)]
         stores_opus: bool,
     },
+    /// It got the signal to stop: give it no new calls. The ones it has stay with it until they end.
+    #[serde(rename = "draining")]
+    Draining,
     #[serde(rename = "speech.partial")]
     SpeechPartial {
         ringid: String,

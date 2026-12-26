@@ -195,8 +195,8 @@ public sealed class Meta
     public string AppId { get; init; } = "ring";
     public string Version { get; init; } = "";
     public string ApiVersion { get; init; } = "v1";
-    public string AccountsUrl { get; init; } = "https://accounts.teamofsilicons.com";
-    public string WebUrl { get; init; } = "https://ring.teamofsilicons.com";
+    public string AccountsUrl { get; init; } = Services.Endpoints.AccountsPages;
+    public string WebUrl { get; init; } = Services.Endpoints.RingPages;
     public RedirectUris? RedirectUris { get; init; }
     public Limits Limits { get; init; } = new();
     public int RingingSeconds { get; init; } = 60;

@@ -43,16 +43,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// API origin [default: https://backend.ring.teamofsilicons.com]. A session is bound to the
-    /// origin that issued it.
-    #[arg(
-        long,
-        global = true,
-        value_name = "URL",
-        env = "RING_API_URL",
-        hide_env_values = true
-    )]
-    pub api_url: Option<String>,
+    /// Ring's server [env: SILICON_RING_BACKEND_URL] [default:
+    /// https://backend.ring.teamofsilicons.com]. A session is bound to the server that issued it.
+    /// Save it with `ring config set '{"ring-backend-url":"…"}'`.
+    #[arg(long, global = true, value_name = "URL")]
+    pub ring_backend_url: Option<String>,
 
     /// Retry a mutation (call init, call invite, send, voicemail leave) safely with the same key.
     #[arg(long, global = true, value_name = "KEY")]
@@ -679,7 +674,9 @@ representative.default_context     up to 400 characters (\"\" clears it)\n  \
 representative.context_mode        append | prepend | overwrite\n  \
 representative.context_required    true | false\n  \
 voicemail.enabled                  true | false\n  \
-voicemail.greetings.busy|declined|missed   up to 300 characters, or null for the default\n\n\
+voicemail.greetings.busy|declined|missed   up to 300 characters, or null for the default\n  \
+ring-backend-url                   the Ring server this CLI uses, or null for the default. Saved on \
+this computer, so set it on its own; it needs no sign-in\n\n\
 Changing the default context or its mode withdraws your context approvals.",
         after_help = "Examples:\n  ring config set '{\"voice\":\"vesper\"}'\n  \
 ring config set '{\"representative.default_context\":\"I am TOS. Ask me before promising dates.\",\"representative.context_mode\":\"append\"}'\n\n\

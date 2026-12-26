@@ -62,9 +62,7 @@ android {
         targetSdk = 36
         versionCode = 1_000_008
         versionName = "1.3.0"
-        buildConfigField("String", "ACCOUNTS_URL", "\"https://accounts.teamofsilicons.com\"")
         buildConfigField("String", "SOURCE_URL", "\"https://github.com/teamofsilicons/silicon-ring\"")
-        buildConfigField("String", "PRIVACY_URL", "\"https://ring.teamofsilicons.com/privacy\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
@@ -84,10 +82,11 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField("String", "DEFAULT_API_URL", "\"http://192.168.29.75:8765\"")
+            buildConfigField("String", "DEV_BACKEND_URL", "\"http://192.168.29.75:8765\"")
         }
         release {
-            buildConfigField("String", "DEFAULT_API_URL", "\"https://backend.ring.teamofsilicons.com\"")
+            // Release builds use the address in data/Endpoints.kt.
+            buildConfigField("String", "DEV_BACKEND_URL", "\"\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

@@ -1,12 +1,14 @@
 name: CI
 
 # Format, lint and type-check the Rust workspace on Linux and macOS, and lint and build the web
-# app. The project has no test suite; correctness is checked by building and running for real.
+# app. Runs the tests of the server and of move-data; backend.yml tests the finished image.
 
 on:
   push:
     branches: [main, rebuild-v1]
+  # A draft is not checked yet; it is when it becomes ready for review.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -23,6 +25,7 @@ env:
 jobs:
   rust:
     name: Rust (${{ matrix.os }})
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -63,8 +66,26 @@ jobs:
 
   server-tests:
     name: Server tests
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Without these two, the tests that need them pass without testing anything.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
+      s3:
+        image: adobe/s3mock
+        env:
+          COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ring-test
+        ports: ["9090:9090"]
+    env:
+      RING_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+      RING_TEST_S3_ENDPOINT: http://127.0.0.1:9090
     steps:
       - uses: actions/checkout@v7
 
@@ -76,10 +97,11 @@ jobs:
 
       # ring-server does not use libwebrtc, so this needs neither its download nor clang 21.
       - name: Test
-        run: cargo test --locked -p silicon-ring-server
+        run: cargo test --locked -p silicon-ring-proto -p silicon-ring-server -p silicon-ring-move-data
 
   web:
     name: Web
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -103,13 +125,12 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
-      - name: Build the static export
-        run: |
-          npm run build
-          test -f out/index.html
+      - name: Build
+        run: npm run build
 
   scripts:
     name: Deploy and build scripts
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

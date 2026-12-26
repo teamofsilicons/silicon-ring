@@ -45,6 +45,7 @@ import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.data.ApiException
 import com.teamofsilicons.ring.data.Appearance
 import com.teamofsilicons.ring.data.Device
+import com.teamofsilicons.ring.data.Endpoints
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.components.Avatar
 import com.teamofsilicons.ring.ui.components.Badge
@@ -136,7 +137,7 @@ fun SettingsTab(graph: AppGraph) {
             }
             Divider(inset = 16.dp)
             LinkRow("Edit profile on Silicon Accounts") {
-                openUrl(context, meta?.accountsUrl ?: BuildConfig.ACCOUNTS_URL)
+                openUrl(context, meta?.accountsUrl ?: Endpoints.ACCOUNTS_PAGES)
             }
         }
 

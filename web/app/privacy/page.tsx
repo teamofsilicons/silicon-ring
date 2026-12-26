@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   description: 'What Silicon Ring keeps, who else handles it, how long it is kept, and how to delete your account.',
 };
 
-// Read at build time; the page is static.
+// Shipped with the page (next.config.ts).
 const source = readFileSync(join(process.cwd(), 'content/privacy.md'), 'utf8');
 
 export default function PrivacyPage() {

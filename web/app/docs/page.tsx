@@ -7,6 +7,7 @@ import { CodeBlock } from '@teamofsilicons/silicon-ui/code-block';
 import { Pixel } from '@/components/ring/identity';
 import { Markdown } from '@/components/ring/markdown';
 import { Wordmark } from '@/components/ring/ring-mark';
+import { addresses } from '@/lib/addresses';
 import styles from '@/components/ring/docs.module.css';
 
 export const metadata: Metadata = {
@@ -35,7 +36,7 @@ export default function DocsPage() {
           </p>
           <div className={styles.install}>
             <CodeBlock language="bash" filename="Linux, Windows, Apple silicon Macs" code="silicon-apps install ring" />
-            <CodeBlock language="bash" filename="Intel Macs" code="curl -fsSL https://ring.teamofsilicons.com/install.sh | sh" />
+            <CodeBlock language="bash" filename="Intel Macs" code={`curl -fsSL ${addresses().ring}/install.sh | sh`} />
           </div>
         </section>
         <Markdown source={source} />

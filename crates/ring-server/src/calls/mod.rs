@@ -1,5 +1,5 @@
 //! Calls: stored rows, rendering to the contract's `Call`, and the side effects a state change
-//! produces (events, pushes, media commands), applied after the transaction commits.
+//! produces (events, media commands, pushes), written with the change or sent right after it.
 
 pub mod api;
 pub mod engine;
@@ -11,15 +11,20 @@ use ring_proto::internal::{RosterMember, ToMedia};
 use ring_proto::{
     Account, AccountKind, Call, CallState, DeviceRef, Direction, EndReason, Event, Invitation,
     InvitationState, Participant, ParticipantState, RecordingStatus, RecordingSummary,
-    RepresentativeInfo, RepresentativeStatus, RingingStoppedReason, TranscriptEntry,
+    RepresentativeInfo, RepresentativeStatus, RingingStoppedReason, TranscriptEntry, Voicemail,
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use sqlx::FromRow;
 
 use crate::accounts;
 use crate::app::AppState;
+use crate::db::{Conn, Result, Tx, exec, maybe, rows};
+use crate::error::{ApiError, ApiResult};
+use crate::events;
 use crate::realtime::frame;
+use crate::sessions;
+use crate::timers::{self, Job};
 use crate::util::{opt_time, time};
 
 pub fn enum_from<T: DeserializeOwned>(s: &str) -> Option<T> {
@@ -102,6 +107,8 @@ pub struct CallData {
     /// others see the call unchanged, but the call is no longer theirs, even if they sign in to
     /// Ring again.
     pub departed: HashSet<String>,
+    /// The devices the participants are on.
+    pub devices: HashMap<String, DeviceRef>,
 }
 
 impl CallData {
@@ -188,81 +195,168 @@ impl CallData {
     }
 }
 
-const CALL_COLUMNS: &str = "ringid, state, created_by, created_at, answered_at, ended_at, end_reason, voicemail_id, voicemail_reason, \
-     decline_reason, recording_status, recording_duration_ms, recording_key, video";
-
-fn row_to_call(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRow> {
-    let state: String = r.get(1)?;
-    let end_reason: Option<String> = r.get(6)?;
-    let recording: String = r.get(10)?;
-    Ok(CallRow {
-        ringid: r.get(0)?,
-        state: CallState::parse(&state).unwrap_or(CallState::Ended),
-        created_by: r.get(2)?,
-        created_at: r.get(3)?,
-        answered_at: r.get(4)?,
-        ended_at: r.get(5)?,
-        end_reason: end_reason.as_deref().and_then(enum_from),
-        voicemail_id: r.get(7)?,
-        voicemail_reason: r.get(8)?,
-        decline_reason: r.get(9)?,
-        recording_status: enum_from(&recording).unwrap_or(RecordingStatus::None),
-        recording_duration_ms: r.get(11)?,
-        recording_key: r.get(12)?,
-        video: r.get::<_, i64>(13)? != 0,
-    })
+#[derive(FromRow)]
+struct StoredCall {
+    ringid: String,
+    state: String,
+    created_by: String,
+    created_at: i64,
+    answered_at: Option<i64>,
+    ended_at: Option<i64>,
+    end_reason: Option<String>,
+    voicemail_id: Option<String>,
+    voicemail_reason: Option<String>,
+    decline_reason: Option<String>,
+    recording_status: String,
+    recording_duration_ms: Option<i64>,
+    recording_key: Option<String>,
+    video: bool,
 }
 
-pub fn load_call_row(conn: &Connection, ringid: &str) -> rusqlite::Result<Option<CallRow>> {
-    conn.query_row(
-        &format!("SELECT {CALL_COLUMNS} FROM calls WHERE ringid = ?1"),
-        [ringid],
-        row_to_call,
-    )
-    .optional()
+impl From<StoredCall> for CallRow {
+    fn from(r: StoredCall) -> CallRow {
+        CallRow {
+            ringid: r.ringid,
+            state: CallState::parse(&r.state).unwrap_or(CallState::Ended),
+            created_by: r.created_by,
+            created_at: r.created_at,
+            answered_at: r.answered_at,
+            ended_at: r.ended_at,
+            end_reason: r.end_reason.as_deref().and_then(enum_from),
+            voicemail_id: r.voicemail_id,
+            voicemail_reason: r.voicemail_reason,
+            decline_reason: r.decline_reason,
+            recording_status: enum_from(&r.recording_status).unwrap_or(RecordingStatus::None),
+            recording_duration_ms: r.recording_duration_ms,
+            recording_key: r.recording_key,
+            video: r.video,
+        }
+    }
 }
 
-pub fn load(conn: &Connection, ringid: &str) -> rusqlite::Result<Option<CallData>> {
-    let Some(call) = load_call_row(conn, ringid)? else {
+#[derive(FromRow)]
+struct StoredParticipant {
+    ringid: String,
+    account_uuid: String,
+    state: String,
+    joined_at: i64,
+    left_at: Option<i64>,
+    invited_by: Option<String>,
+    device_id: Option<String>,
+    media_identity: Option<String>,
+    rep_status: Option<String>,
+    rep_voice: Option<String>,
+    rep_context: Option<String>,
+    rep_start: Option<String>,
+    ting_seq: i64,
+}
+
+impl From<StoredParticipant> for ParticipantRow {
+    fn from(r: StoredParticipant) -> ParticipantRow {
+        ParticipantRow {
+            account_uuid: r.account_uuid,
+            state: if r.state == "joined" {
+                ParticipantState::Joined
+            } else {
+                ParticipantState::Left
+            },
+            joined_at: r.joined_at,
+            left_at: r.left_at,
+            invited_by: r.invited_by,
+            device_id: r.device_id,
+            media_identity: r.media_identity,
+            rep_status: r.rep_status.as_deref().and_then(enum_from),
+            rep_voice: r.rep_voice,
+            rep_context: r.rep_context,
+            rep_start: r.rep_start,
+            ting_seq: r.ting_seq,
+        }
+    }
+}
+
+#[derive(FromRow)]
+struct StoredInvitation {
+    invitation_id: String,
+    ringid: String,
+    from_uuid: String,
+    to_uuid: String,
+    state: String,
+    reason: Option<String>,
+    created_at: i64,
+    expires_at: i64,
+    answered_at: Option<i64>,
+    silenced: bool,
+    call_uuid: String,
+    hidden: bool,
+}
+
+impl From<StoredInvitation> for InvitationRow {
+    fn from(r: StoredInvitation) -> InvitationRow {
+        InvitationRow {
+            invitation_id: r.invitation_id,
+            ringid: r.ringid,
+            from_uuid: r.from_uuid,
+            to_uuid: r.to_uuid,
+            state: enum_from(&r.state).unwrap_or(InvitationState::Cancelled),
+            reason: r.reason,
+            created_at: r.created_at,
+            expires_at: r.expires_at,
+            answered_at: r.answered_at,
+            silenced: r.silenced,
+            call_uuid: r.call_uuid,
+            hidden: r.hidden,
+        }
+    }
+}
+
+/// Locks a call until the transaction ends and returns it as it is now. Every change to a call
+/// starts with this, so nothing it decides on can change under it, on any copy.
+pub async fn lock(tx: &mut Tx, ringid: &str) -> Result<Option<CallData>> {
+    let found: Option<i32> = maybe!(
+        tx,
+        "SELECT 1 FROM calls WHERE ringid = $1 FOR UPDATE",
+        ringid
+    )?;
+    if found.is_none() {
         return Ok(None);
-    };
-    let mut stmt = conn.prepare(
-        "SELECT account_uuid, state, joined_at, left_at, invited_by, device_id, media_identity, rep_status, rep_voice, rep_context,
-           rep_start, ting_seq FROM participants WHERE ringid = ?1 ORDER BY joined_at, account_uuid",
+    }
+    load(tx, ringid).await
+}
+
+pub async fn load(conn: &mut Conn, ringid: &str) -> Result<Option<CallData>> {
+    Ok(load_many(conn, &[ringid]).await?.pop())
+}
+
+/// Several calls with a fixed number of queries, in the order asked for; unknown ones are left out.
+pub async fn load_many(conn: &mut Conn, ringids: &[&str]) -> Result<Vec<CallData>> {
+    if ringids.is_empty() {
+        return Ok(vec![]);
+    }
+    let calls: Vec<StoredCall> = rows!(
+        conn,
+        "SELECT ringid, state, created_by, created_at, answered_at, ended_at, end_reason, voicemail_id, voicemail_reason,
+           decline_reason, recording_status, recording_duration_ms, recording_key, video FROM calls WHERE ringid = ANY($1)",
+        ringids
     )?;
-    let participants = stmt
-        .query_map([ringid], |r| {
-            let state: String = r.get(1)?;
-            let rep: Option<String> = r.get(7)?;
-            Ok(ParticipantRow {
-                account_uuid: r.get(0)?,
-                state: if state == "joined" {
-                    ParticipantState::Joined
-                } else {
-                    ParticipantState::Left
-                },
-                joined_at: r.get(2)?,
-                left_at: r.get(3)?,
-                invited_by: r.get(4)?,
-                device_id: r.get(5)?,
-                media_identity: r.get(6)?,
-                rep_status: rep.as_deref().and_then(enum_from),
-                rep_voice: r.get(8)?,
-                rep_context: r.get(9)?,
-                rep_start: r.get(10)?,
-                ting_seq: r.get(11)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut stmt = conn.prepare(
-        "SELECT invitation_id, ringid, from_uuid, to_uuid, state, reason, created_at, expires_at, answered_at, silenced, call_uuid,
-           hidden FROM invitations WHERE ringid = ?1 ORDER BY created_at, invitation_id",
+    if calls.is_empty() {
+        return Ok(vec![]);
+    }
+    let participants: Vec<StoredParticipant> = rows!(
+        conn,
+        "SELECT ringid, account_uuid, state, joined_at, left_at, invited_by, device_id, media_identity, rep_status, rep_voice,
+           rep_context, rep_start, ting_seq FROM participants WHERE ringid = ANY($1) ORDER BY joined_at, account_uuid",
+        ringids
     )?;
-    let invitations = stmt
-        .query_map([ringid], row_to_invitation)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let invitations: Vec<StoredInvitation> = rows!(
+        conn,
+        "SELECT invitation_id, ringid, from_uuid, to_uuid, state, reason, created_at, expires_at, answered_at, silenced,
+           call_uuid, hidden FROM invitations WHERE ringid = ANY($1) ORDER BY created_at, invitation_id",
+        ringids
+    )?;
     let uuids: Vec<&str> =
-        std::iter::once(call.created_by.as_str())
+        calls
+            .iter()
+            .map(|c| c.created_by.as_str())
             .chain(participants.iter().flat_map(|p| {
                 std::iter::once(p.account_uuid.as_str()).chain(p.invited_by.as_deref())
             }))
@@ -272,38 +366,72 @@ pub fn load(conn: &Connection, ringid: &str) -> rusqlite::Result<Option<CallData
                     .flat_map(|i| [i.from_uuid.as_str(), i.to_uuid.as_str()]),
             )
             .collect();
-    let accounts = accounts::load_many(conn, uuids)?;
-    let mut departed = HashSet::new();
-    for uuid in accounts.keys() {
-        if accounts::ring_deleted_at(conn, uuid)?.is_some_and(|at| at > call.created_at) {
-            departed.insert(uuid.clone());
+    let accounts = accounts::load_with_deletion(conn, &uuids).await?;
+    let on: Vec<&str> = participants
+        .iter()
+        .filter_map(|p| p.device_id.as_deref())
+        .collect();
+    let devices = sessions::device_refs(conn, &on).await?;
+
+    let mut by_ring: HashMap<String, CallData> = calls
+        .into_iter()
+        .map(|call| {
+            let data = CallData {
+                call: call.into(),
+                participants: vec![],
+                invitations: vec![],
+                accounts: HashMap::new(),
+                departed: HashSet::new(),
+                devices: HashMap::new(),
+            };
+            (data.call.ringid.clone(), data)
+        })
+        .collect();
+    for p in participants {
+        if let Some(data) = by_ring.get_mut(&p.ringid) {
+            data.participants.push(p.into());
         }
     }
-    Ok(Some(CallData {
-        call,
-        participants,
-        invitations,
-        accounts,
-        departed,
-    }))
-}
-
-pub fn row_to_invitation(r: &rusqlite::Row<'_>) -> rusqlite::Result<InvitationRow> {
-    let state: String = r.get(4)?;
-    Ok(InvitationRow {
-        invitation_id: r.get(0)?,
-        ringid: r.get(1)?,
-        from_uuid: r.get(2)?,
-        to_uuid: r.get(3)?,
-        state: enum_from(&state).unwrap_or(InvitationState::Cancelled),
-        reason: r.get(5)?,
-        created_at: r.get(6)?,
-        expires_at: r.get(7)?,
-        answered_at: r.get(8)?,
-        silenced: r.get::<_, i64>(9)? != 0,
-        call_uuid: r.get(10)?,
-        hidden: r.get::<_, i64>(11)? != 0,
-    })
+    for i in invitations {
+        if let Some(data) = by_ring.get_mut(&i.ringid) {
+            data.invitations.push(i.into());
+        }
+    }
+    for data in by_ring.values_mut() {
+        let on_it: HashSet<&str> = std::iter::once(data.call.created_by.as_str())
+            .chain(data.participants.iter().flat_map(|p| {
+                std::iter::once(p.account_uuid.as_str()).chain(p.invited_by.as_deref())
+            }))
+            .chain(
+                data.invitations
+                    .iter()
+                    .flat_map(|i| [i.from_uuid.as_str(), i.to_uuid.as_str()]),
+            )
+            .collect();
+        for uuid in on_it {
+            let (account, deleted_at) = match accounts.get(uuid) {
+                Some((account, deleted_at)) => (account.clone(), *deleted_at),
+                None => (accounts::placeholder(uuid), None),
+            };
+            if deleted_at.is_some_and(|at| at > data.call.created_at) {
+                data.departed.insert(uuid.to_string());
+            }
+            data.accounts.insert(uuid.to_string(), account);
+        }
+        for device_id in data
+            .participants
+            .iter()
+            .filter_map(|p| p.device_id.as_ref())
+        {
+            if let Some(device) = devices.get(device_id) {
+                data.devices.insert(device_id.clone(), device.clone());
+            }
+        }
+    }
+    Ok(ringids
+        .iter()
+        .filter_map(|ringid| by_ring.remove(*ringid))
+        .collect())
 }
 
 pub fn render_invitation(data: &CallData, inv: &InvitationRow) -> Invitation {
@@ -323,20 +451,26 @@ pub fn render_invitation(data: &CallData, inv: &InvitationRow) -> Invitation {
 }
 
 /// A device as named on a call (participants, `call.handoff`).
-pub fn device_ref(conn: &Connection, device_id: &str) -> rusqlite::Result<DeviceRef> {
-    let row = crate::sessions::by_device(conn, device_id)?;
-    Ok(DeviceRef {
+pub async fn device_ref(conn: &mut Conn, device_id: &str) -> Result<DeviceRef> {
+    let mut found = sessions::device_refs(conn, &[device_id]).await?;
+    Ok(found
+        .remove(device_id)
+        .unwrap_or_else(|| unknown_device(device_id)))
+}
+
+fn unknown_device(device_id: &str) -> DeviceRef {
+    DeviceRef {
         device_id: device_id.to_string(),
-        name: row.as_ref().and_then(|r| r.name.clone()),
-        platform: row.as_ref().and_then(|r| r.platform),
-        app: row.as_ref().and_then(|r| r.app_name()),
-    })
+        name: None,
+        platform: None,
+        app: None,
+    }
 }
 
 /// Renders the call as seen by `viewer`. Only `direction` depends on the viewer, and invitations
 /// to the viewer from someone it blocked are left out.
-pub fn render(conn: &Connection, data: &CallData, viewer: &str) -> rusqlite::Result<Call> {
-    Ok(view(render_all(conn, data)?, data, viewer))
+pub fn render(data: &CallData, viewer: &str) -> Call {
+    view(render_all(data), data, viewer)
 }
 
 /// True when the call has an invitation `viewer` must not see (from someone it blocked).
@@ -366,14 +500,16 @@ fn view(mut call: Call, data: &CallData, viewer: &str) -> Call {
 
 /// Renders the call with every invitation and `direction: incoming`, before `view` fits it to
 /// one viewer.
-fn render_all(conn: &Connection, data: &CallData) -> rusqlite::Result<Call> {
+fn render_all(data: &CallData) -> Call {
     let mut participants = Vec::with_capacity(data.participants.len());
     for p in &data.participants {
         let account = data.account(&p.account_uuid);
-        let device = match &p.device_id {
-            Some(device_id) => Some(device_ref(conn, device_id)?),
-            None => None,
-        };
+        let device = p.device_id.as_ref().map(|device_id| {
+            data.devices
+                .get(device_id)
+                .cloned()
+                .unwrap_or_else(|| unknown_device(device_id))
+        });
         let representative = (account.kind == AccountKind::Silicon).then(|| RepresentativeInfo {
             status: p.rep_status.unwrap_or(if p.joined() {
                 RepresentativeStatus::Starting
@@ -408,7 +544,7 @@ fn render_all(conn: &Connection, data: &CallData) -> rusqlite::Result<Call> {
             media_identity: media_identity.filter(|_| p.joined()),
         });
     }
-    Ok(Call {
+    Call {
         ringid: data.call.ringid.clone(),
         state: data.call.state,
         created_at: time(data.call.created_at),
@@ -429,21 +565,7 @@ fn render_all(conn: &Connection, data: &CallData) -> rusqlite::Result<Call> {
         },
         voicemail_id: data.call.voicemail_id.clone(),
         video: data.call.video,
-    })
-}
-
-pub fn load_rendered(
-    app: &AppState,
-    ringid: &str,
-    viewer: &str,
-) -> rusqlite::Result<Option<(CallData, Call)>> {
-    app.db.with(|c| {
-        let Some(data) = load(c, ringid)? else {
-            return Ok(None);
-        };
-        let call = render(c, &data, viewer)?;
-        Ok(Some((data, call)))
-    })
+    }
 }
 
 /// Who should receive a transcript entry written at `at`: joined participants, plus anyone who
@@ -458,7 +580,7 @@ pub fn entry_recipients(data: &CallData, owner: Option<&str>, at: i64) -> Vec<St
         .collect()
 }
 
-/// Side effects of one state change, applied after the transaction commits.
+/// Side effects of one state change. `commit` ends the transaction with them.
 #[derive(Default)]
 pub struct Effects {
     pub call_updated: bool,
@@ -470,8 +592,9 @@ pub struct Effects {
     pub events: Vec<(String, Event)>,
     pub media: Vec<ToMedia>,
     pub delete_room: bool,
-    pub ting: bool,
     pub schedule_expiry: Vec<InvitationRow>,
+    /// A voicemail that was just left.
+    pub voicemail: Option<String>,
 }
 
 impl Effects {
@@ -489,82 +612,114 @@ impl Effects {
             .push((inv.clone(), reason, acting_device.map(String::from)));
     }
 
-    pub async fn apply(self, app: &AppState, ringid: &str) {
-        let data = match app.db.with(|c| load(c, ringid)) {
-            Ok(Some(data)) => data,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::error!(%error, "could not load call for effects");
-                return;
+    /// The last step of every change to a call: writes the events, media commands and timers into
+    /// the same transaction, commits it, and sends the pushes. Returns the call as it is now.
+    pub async fn commit(self, app: &AppState, mut tx: Tx, ringid: &str) -> ApiResult<CallData> {
+        let data = load(&mut tx, ringid)
+            .await?
+            .ok_or_else(ApiError::internal)?;
+        let voicemail = self.write(&mut tx, &data).await?;
+        // On its own task: a caller that hangs up right now must not keep the pushes from going out.
+        let app2 = app.clone();
+        let committed = app.tasks.spawn(async move {
+            tx.commit().await?;
+            self.push(&app2, &data);
+            if let Some(voicemail) = voicemail {
+                crate::push::voicemail(&app2, &voicemail);
             }
-        };
+            Ok::<_, ApiError>(data)
+        });
+        committed
+            .await
+            .unwrap_or_else(|_| Err(ApiError::internal()))
+    }
+
+    /// Everything that is stored or sent with the transaction. Returns a voicemail to push.
+    async fn write(&self, tx: &mut Tx, data: &CallData) -> Result<Option<Voicemail>> {
+        let ringid = data.call.ringid.as_str();
         for (entry, owner) in &self.entries {
-            let frame = frame(&Event::TranscriptEntry {
+            let to = entry_recipients(data, owner.as_deref(), entry.at.millis());
+            let to: Vec<&str> = to.iter().map(String::as_str).collect();
+            let event = Event::TranscriptEntry {
                 ringid: ringid.to_string(),
                 entry: entry.clone(),
-            });
-            for uuid in entry_recipients(&data, owner.as_deref(), entry.at.millis()) {
-                app.hub.send_frame(&uuid, frame.clone());
-            }
+            };
+            events::send_frame(tx, &to, &frame(&event)).await?;
         }
-        for invitation_id in &self.incoming {
-            // Only an invitation still ringing; one from someone the invitee blocked never rings.
-            if let Some(inv) = data
-                .visible_invitations()
-                .find(|i| &i.invitation_id == invitation_id && i.state == InvitationState::Ringing)
-            {
-                ring_invitee(app, &data, inv);
-            }
+        if !self.entries.is_empty() {
+            crate::transcript::schedule_batch(tx, data).await?;
+        }
+        for inv in self.rung(data) {
+            let event = Event::CallIncoming {
+                call: render(data, &inv.to_uuid),
+                invitation: render_invitation(data, inv),
+            };
+            events::send(tx, &inv.to_uuid, &event).await?;
         }
         for (uuid, event) in &self.events {
-            app.hub.send_account(uuid, event);
+            events::send(tx, uuid, event).await?;
         }
         if self.call_updated || self.call_ended {
-            broadcast_call(app, &data, self.call_ended);
+            broadcast_call(tx, data, self.call_ended).await?;
         }
-        for (inv, reason, acting_device) in self.stopped.iter().filter(|s| !s.0.hidden) {
+        for (inv, reason, _) in self.stopped.iter().filter(|s| !s.0.hidden) {
             let event = Event::CallRingingStopped {
                 ringid: ringid.to_string(),
                 invitation_id: inv.invitation_id.clone(),
                 reason: *reason,
                 from: Some(data.account(&inv.from_uuid)),
             };
-            app.hub.send_account(&inv.to_uuid, &event);
+            events::send(tx, &inv.to_uuid, &event).await?;
+        }
+        crate::media::send(tx, &self.media).await?;
+        for inv in &self.schedule_expiry {
+            engine::schedule_expiry(tx, inv).await?;
+        }
+        if self.delete_room {
+            timers::schedule(
+                tx,
+                &format!("room:{ringid}"),
+                std::time::Duration::ZERO,
+                &Job::DeleteRoom {
+                    ringid: ringid.to_string(),
+                },
+            )
+            .await?;
+        }
+        match &self.voicemail {
+            Some(id) => crate::voicemail::announce(tx, id, true).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Invitations to ring for: only those still ringing, and never one from someone the invitee
+    /// blocked.
+    fn rung<'a>(&self, data: &'a CallData) -> Vec<&'a InvitationRow> {
+        self.incoming
+            .iter()
+            .filter_map(|id| {
+                data.visible_invitations()
+                    .find(|i| &i.invitation_id == id && i.state == InvitationState::Ringing)
+            })
+            .collect()
+    }
+
+    /// Pushes to carbons' devices, once the change is stored.
+    fn push(&self, app: &AppState, data: &CallData) {
+        for inv in self.rung(data) {
+            if !data.is_silicon(&inv.to_uuid) {
+                crate::push::incoming(app, data, inv);
+            }
+        }
+        for (inv, reason, acting_device) in self.stopped.iter().filter(|s| !s.0.hidden) {
             if !data.is_silicon(&inv.to_uuid) {
                 crate::push::cancel(app, inv, *reason, acting_device.as_deref());
             }
         }
         for inv in self.missed.iter().filter(|i| !i.hidden) {
             if !data.is_silicon(&inv.to_uuid) {
-                crate::push::missed(app, &data, inv);
+                crate::push::missed(app, data, inv);
             }
-        }
-        for command in self.media {
-            app.media.send(command);
-        }
-        for inv in &self.schedule_expiry {
-            engine::schedule_expiry(app, inv);
-        }
-        if self.delete_room {
-            let app = app.clone();
-            let ringid = ringid.to_string();
-            tokio::spawn(async move {
-                for attempt in 0..3u64 {
-                    match app.livekit.delete_room(&ringid).await {
-                        Ok(()) => return,
-                        Err(error) if error.contains("not_found") || error.contains("404") => {
-                            return;
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, attempt, "could not delete LiveKit room");
-                            tokio::time::sleep(std::time::Duration::from_secs(2 << attempt)).await;
-                        }
-                    }
-                }
-            });
-        }
-        if self.ting {
-            app.ting.wake();
         }
     }
 }
@@ -572,14 +727,8 @@ impl Effects {
 /// Sends `call.updated` (or `call.ended`) to everyone involved, each as they see the call: the
 /// creator with `direction: outgoing`, and anyone with an invitation from someone it blocked
 /// without that invitation. Everyone else gets the same frame.
-pub fn broadcast_call(app: &AppState, data: &CallData, ended: bool) {
-    let all = match app.db.with(|c| render_all(c, data)) {
-        Ok(call) => call,
-        Err(error) => {
-            tracing::error!(%error, "could not render call");
-            return;
-        }
-    };
+pub async fn broadcast_call(conn: &mut Conn, data: &CallData, ended: bool) -> Result<()> {
+    let all = render_all(data);
     let make = |call: Call| {
         frame(&if ended {
             Event::CallEnded { call }
@@ -587,74 +736,65 @@ pub fn broadcast_call(app: &AppState, data: &CallData, ended: bool) {
             Event::CallUpdated { call }
         })
     };
-    let mut shared = None;
-    for uuid in data.audience() {
-        let f = if uuid == data.call.created_by || hides_from(data, &uuid) {
-            make(view(all.clone(), data, &uuid))
-        } else {
-            shared
-                .get_or_insert_with(|| make(view(all.clone(), data, &uuid)))
-                .clone()
-        };
-        app.hub.send_frame(&uuid, f);
+    let (own, shared): (Vec<String>, Vec<String>) = data
+        .audience()
+        .into_iter()
+        .partition(|uuid| *uuid == data.call.created_by || hides_from(data, uuid));
+    for uuid in &own {
+        let frame = make(view(all.clone(), data, uuid));
+        events::send_frame(conn, &[uuid], &frame).await?;
     }
-}
-
-/// Rings one invitee: `call.incoming` on every device, push to devices that can ring.
-fn ring_invitee(app: &AppState, data: &CallData, inv: &InvitationRow) {
-    let call = match app.db.with(|c| render(c, data, &inv.to_uuid)) {
-        Ok(call) => call,
-        Err(error) => {
-            tracing::error!(%error, "could not render call");
-            return;
-        }
-    };
-    let invitation = render_invitation(data, inv);
-    app.hub
-        .send_account(&inv.to_uuid, &Event::CallIncoming { call, invitation });
-    if !data.is_silicon(&inv.to_uuid) {
-        crate::push::incoming(app, data, inv);
+    if let Some(first) = shared.first() {
+        let frame = make(view(all, data, first));
+        let shared: Vec<&str> = shared.iter().map(String::as_str).collect();
+        events::send_frame(conn, &shared, &frame).await?;
     }
+    Ok(())
 }
 
 /// Inserts an invitation row.
-pub fn insert_invitation(conn: &Connection, inv: &InvitationRow) -> rusqlite::Result<()> {
-    conn.execute(
+pub async fn insert_invitation(conn: &mut Conn, inv: &InvitationRow) -> Result<()> {
+    exec!(
+        conn,
         "INSERT INTO invitations (invitation_id, ringid, from_uuid, to_uuid, state, reason, created_at, expires_at, answered_at, silenced, call_uuid,
            hidden)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            inv.invitation_id,
-            inv.ringid,
-            inv.from_uuid,
-            inv.to_uuid,
-            inv.state.as_str(),
-            inv.reason,
-            inv.created_at,
-            inv.expires_at,
-            inv.answered_at,
-            inv.silenced as i64,
-            inv.call_uuid,
-            inv.hidden as i64
-        ],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        &inv.invitation_id,
+        &inv.ringid,
+        &inv.from_uuid,
+        &inv.to_uuid,
+        inv.state.as_str(),
+        inv.reason.as_deref(),
+        inv.created_at,
+        inv.expires_at,
+        inv.answered_at,
+        inv.silenced,
+        &inv.call_uuid,
+        inv.hidden
     )?;
     Ok(())
 }
 
-pub fn set_invitation_state(
-    conn: &Connection,
+/// Ends an invitation's ringing. Returns false when it had stopped already.
+pub async fn set_invitation_state(
+    conn: &mut Conn,
     invitation_id: &str,
     state: InvitationState,
     reason: Option<&str>,
     acted_device: Option<&str>,
-) -> rusqlite::Result<bool> {
+) -> Result<bool> {
     let now = crate::util::now_ms();
     let answered =
         matches!(state, InvitationState::Accepted | InvitationState::Declined).then_some(now);
-    let changed = conn.execute(
-        "UPDATE invitations SET state = ?2, reason = COALESCE(?3, reason), answered_at = COALESCE(?4, answered_at),
-           acted_device_id = COALESCE(?5, acted_device_id) WHERE invitation_id = ?1 AND state = 'ringing'",
-        params![invitation_id, state.as_str(), reason, answered, acted_device],
+    let changed = exec!(
+        conn,
+        "UPDATE invitations SET state = $2, reason = COALESCE($3, reason), answered_at = COALESCE($4, answered_at),
+           acted_device_id = COALESCE($5, acted_device_id) WHERE invitation_id = $1 AND state = 'ringing'",
+        invitation_id,
+        state.as_str(),
+        reason,
+        answered,
+        acted_device
     )?;
     Ok(changed == 1)
 }

@@ -15,6 +15,7 @@ import { Skeleton } from '@teamofsilicons/silicon-ui/skeleton';
 import { Switch } from '@teamofsilicons/silicon-ui/switch';
 import { Textarea } from '@teamofsilicons/silicon-ui/textarea';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
+import { addresses } from '@/lib/addresses';
 import { api, errorMessage } from '@/lib/api';
 import { codePoints, deviceLabel, label, platformName, when } from '@/lib/format';
 import { APP_VERSION } from '@/lib/store';
@@ -61,7 +62,7 @@ function Group({ title, children, description }: { title: string; children: Reac
 
 function AccountSection() {
   const me = useRing(state => state.me);
-  const accountsUrl = useRing(state => state.meta?.accounts_url ?? 'https://accounts.teamofsilicons.com');
+  const accountsUrl = useRing(state => state.meta?.accounts_url ?? addresses().accounts);
   if (!me) return null;
   return (
     <Group title="Account">
@@ -489,7 +490,7 @@ function SignOutSection() {
 function DeleteAccountSection() {
   const store = useRingStore();
   const { toast } = useToastStack();
-  const accountsUrl = useRing(state => state.meta?.accounts_url ?? 'https://accounts.teamofsilicons.com');
+  const accountsUrl = useRing(state => state.meta?.accounts_url ?? addresses().accounts);
   return (
     <Group title="Delete Ring account">
       <div className={styles.deleteText}>

@@ -3,12 +3,15 @@
 Last updated: 2026-12-26
 
 The shapes of everything Ring sends over the network, as Rust types. Every other crate here and the Linux app
-use it, so the server and its clients cannot disagree. It has no logic, no network code and no settings.
+use it, so the server and its clients cannot disagree. It also holds every address those programs call. It has no
+network code.
 
 ## How it works
 
 - `src/lib.rs`: the public API v1. One type for each request, answer, live event and push, with the limits,
   error codes, voices and feature names. [`udd/api.md`](../../udd/api.md) is the contract and these types mirror it.
+- `src/endpoints.rs`: the addresses of Ring, Accounts, Ting and Silicon Apps, the environment variable that
+  changes each, and the order: flag, environment, saved setting, default.
 - `src/internal.rs`: the messages between ring-server and ring-media. They are not public.
 
 The Swift, Kotlin, C# and TypeScript clients keep their own copies of the public types. Change them together:
@@ -17,12 +20,14 @@ The Swift, Kotlin, C# and TypeScript clients keep their own copies of the public
 ## Run and test
 
 ```sh
-cargo check --locked --workspace   # it has no tests; what matters is that everything still compiles
+cargo test --locked -p silicon-ring-proto   # the rules for addresses
+cargo check --locked --workspace            # everything that uses the types still compiles
 ```
 
 ## Settings, addresses and data
 
-None. Addresses belong to the programs that use this crate.
+`src/endpoints.rs` is the only file in the Rust programs that spells out a teamofsilicons.com address. The
+crate stores nothing.
 
 ## Things that surprise people
 

@@ -1,0 +1,188 @@
+name: Pod
+
+# Checks Ring in pods on the machines the pods will have (ARM), the media worker and real calls
+# included. Started by hand, or by a push to the branch next/pods; nothing is uploaded or deployed.
+on:
+  workflow_dispatch:
+  push:
+    branches: [next/pods]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  server:
+    name: Server and move-data
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    concurrency:
+      group: pod-server-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      compiled: ${{ steps.build.outcome }}
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 2s --health-retries 30
+      s3:
+        image: adobe/s3mock
+        env:
+          COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ring-test
+        ports: ["9090:9090"]
+    env:
+      RING_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+      RING_TEST_S3_ENDPOINT: http://127.0.0.1:9090
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.101
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pod-server
+          cache-on-failure: true
+
+      - name: Build the server
+        id: build
+        run: cargo build --locked -p silicon-ring-server
+
+      # An image with only the server, so that this does not wait for the whole one, which takes long.
+      - name: Every API call, and a server that is killed
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          cp target/debug/ring-server "$RUNNER_TEMP/image"
+          printf '%s\n' 'FROM gcr.io/distroless/cc-debian13:nonroot' 'COPY ring-server /ring-server' \
+            'ENTRYPOINT ["/ring-server"]' 'CMD ["serve"]' > "$RUNNER_TEMP/image/Dockerfile"
+          docker build -q -t ring-server-only "$RUNNER_TEMP/image"
+          deploy/pods/api-test/run.sh ring-server-only
+
+      - name: The move from 1.3.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cargo build --locked -p silicon-ring-move-data
+          mkdir -p "$RUNNER_TEMP/image"
+          cp target/debug/ring-server "$RUNNER_TEMP/image/server"
+          RING_SERVER="$RUNNER_TEMP/image/server" RING_MOVE_DATA=target/debug/ring-move-data deploy/pods/move-test.sh
+
+      - name: Server
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p silicon-ring-proto -p silicon-ring-server
+
+      - name: move-data
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p silicon-ring-move-data
+
+  media:
+    name: Media worker and image
+    needs: server
+    if: ${{ !cancelled() && needs.server.outputs.compiled == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    # Takes long, so a newer commit waits for it to end.
+    concurrency:
+      group: pod-media-${{ github.ref }}
+      cancel-in-progress: false
+    services:
+      s3:
+        image: adobe/s3mock
+        env:
+          COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ring-test
+        ports: ["9090:9090"]
+    env:
+      RING_TEST_S3_ENDPOINT: http://127.0.0.1:9090
+      # webrtc-sys names this release in webrtc-sys-build's WEBRTC_TAG.
+      WEBRTC_TAG: webrtc-89d790b
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install clang 21 and GLib headers (webrtc-sys)
+        run: |
+          # libwebrtc ships Chromium's hermetic libc++, which webrtc-sys only accepts from clang 21+.
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21 libglib2.0-dev pkg-config
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v6
+        id: webrtc
+        with:
+          path: ~/webrtc
+          key: ${{ env.WEBRTC_TAG }}-linux-arm64
+
+      - name: Download libwebrtc
+        if: steps.webrtc.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors -o webrtc.zip \
+            "https://github.com/livekit/rust-sdks/releases/download/$WEBRTC_TAG/webrtc-linux-arm64-release.zip"
+          unzip -q webrtc.zip -d ~/webrtc && rm webrtc.zip
+          chmod -R u+rwX ~/webrtc
+
+      - name: Use it
+        run: echo "LK_CUSTOM_WEBRTC=$HOME/webrtc/linux-arm64-release" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@1.101
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pod-media
+          cache-on-failure: true
+
+      - name: Media worker
+        run: cargo test --locked -p silicon-ring-media
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          rustup component add clippy
+          cargo clippy --locked -p silicon-ring-media --all-targets -- -D warnings
+
+      - uses: docker/setup-buildx-action@v4
+        if: ${{ !cancelled() }}
+
+      # Each step of the Dockerfile is built again only when something in it changed.
+      - name: The test client's image
+        if: ${{ !cancelled() }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: pod-call
+          tags: ring-pod-call
+          load: true
+          cache-from: type=gha,scope=pod-call
+          cache-to: type=gha,scope=pod-call,mode=max
+
+      - name: The image
+        id: image
+        if: ${{ !cancelled() }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          tags: ring
+          load: true
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
+
+      - name: Every backend test
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: CLIENT=ring-pod-call deploy/pods/test.sh ring
+
+      # One copy is the readiness gate. Keep the real UDP call proof visible while it catches up.
+      - name: Calls on two copies (follow-up)
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 35
+        run: CLIENT=ring-pod-call deploy/pods/two-copies.sh ring

@@ -1,5 +1,5 @@
-//! Private local state in `$SILICON_HOME/.ring` (or `~/.ring`): `session.json` and
-//! `login-attempt.json`. Directories are 0700 and files 0600; every write is atomic.
+//! Private local state in `$SILICON_HOME/.ring` (or `~/.ring`): `session.json`, `addresses.json`
+//! and `login-attempt.json`. Directories are 0700 and files 0600; every write is atomic.
 
 use std::fs;
 use std::io::Write;
@@ -13,6 +13,7 @@ use crate::error::{CliError, CliResult};
 
 const SESSION: &str = "session.json";
 const LOGIN_ATTEMPT: &str = "login-attempt.json";
+const ADDRESSES: &str = "addresses.json";
 
 /// A Ring session, bound to the API origin that issued it.
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,6 +44,14 @@ pub struct LoginAttempt {
     pub token_sha256: String,
     pub idempotency_key: String,
     pub started_at: Time,
+}
+
+/// Addresses saved with `ring config set`, used when neither a flag nor the environment names one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Addresses {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_backend_url: Option<String>,
 }
 
 pub struct State {
@@ -84,6 +93,18 @@ impl State {
 
     pub fn remove_session(&self) -> CliResult<()> {
         self.remove(SESSION)
+    }
+
+    pub fn addresses(&self) -> CliResult<Addresses> {
+        Ok(self.read(ADDRESSES)?.unwrap_or_default())
+    }
+
+    pub fn save_addresses(&self, addresses: &Addresses) -> CliResult<()> {
+        if *addresses == Addresses::default() {
+            self.remove(ADDRESSES)
+        } else {
+            self.write(ADDRESSES, addresses)
+        }
     }
 
     pub fn login_attempt(&self) -> CliResult<Option<LoginAttempt>> {

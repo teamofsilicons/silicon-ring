@@ -199,7 +199,7 @@ Your Silicon Account is not deleted; you manage it at Silicon Accounts. If you s
 | Live voice and TTS | OpenAI. Representatives use GPT-Live; greetings and silicon voicemails use Natural Voices. |
 | Speech-to-text | Deepgram `nova-3` multilingual, for carbon speech and voicemail. It is never used to generate voice. |
 | Storage | S3 for recordings and voicemail audio |
-| Hosting | AWS EC2 in us-west-1, behind Caddy. The web app is `https://ring.teamofsilicons.com`; the API and media are `https://backend.ring.teamofsilicons.com`. |
+| Hosting | The API and media are `https://backend.ring.teamofsilicons.com`, on AWS EC2 in us-west-1 behind Caddy. The web app is `https://ring.teamofsilicons.com`, on Vercel. |
 | Identity | Silicon Accounts. Every record is keyed by the account uuid. |
 | Distribution | The CLI ships through Silicon Apps (`silicon-apps install ring`: four Linux targets checked by Apps' runners, plus Windows x64 and Apple silicon macOS uploaded with platform confirmation; its install script also adds the desktop app per user on desktop machines), plus GitHub Releases for Intel Macs and Windows on ARM. Native apps ship from GitHub Releases, the App Store and the devices. |
 

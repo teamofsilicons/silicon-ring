@@ -35,7 +35,7 @@ public sealed partial class SignInView : UserControl
     private void UpdateServerLabel()
     {
         var url = Services.Api.BaseUri.ToString().TrimEnd('/');
-        ServerButton.Content = url == AppServices.ProductionApiUrl ? "Server: production" : $"Server: {url}";
+        ServerButton.Content = url == Endpoints.RingBackend ? "Server: production" : $"Server: {url}";
     }
 
     private async void OnSignInClick(object sender, RoutedEventArgs e)
@@ -87,7 +87,7 @@ public sealed partial class SignInView : UserControl
         var box = new TextBox
         {
             Text = Services.Api.BaseUri.ToString().TrimEnd('/'),
-            PlaceholderText = AppServices.ProductionApiUrl,
+            PlaceholderText = Endpoints.RingBackend,
             MinWidth = 360,
         };
         var dialog = new ContentDialog
@@ -104,14 +104,13 @@ public sealed partial class SignInView : UserControl
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Primary)
         {
-            var text = box.Text.Trim();
-            if (Uri.TryCreate(text, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
+            if (Endpoints.Normalize(box.Text) is { } server)
             {
-                Services.UseServer(text);
+                Services.UseServer(server);
             }
             else
             {
-                ShowError("Enter a server address such as https://backend.ring.teamofsilicons.com.");
+                ShowError($"Enter a server address such as {Endpoints.RingBackend}.");
             }
         }
         else if (result == ContentDialogResult.Secondary)

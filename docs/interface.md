@@ -248,7 +248,8 @@ Either open `GET /v1/ws` from your backend with the same `Authorization` header,
 The socket sends `ready`, then `call.updated`, `call.ended`, `call.incoming`, `transcript.entry`
 and the other events in the API. Send `{"type":"ping"}` at least every 60 seconds. When your
 token has expired and no newer one has been used, Ring sends `session.revoked` and closes with
-`4401` within ten minutes: open a new socket with the current token. On `1013` or `1001`
+`4401` within ten minutes, and at once when the person signs out somewhere: open a new socket with
+the current token. On `1013` or `1001`
 reconnect, then reconcile with `GET /v1/calls?state=ringing,active,voicemail`.
 
 `GET /v1/calls/{ringid}/transcript?after_seq=0` reads what was said, during and after the call.

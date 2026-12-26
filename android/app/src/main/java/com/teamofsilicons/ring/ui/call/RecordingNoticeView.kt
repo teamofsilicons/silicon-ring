@@ -48,9 +48,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamofsilicons.ring.AppGraph
-import com.teamofsilicons.ring.BuildConfig
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.RecordingNotice
+import com.teamofsilicons.ring.data.Endpoints
+import com.teamofsilicons.ring.ring
 import com.teamofsilicons.ring.ui.components.PixelLabel
 import com.teamofsilicons.ring.ui.components.PrimaryButton
 import com.teamofsilicons.ring.ui.components.RingIcon
@@ -187,7 +188,7 @@ private fun NoticeCard(context: String?, onAgree: () -> Unit, onNotNow: () -> Un
             Modifier
                 .offset(x = (-10).dp)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button) { openUrl(android, BuildConfig.PRIVACY_URL) }
+                .clickable(role = Role.Button) { openUrl(android, Endpoints.privacy(android.ring.repo.meta.value)) }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
