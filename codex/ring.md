@@ -1,16 +1,16 @@
-Next: correct the proven API, restart, and move-test fixtures, then rerun the Saket's Mac job.
+Next: retry the Saket's Mac build after cleaning Ring's remote copy, then inspect any test failure.
 
 # Ring pod takeover
 
-Branch `next/pods` is clean after the takeover status commits. Saket's Mac compiled the server,
-ran API, restart, and move-data tests, and found only test-fixture failures so far. The remote job
-was run through `silicon-github/other-mac.sh` as required.
+Branch `next/pods` is clean after the takeover status commits. Saket's Mac compiled the corrected
+server and clippy passed. Its Linux build could not copy the binaries because Docker storage was
+full, so the API, restart, and move-data stages did not run on this attempt.
 
-The current GitHub server/move job for `51884508952` failed while its media/image job was still
-running. The server job's Saket result has now identified invalid UUID and stranger fixtures, a
-voicemail capability header omission, a WebSocket scan assumption, a restart transcript listener,
-and an unsupported settings idempotency check. No live address or real data is used by the pod tests.
-The working scope is the server compile,
+The earlier GitHub server/move job for `51884508952` failed while its media/image job was still
+running. Its log identified invalid UUID and stranger fixtures, a voicemail capability header
+omission, a WebSocket scan assumption, a restart transcript listener, and an unsupported settings
+idempotency check. Those fixture fixes are committed. No live address or real data is used by the
+pod tests. The working scope is the server compile,
 API/restart test, move-data test, Rust tests, finished image, and the branch pipeline with
 deployment disabled.
 
