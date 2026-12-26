@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use crate::app::AppState;
 use crate::db::{Conn, Db, Result, exec, maybe, row};
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::util::new_id;
 
 /// The longest a copy sleeps without looking.
@@ -69,6 +69,23 @@ pub enum Job {
     Cleanup,
 }
 
+/// The kinds this version can run, as `Job` names them. During an update an older copy leaves a newer
+/// one's kinds to the newer copies.
+const KINDS: [&str; 12] = [
+    "expiry",
+    "voicemail",
+    "media_lost",
+    "remove_from_room",
+    "delete_room",
+    "transcript_batch",
+    "deletions",
+    "files",
+    "restores",
+    "compress",
+    "dead_calls",
+    "cleanup",
+];
+
 /// Jobs that run again and again. The first start of a server on a database creates them.
 const RECURRING: [(&str, Job); 6] = [
     ("deletions", Job::Deletions),
@@ -89,6 +106,28 @@ pub async fn schedule(conn: &mut Conn, name: &str, after: Duration, job: &Job) -
              INSERT INTO timers (name, kind, data, due_at) VALUES ($1, $2, $3, ring_now() + $4)
              ON CONFLICT (name) DO UPDATE SET kind = excluded.kind, data = excluded.data, due_at = excluded.due_at,
                claim = NULL, claimed_until = NULL, attempts = 0
+             RETURNING name
+         ) SELECT pg_notify('ring_wake', $5) FROM saved",
+        name,
+        data["kind"].as_str(),
+        data.to_string(),
+        ms,
+        crate::events::Wake::Timers { in_ms: ms }.to_string(),
+    )?;
+    Ok(())
+}
+
+/// Runs `job` after `after`, unless it waits under this name already. One that is running now runs once
+/// more, because it may have looked before the caller's change.
+pub async fn schedule_once(conn: &mut Conn, name: &str, after: Duration, job: &Job) -> Result<()> {
+    let data = serde_json::to_value(job).unwrap_or_default();
+    let ms = after.as_millis() as i64;
+    exec!(
+        conn,
+        "WITH saved AS (
+             INSERT INTO timers (name, kind, data, due_at) VALUES ($1, $2, $3, ring_now() + $4)
+             ON CONFLICT (name) DO UPDATE SET due_at = excluded.due_at, claim = NULL, claimed_until = NULL, attempts = 0
+               WHERE timers.claim IS NOT NULL
              RETURNING name
          ) SELECT pg_notify('ring_wake', $5) FROM saved",
         name,
@@ -220,10 +259,11 @@ async fn claim(db: &Db) -> Result<Option<Claimed>> {
         conn,
         "UPDATE timers SET claim = $1, claimed_until = ring_now() + $2, attempts = attempts + 1
          WHERE name = (SELECT name FROM timers WHERE due_at <= ring_now() AND (claimed_until IS NULL OR claimed_until <= ring_now())
-                       ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                         AND kind = ANY($3) ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED)
          RETURNING name, data, attempts",
         &claim,
         CLAIM_MS,
+        &KINDS[..],
     )?;
     Ok(found.map(|(name, data, attempts)| Claimed {
         name,
@@ -237,7 +277,8 @@ async fn due_in(db: &Db) -> Result<Option<i64>> {
     let mut conn = db.conn().await?;
     Ok(maybe!(
         conn,
-        "SELECT min(GREATEST(due_at, COALESCE(claimed_until, 0))) - ring_now() FROM timers"
+        "SELECT min(GREATEST(due_at, COALESCE(claimed_until, 0))) - ring_now() FROM timers WHERE kind = ANY($1)",
+        &KINDS[..]
     )?
     .flatten())
 }
@@ -250,9 +291,10 @@ async fn run(app: &AppState, claimed: Claimed) {
                 _ = keep(&app.db, &claimed) => return,
             }
         }
+        // Another version wrote it, so one of its copies can do it.
         Err(error) => {
-            tracing::error!(%error, name = claimed.name, "unreadable timer dropped");
-            Ok(None)
+            tracing::warn!(%error, name = claimed.name, "a timer this version cannot read");
+            Err(ApiError::internal())
         }
     };
     let finished = async {
@@ -347,4 +389,44 @@ async fn perform(app: &AppState, job: Job, attempts: i64) -> ApiResult<Option<Du
         Job::Cleanup => return crate::cleanup::run(app).await.map(Some),
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_job_is_a_kind_this_version_claims() {
+        let ringid = || String::from("ring_1");
+        let jobs = [
+            Job::Expiry {
+                ringid: ringid(),
+                invitation_id: "inv_1".into(),
+            },
+            Job::Voicemail { ringid: ringid() },
+            Job::MediaLost {
+                ringid: ringid(),
+                uuid: "u".into(),
+                identity: "i".into(),
+                only_if_absent: true,
+            },
+            Job::RemoveFromRoom {
+                ringid: ringid(),
+                identity: "i".into(),
+            },
+            Job::DeleteRoom { ringid: ringid() },
+            Job::TranscriptBatch { ringid: ringid() },
+            Job::Deletions,
+            Job::Files,
+            Job::Restores,
+            Job::Compress,
+            Job::DeadCalls,
+            Job::Cleanup,
+        ];
+        let kinds: Vec<String> = jobs
+            .iter()
+            .map(|job| serde_json::to_value(job).unwrap()["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(kinds, KINDS);
+    }
 }

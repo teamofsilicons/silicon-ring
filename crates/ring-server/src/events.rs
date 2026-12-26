@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgListener;
 
 use crate::app::AppState;
-use crate::db::{Conn, Result, exec, maybe, value};
+use crate::db::{Conn, Result, exec, maybe};
 use crate::realtime::frame;
 
 /// Frames for sockets, and sessions that ended.
@@ -143,14 +143,16 @@ async fn listen_once(app: &AppState, pause: &mut Duration) -> Result<()> {
             EVENTS => pass_on(app, heard.payload()).await?,
             WAKE => match serde_json::from_str(heard.payload()) {
                 Ok(wake) => woken(app, wake),
-                Err(error) => tracing::warn!(%error, "unreadable wake-up"),
+                // From a newer copy, during an update.
+                Err(error) => tracing::debug!(%error, "a wake-up this version does not know"),
             },
             _ => {}
         }
     }
 }
 
-/// Gives an event to this copy's sockets. One at a time, so their order stays.
+/// Gives an event to this copy's sockets. One at a time, so their order stays. What a newer copy
+/// sends in another form is ignored.
 async fn pass_on(app: &AppState, payload: &str) -> Result<()> {
     let Some((head, body)) = payload.split_once('\n') else {
         return Ok(());
@@ -195,5 +197,5 @@ fn woken(app: &AppState, wake: Wake) {
 /// How many frames wait in the table for the hourly cleanup.
 #[cfg(test)]
 pub async fn stored(conn: &mut Conn) -> Result<i64> {
-    value!(conn, "SELECT count(*) FROM event_frames")
+    crate::db::value!(conn, "SELECT count(*) FROM event_frames")
 }

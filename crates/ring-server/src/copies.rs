@@ -66,7 +66,7 @@ async fn beat(app: &AppState) -> Result<bool> {
     let new: bool = value!(
         conn,
         "INSERT INTO server_copies (copy_id, started_at, seen_at) VALUES ($1, ring_now(), ring_now())
-         ON CONFLICT (copy_id) DO UPDATE SET seen_at = excluded.seen_at RETURNING started_at = seen_at",
+         ON CONFLICT (copy_id) DO UPDATE SET seen_at = excluded.seen_at RETURNING xmax = 0",
         &app.copy_id
     )?;
     crate::events::echo(&mut conn, &app.copy_id).await?;

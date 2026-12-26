@@ -1,19 +1,31 @@
 //! Silicon Accounts: the local profile cache keyed by uuid, callee resolution, liveness checks
-//! (introspection without rotation), refresh under a per-session lock, and sign-in revocation.
+//! (introspection without rotation), refreshing sign-ins, and sign-in revocation.
+//!
+//! **Refresh tokens.** Accounts takes each one once, and treats a second use as theft: the person is
+//! signed out. Two things make sure that never happens, whichever copy of this server refreshes and
+//! wherever it stops:
+//! - `refresh:{device}` is a lease, so one copy at a time works with a device's token. It reads the
+//!   token after it got the lease, and stores the new one before it gives the lease back.
+//! - A key is stored before the token is sent (`refresh_operations`) and sent with it. When the answer
+//!   is lost, the next one sends the same token with the same key, and Accounts repeats its answer
+//!   instead of seeing a second use.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ring_proto::{Account, AccountKind, endpoints};
-use rusqlite::{Connection, OptionalExtension, params};
-use silicon_accounts_client::{AccountForApp, AccountsClient, AppClient, Secret};
+use silicon_accounts_client::{AccountForApp, AccountsClient, AppClient, Secret, TokenResponse};
+use sqlx::FromRow;
 use tokio::sync::Mutex;
 use url::Url;
 
-use crate::app::{App, KeyedLocks};
+use crate::app::{App, AppState};
 use crate::config::Config;
+use crate::db::{Conn, Result, exec, row, rows};
 use crate::error::{ApiError, ApiResult, accounts_error};
-use crate::util::now_ms;
+use crate::leases;
+use crate::util::{now_ms, sha256_hex};
 
 const LOOKUP_FRESH_MS: i64 = 60_000;
 const PROFILE_FRESH_MS: i64 = 10 * 60_000;
@@ -22,6 +34,10 @@ const PROFILE_FRESH_MS: i64 = 10 * 60_000;
 const PAGE_FRESH: Duration = Duration::from_secs(3600);
 const PAGE_RETRY_AFTER: Duration = Duration::from_secs(30);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a request waits for another copy to finish with the same device's sign-in.
+const REFRESH_WAIT: Duration = Duration::from_secs(40);
+/// How often one refresh is repeated while Accounts still works on it.
+const REFRESH_TRIES: u32 = 5;
 
 pub struct Accounts {
     client: AccountsClient,
@@ -31,8 +47,10 @@ pub struct Accounts {
     page: Url,
     /// The environment named the page, so Accounts is not asked.
     page_is_set: bool,
+    /// Also take http to a private network (`RING_ALLOW_INSECURE_HTTP`).
+    allow_insecure_http: bool,
+    /// A copy of what Accounts said, so each server asks for itself.
     asked: Mutex<Option<AskedPage>>,
-    pub session_locks: KeyedLocks,
 }
 
 struct AskedPage {
@@ -42,11 +60,13 @@ struct AskedPage {
 }
 
 impl Accounts {
-    pub fn new(config: &Config) -> Result<Accounts, String> {
+    pub fn new(config: &Config) -> std::result::Result<Accounts, String> {
+        let _ = PHOTOS.set(format!("{}/v1/photos/", config.accounts_url));
         let client = AccountsClient::builder()
             .base_url(config.accounts_url.clone())
             .user_agent(format!("ring-server/{}", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(15))
+            .allow_insecure_http(config.allow_insecure_http)
             .build()
             .map_err(|e| format!("Silicon Accounts client: {e}"))?;
         let pages = config.accounts_pages_url.as_deref().unwrap_or_else(|| {
@@ -65,7 +85,7 @@ impl Accounts {
             client,
             app_id: config.accounts_app_id.clone(),
             secret: config.accounts_app_secret.clone(),
-            session_locks: KeyedLocks::default(),
+            allow_insecure_http: config.allow_insecure_http,
         })
     }
 
@@ -80,7 +100,7 @@ impl Accounts {
     /// The keys Accounts signs access tokens with.
     pub async fn jwks(
         &self,
-    ) -> Result<silicon_accounts_client::Jwks, silicon_accounts_client::Error> {
+    ) -> std::result::Result<silicon_accounts_client::Jwks, silicon_accounts_client::Error> {
         self.client.jwks().await
     }
 
@@ -103,7 +123,9 @@ impl Accounts {
         }
         let answer = tokio::time::timeout(PAGE_TIMEOUT, self.client.oidc_discovery()).await;
         let page = match answer {
-            Ok(Ok(discovery)) => sign_in_page_from(&discovery.authorization_endpoint),
+            Ok(Ok(discovery)) => {
+                sign_in_page_from(&discovery.authorization_endpoint, self.allow_insecure_http)
+            }
             _ => None,
         };
         let failed = page.is_none();
@@ -131,24 +153,25 @@ impl Accounts {
         state: &str,
         pkce: &silicon_accounts_client::PkcePair,
     ) -> String {
-        let params = silicon_accounts_client::AuthorizeParams::new(
-            self.app_id.clone(),
-            redirect_uri.to_string(),
-        )
-        .state(state.to_string())
-        .pkce(pkce)
-        .scopes(["profile"]);
         let mut page = self.sign_in_page().await;
-        page.set_query(self.client.authorize_url(&params).query());
+        page.set_query(None);
+        page.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("app_id", &self.app_id)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("state", state)
+            .append_pair("code_challenge", &pkce.challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("scope", "profile");
         page.to_string()
     }
 }
 
 /// The sign-in page Accounts named, if a person may be sent there.
-fn sign_in_page_from(endpoint: &str) -> Option<Url> {
+fn sign_in_page_from(endpoint: &str, allow_insecure_http: bool) -> Option<Url> {
     let page = Url::parse(endpoint).ok()?;
     let safe = endpoints::is_safe(page.scheme(), page.host_str()?);
-    (safe || cfg!(debug_assertions)).then_some(page)
+    (safe || (allow_insecure_http && page.scheme() == "http")).then_some(page)
 }
 
 fn pages_of(sign_in: &Url) -> String {
@@ -171,80 +194,126 @@ fn non_empty(s: &str) -> Option<String> {
 
 // ---- local cache ------------------------------------------------------------------------------
 
+/// Uploaded photos were at this address before Accounts' backend got its own. Links saved then stay
+/// as they are in the database; whoever reads an account gets the address that works.
+const OLD_PHOTOS: &str = "https://accounts.teamofsilicons.com/v1/photos/";
+/// Where the Accounts this server uses has them now.
+static PHOTOS: OnceLock<String> = OnceLock::new();
+
+fn photo_url(saved: String, photos: &str) -> String {
+    match saved.strip_prefix(OLD_PHOTOS) {
+        Some(photo) => format!("{photos}{photo}"),
+        None => saved,
+    }
+}
+
 pub struct AccountRow {
     pub account: Account,
     pub on_ring: bool,
     pub status: String,
     pub profile_checked_at: i64,
     pub lookup_checked_at: i64,
+    pub ring_deleted_at: Option<i64>,
 }
 
-const ACCOUNT_COLUMNS: &str =
-    "uuid, id, kind, display_name, pfp_url, on_ring, status, profile_checked_at, lookup_checked_at";
-
-fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
-    let kind: String = row.get(2)?;
-    Ok(AccountRow {
-        account: Account {
-            uuid: row.get(0)?,
-            id: row.get(1)?,
-            kind: kind_from_str(&kind),
-            display_name: row.get(3)?,
-            pfp_url: row.get(4)?,
-        },
-        on_ring: row.get::<_, i64>(5)? != 0,
-        status: row.get(6)?,
-        profile_checked_at: row.get(7)?,
-        lookup_checked_at: row.get(8)?,
-    })
+#[derive(FromRow)]
+struct Stored {
+    uuid: String,
+    id: String,
+    kind: String,
+    display_name: Option<String>,
+    pfp_url: Option<String>,
+    on_ring: bool,
+    status: String,
+    profile_checked_at: i64,
+    lookup_checked_at: i64,
+    ring_deleted_at: Option<i64>,
 }
 
-pub fn get_row(conn: &Connection, uuid: &str) -> rusqlite::Result<Option<AccountRow>> {
-    conn.query_row(
-        &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE uuid = ?1"),
-        [uuid],
-        row_to_account,
-    )
-    .optional()
+/// The one place an account comes out of the database.
+impl From<Stored> for AccountRow {
+    fn from(r: Stored) -> AccountRow {
+        let photos = PHOTOS.get().map_or(OLD_PHOTOS, String::as_str);
+        AccountRow {
+            account: Account {
+                uuid: r.uuid,
+                id: r.id,
+                kind: kind_from_str(&r.kind),
+                display_name: r.display_name,
+                pfp_url: r.pfp_url.map(|url| photo_url(url, photos)),
+            },
+            on_ring: r.on_ring,
+            status: r.status,
+            profile_checked_at: r.profile_checked_at,
+            lookup_checked_at: r.lookup_checked_at,
+            ring_deleted_at: r.ring_deleted_at,
+        }
+    }
 }
 
-pub fn find_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<AccountRow>> {
-    conn.query_row(
-        &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1 ORDER BY lookup_checked_at DESC LIMIT 1"),
-        [id],
-        row_to_account,
-    )
-    .optional()
+async fn read(conn: &mut Conn, uuids: &[&str]) -> Result<Vec<AccountRow>> {
+    let found: Vec<Stored> = rows!(
+        conn,
+        "SELECT uuid, id, kind, display_name, pfp_url, on_ring, status, profile_checked_at, lookup_checked_at, ring_deleted_at
+         FROM accounts WHERE uuid = ANY($1)",
+        uuids
+    )?;
+    Ok(found.into_iter().map(AccountRow::from).collect())
 }
 
-pub fn get(conn: &Connection, uuid: &str) -> rusqlite::Result<Option<Account>> {
-    Ok(get_row(conn, uuid)?.map(|r| r.account))
+pub async fn get_row(conn: &mut Conn, uuid: &str) -> Result<Option<AccountRow>> {
+    Ok(read(conn, &[uuid]).await?.pop())
+}
+
+pub async fn find_by_id(conn: &mut Conn, id: &str) -> Result<Option<AccountRow>> {
+    let found: Option<Stored> = row!(
+        conn,
+        "SELECT uuid, id, kind, display_name, pfp_url, on_ring, status, profile_checked_at, lookup_checked_at, ring_deleted_at
+         FROM accounts WHERE id = $1 ORDER BY lookup_checked_at DESC LIMIT 1",
+        id
+    )?;
+    Ok(found.map(AccountRow::from))
+}
+
+pub async fn get(conn: &mut Conn, uuid: &str) -> Result<Option<Account>> {
+    Ok(get_row(conn, uuid).await?.map(|r| r.account))
 }
 
 /// When the account last deleted its Ring account. Calls created before then are no longer its
 /// own, even after it signs in to Ring again.
-pub fn ring_deleted_at(conn: &Connection, uuid: &str) -> rusqlite::Result<Option<i64>> {
-    conn.query_row(
-        "SELECT ring_deleted_at FROM accounts WHERE uuid = ?1",
-        [uuid],
-        |r| r.get(0),
-    )
-    .optional()
-    .map(Option::flatten)
+pub async fn ring_deleted_at(conn: &mut Conn, uuid: &str) -> Result<Option<i64>> {
+    Ok(get_row(conn, uuid).await?.and_then(|r| r.ring_deleted_at))
 }
 
 /// Accounts for every uuid in `uuids`; unknown uuids get a placeholder so rendering never fails.
-pub fn load_many<'a>(
-    conn: &Connection,
-    uuids: impl IntoIterator<Item = &'a str>,
-) -> rusqlite::Result<HashMap<String, Account>> {
-    let mut out = HashMap::new();
-    for uuid in uuids {
-        if out.contains_key(uuid) {
-            continue;
+pub async fn load_many(conn: &mut Conn, uuids: &[&str]) -> Result<HashMap<String, Account>> {
+    let found = load_with_deletion(conn, uuids).await?;
+    Ok(found
+        .into_iter()
+        .map(|(uuid, (account, _))| (uuid, account))
+        .collect())
+}
+
+/// `load_many`, with when each last deleted its Ring account.
+pub async fn load_with_deletion(
+    conn: &mut Conn,
+    uuids: &[&str],
+) -> Result<HashMap<String, (Account, Option<i64>)>> {
+    let mut wanted = uuids.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut out: HashMap<String, (Account, Option<i64>)> = read(conn, &wanted)
+        .await?
+        .into_iter()
+        .map(|r| (r.account.uuid.clone(), (r.account, r.ring_deleted_at)))
+        .collect();
+    for uuid in wanted {
+        if !out.contains_key(uuid) {
+            out.insert(uuid.to_string(), (placeholder(uuid), None));
         }
-        let account = get(conn, uuid)?.unwrap_or_else(|| placeholder(uuid));
-        out.insert(uuid.to_string(), account);
     }
     Ok(out)
 }
@@ -260,17 +329,22 @@ pub fn placeholder(uuid: &str) -> Account {
 }
 
 /// Stores the profile from a token response (sign-in): the account is now on Ring.
-pub fn upsert_from_login(conn: &Connection, account: &AccountForApp) -> rusqlite::Result<Account> {
-    let now = now_ms();
+pub async fn upsert_from_login(conn: &mut Conn, account: &AccountForApp) -> Result<Account> {
     let display_name = non_empty(&account.display_name);
     let pfp_url = non_empty(&account.pfp_url);
-    conn.execute(
+    exec!(
+        conn,
         "INSERT INTO accounts (uuid, id, kind, display_name, pfp_url, on_ring, status, profile_checked_at, lookup_checked_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1, 'active', ?6, ?6, ?6)
-         ON CONFLICT(uuid) DO UPDATE SET id = excluded.id, kind = excluded.kind, display_name = excluded.display_name,
-           pfp_url = excluded.pfp_url, on_ring = 1, status = 'active', profile_checked_at = excluded.profile_checked_at,
+         VALUES ($1, $2, $3, $4, $5, TRUE, 'active', $6, $6, $6)
+         ON CONFLICT (uuid) DO UPDATE SET id = excluded.id, kind = excluded.kind, display_name = excluded.display_name,
+           pfp_url = excluded.pfp_url, on_ring = TRUE, status = 'active', profile_checked_at = excluded.profile_checked_at,
            lookup_checked_at = excluded.lookup_checked_at, updated_at = excluded.updated_at",
-        params![account.uuid, account.id.to_ascii_lowercase(), account.kind.as_str(), display_name, pfp_url, now],
+        &account.uuid,
+        account.id.to_ascii_lowercase(),
+        account.kind.as_str(),
+        display_name.as_deref(),
+        pfp_url.as_deref(),
+        now_ms()
     )?;
     Ok(Account {
         uuid: account.uuid.clone(),
@@ -281,19 +355,23 @@ pub fn upsert_from_login(conn: &Connection, account: &AccountForApp) -> rusqlite
     })
 }
 
-fn upsert_identity(
-    conn: &Connection,
+async fn upsert_identity(
+    conn: &mut Conn,
     uuid: &str,
     id: &str,
     kind: &str,
     status: &str,
-) -> rusqlite::Result<()> {
-    let now = now_ms();
-    conn.execute(
-        "INSERT INTO accounts (uuid, id, kind, status, lookup_checked_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-         ON CONFLICT(uuid) DO UPDATE SET id = excluded.id, kind = excluded.kind, status = excluded.status,
+) -> Result<()> {
+    exec!(
+        conn,
+        "INSERT INTO accounts (uuid, id, kind, status, lookup_checked_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)
+         ON CONFLICT (uuid) DO UPDATE SET id = excluded.id, kind = excluded.kind, status = excluded.status,
            lookup_checked_at = excluded.lookup_checked_at, updated_at = excluded.updated_at",
-        params![uuid, id.to_ascii_lowercase(), kind, status, now],
+        uuid,
+        id.to_ascii_lowercase(),
+        kind,
+        status,
+        now_ms()
     )?;
     Ok(())
 }
@@ -307,13 +385,13 @@ pub async fn resolve(app: &App, reference: &str) -> ApiResult<Account> {
             .hint("Use c:handle, si:handle, @c:handle or an account uuid.")
     })?;
     let is_id = normalized.starts_with("c:") || normalized.starts_with("si:");
-    let local = app.db.with(|c| {
-        if is_id {
-            find_by_id(c, &normalized)
-        } else {
-            get_row(c, &normalized)
-        }
-    })?;
+    let mut conn = app.db.conn().await?;
+    let local = if is_id {
+        find_by_id(&mut conn, &normalized).await?
+    } else {
+        get_row(&mut conn, &normalized).await?
+    };
+    drop(conn);
     if let Some(row) = &local
         && row.status == "active"
         && now_ms() - row.lookup_checked_at < LOOKUP_FRESH_MS
@@ -340,15 +418,15 @@ pub async fn resolve(app: &App, reference: &str) -> ApiResult<Account> {
         }
     };
     let kind = summary.kind.as_str();
-    app.db
-        .with(|c| upsert_identity(c, &summary.uuid, &summary.id, kind, &summary.status))?;
+    let mut conn = app.db.conn().await?;
+    upsert_identity(&mut conn, &summary.uuid, &summary.id, kind, &summary.status).await?;
     if summary.status != "active" || summary.id.is_empty() {
         return Err(ApiError::account_not_found(&normalized));
     }
-    let row = app
-        .db
-        .with(|c| get_row(c, &summary.uuid))?
+    let row = get_row(&mut conn, &summary.uuid)
+        .await?
         .ok_or_else(ApiError::internal)?;
+    drop(conn);
     Ok(refresh_profile_if_stale(app, &row).await)
 }
 
@@ -364,32 +442,41 @@ async fn refresh_profile_if_stale(app: &App, row: &AccountRow) -> Account {
 /// Re-reads name and photo from Ring's user base (`GET /v1/apps/ring/users/{uuid}`). Returns the
 /// updated account, or `None` when Accounts could not be reached.
 pub async fn refresh_profile(app: &App, uuid: &str) -> Option<Account> {
-    let now = now_ms();
     let result = app.accounts.app().user(uuid).await;
-    let updated = app.db.with(|c| {
+    let stored = async {
+        let mut conn = app.db.conn().await?;
+        let now = now_ms();
         match &result {
             Ok(user) => {
-                let member = user.status == "active";
-                let display_name = non_empty(&user.display_name);
-                let pfp_url = user.pfp_url.as_deref().and_then(non_empty);
                 // Accounts still lists someone who deleted their Ring account as a member, so
                 // they are on Ring again only once they sign in again (which recreates settings).
-                c.execute(
-                    "UPDATE accounts SET display_name = COALESCE(?2, display_name), pfp_url = COALESCE(?3, pfp_url),
-                       id = COALESCE(?4, id),
-                       on_ring = ?5 AND (ring_deleted_at IS NULL OR EXISTS (SELECT 1 FROM settings s WHERE s.account_uuid = ?1)),
-                       profile_checked_at = ?6, updated_at = ?6 WHERE uuid = ?1",
-                    params![uuid, display_name, pfp_url, user.id.as_deref().map(str::to_ascii_lowercase), member as i64, now],
+                exec!(
+                    conn,
+                    "UPDATE accounts SET display_name = COALESCE($2, display_name), pfp_url = COALESCE($3, pfp_url),
+                       id = COALESCE($4, id),
+                       on_ring = $5 AND (ring_deleted_at IS NULL OR EXISTS (SELECT 1 FROM settings s WHERE s.account_uuid = $1)),
+                       profile_checked_at = $6, updated_at = $6 WHERE uuid = $1",
+                    uuid,
+                    non_empty(&user.display_name),
+                    user.pfp_url.as_deref().and_then(non_empty),
+                    user.id.as_deref().map(str::to_ascii_lowercase),
+                    user.status == "active",
+                    now
                 )?;
             }
             Err(e) if e.is_not_found() => {
-                c.execute("UPDATE accounts SET on_ring = 0, profile_checked_at = ?2 WHERE uuid = ?1", params![uuid, now])?;
+                exec!(
+                    conn,
+                    "UPDATE accounts SET on_ring = FALSE, profile_checked_at = $2 WHERE uuid = $1",
+                    uuid,
+                    now
+                )?;
             }
             Err(_) => return Ok(None),
         }
-        get(c, uuid)
-    });
-    updated.unwrap_or_else(|error| {
+        get(&mut conn, uuid).await
+    };
+    stored.await.unwrap_or_else(|error: sqlx::Error| {
         tracing::error!(%error, "could not store profile");
         None
     })
@@ -423,36 +510,52 @@ pub async fn introspect(app: &App, refresh_token: &str, uuid: &str) -> Liveness 
     }
 }
 
-/// Introspects one session's stored refresh token. Runs under the session's lock so it never reads
-/// a token that a concurrent refresh is about to spend. A session without a readable token is
-/// reported as `Unknown`.
-pub async fn session_liveness(app: &App, device_id: &str, uuid: &str) -> Liveness {
-    let _guard = app.accounts.session_locks.lock(device_id).await;
-    let sealed: Option<Vec<u8>> = app
-        .db
-        .with(|c| {
-            c.query_row(
-                "SELECT refresh_sealed FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL AND other_accounts = 0",
-                [device_id],
-                |r| r.get(0),
-            )
-            .optional()
-        })
-        .ok()
-        .flatten()
-        .flatten();
-    let Some(refresh) = sealed.and_then(|s| open_refresh(app, device_id, &s)) else {
-        return Liveness::Unknown;
-    };
-    let liveness = introspect(app, &refresh, uuid).await;
-    if matches!(liveness, Liveness::Active) {
-        let _ = app.db.with(|c| {
-            c.execute(
-                "UPDATE sessions SET introspected_at = ?2 WHERE device_id = ?1",
-                params![device_id, now_ms()],
-            )
-        });
+/// Introspects one session's stored refresh token. Holds the session's lease, so it never reads a
+/// token that a concurrent refresh is about to spend. A session without a readable token is reported
+/// as `Unknown`.
+pub async fn session_liveness(app: &AppState, device_id: &str, uuid: &str) -> Liveness {
+    match held_liveness(app, device_id, uuid).await {
+        Ok(liveness) => liveness,
+        Err(error) => {
+            tracing::warn!(error = error.message, "could not check a session; keeping it");
+            Liveness::Unknown
+        }
     }
+}
+
+async fn held_liveness(app: &AppState, device_id: &str, uuid: &str) -> ApiResult<Liveness> {
+    let Some(lease) = leases::take(&app.db, &lease_name(device_id), REFRESH_WAIT).await? else {
+        return Ok(Liveness::Unknown);
+    };
+    let liveness = async {
+        let Some(mut held) = HeldToken::read(app, device_id).await? else {
+            return Ok(Liveness::Unknown);
+        };
+        if held.operation.is_some() {
+            // A refresh whose answer got lost: the stored token may be spent, and Accounts would call
+            // it inactive. Finish that refresh first.
+            let refreshed = refresh_held(app, device_id).await;
+            held = match HeldToken::read(app, device_id).await? {
+                Some(held) if refreshed.is_ok() => held,
+                Some(_) => return Ok(Liveness::Unknown),
+                // Accounts said that the sign-in is over.
+                None => return Ok(Liveness::Inactive),
+            };
+        }
+        let liveness = introspect(app, &held.token, uuid).await;
+        if matches!(liveness, Liveness::Active) {
+            let mut conn = app.db.conn().await?;
+            exec!(
+                conn,
+                "UPDATE sessions SET introspected_at = $2 WHERE device_id = $1",
+                device_id,
+                now_ms()
+            )?;
+        }
+        Ok(liveness)
+    }
+    .await;
+    lease.release().await;
     liveness
 }
 
@@ -470,67 +573,176 @@ fn refresh_aad(device_id: &str) -> String {
     format!("ring:refresh:{device_id}")
 }
 
-/// A fresh Accounts access token for a session. Refreshes under the session's lock and stores the
-/// rotated refresh token before handing out the access token, so a crash never loses it.
-pub async fn fresh_access_token(app: &crate::app::AppState, device_id: &str) -> ApiResult<Secret> {
-    let _guard = app.accounts.session_locks.lock(device_id).await;
-    let sealed: Option<Vec<u8>> = app
-        .db
-        .with(|c| {
-            c.query_row(
-                "SELECT refresh_sealed FROM sessions WHERE device_id = ?1 AND revoked_at IS NULL AND other_accounts = 0",
-                [device_id],
-                |r| r.get(0),
-            )
-            .optional()
-        })?
-        .flatten();
-    let refresh = sealed
-        .and_then(|s| open_refresh(app, device_id, &s))
-        .ok_or_else(ApiError::session_expired)?;
-    let tokens = match app.accounts.app().refresh(&refresh).await {
-        Ok(tokens) => tokens,
-        Err(e) if e.code() == "invalid_grant" => {
-            crate::sessions::revoke_session(app, device_id, "signed_out", false).await;
-            return Err(ApiError::session_expired());
+fn lease_name(device_id: &str) -> String {
+    format!("refresh:{device_id}")
+}
+
+/// A device's refresh token as it is stored now. Only for whoever has the device's lease.
+struct HeldToken {
+    sealed: Vec<u8>,
+    token: String,
+    /// The key it was sent with, when no answer was stored yet.
+    operation: Option<String>,
+}
+
+impl HeldToken {
+    async fn read(app: &App, device_id: &str) -> Result<Option<HeldToken>> {
+        let mut conn = app.db.conn().await?;
+        let found: Option<(Option<Vec<u8>>, Option<String>, Option<String>)> = row!(
+            conn,
+            "SELECT s.refresh_sealed, o.token_hash, o.operation_key FROM sessions s
+             LEFT JOIN refresh_operations o ON o.device_id = s.device_id
+             WHERE s.device_id = $1 AND s.revoked_at IS NULL AND NOT s.other_accounts",
+            device_id
+        )?;
+        let Some((Some(sealed), sent_hash, key)) = found else {
+            return Ok(None);
+        };
+        let Some(token) = open_refresh(app, device_id, &sealed) else {
+            return Ok(None);
+        };
+        // A key belongs to the one token it was sent with.
+        let operation = key.filter(|_| sent_hash == Some(sha256_hex(token.as_bytes())));
+        Ok(Some(HeldToken {
+            sealed,
+            token,
+            operation,
+        }))
+    }
+
+    /// The key to send the token with, stored before it is sent.
+    async fn operation_key(&self, app: &App, device_id: &str) -> Result<String> {
+        if let Some(key) = &self.operation {
+            return Ok(key.clone());
         }
-        Err(e) => {
-            // The refresh may or may not have rotated the token; never present the old one again.
-            tracing::warn!(code = e.code(), "refresh failed with an uncertain outcome");
-            if e.is_transport() {
-                app.db.with(|c| {
-                    c.execute(
-                        "UPDATE sessions SET refresh_sealed = NULL WHERE device_id = ?1",
-                        [device_id],
-                    )
-                })?;
+        let key = uuid::Uuid::new_v4().to_string();
+        let mut conn = app.db.conn().await?;
+        exec!(
+            conn,
+            "INSERT INTO refresh_operations (device_id, token_hash, operation_key, created_at) VALUES ($1, $2, $3, ring_now())
+             ON CONFLICT (device_id) DO UPDATE SET token_hash = excluded.token_hash, operation_key = excluded.operation_key,
+               created_at = excluded.created_at",
+            device_id,
+            sha256_hex(self.token.as_bytes()),
+            &key
+        )?;
+        Ok(key)
+    }
+}
+
+/// A fresh Accounts access token for a session. The rotated refresh token is stored before the access
+/// token is handed out.
+pub async fn fresh_access_token(app: &AppState, device_id: &str) -> ApiResult<Secret> {
+    let Some(lease) = leases::take(&app.db, &lease_name(device_id), REFRESH_WAIT).await? else {
+        return Err(ApiError::dependency("Silicon Accounts"));
+    };
+    // On its own task: a request whose client went away must not drop this half-way.
+    let app2 = app.clone();
+    let device = device_id.to_string();
+    let refreshed = app.tasks.spawn(async move {
+        let result = refresh_held(&app2, &device).await;
+        lease.release().await;
+        result
+    });
+    refreshed.await.unwrap_or_else(|_| Err(ApiError::internal()))
+}
+
+/// Refreshes the device's sign-in. The caller has the device's lease.
+async fn refresh_held(app: &AppState, device_id: &str) -> ApiResult<Secret> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let held = HeldToken::read(app, device_id)
+            .await?
+            .ok_or_else(ApiError::session_expired)?;
+        let key = held.operation_key(app, device_id).await?;
+        let error = match app.accounts.app().refresh_with_key(&held.token, &key).await {
+            Ok(tokens) => {
+                store_refreshed(app, device_id, &held, &tokens).await?;
+                // A repeated answer may carry an access token that is over; the new refresh token in it
+                // is as good as ever.
+                if tokens.expires_in > 0 || tries >= REFRESH_TRIES {
+                    return Ok(tokens.access_token);
+                }
+                continue;
+            }
+            Err(error) => error,
+        };
+        match error.code() {
+            // The sign-in is over at Accounts.
+            "invalid_grant" => {
+                crate::sessions::revoke_session(app, device_id, "signed_out", false).await?;
+                return Err(ApiError::session_expired());
+            }
+            "refresh_in_progress" if tries < REFRESH_TRIES => {
+                let wait = error.retry_after().unwrap_or(Duration::from_secs(1));
+                tokio::time::sleep(wait.min(Duration::from_secs(5))).await;
+            }
+            // Accounts has passed on the next token already. Whoever got it may have stored it by now.
+            // If not, nothing can bring it back, but the sign-in itself may live on; the person decides
+            // when to sign in again.
+            code @ ("refresh_superseded" | "refresh_result_unavailable" | "idempotency_key_reused") => {
+                let now = HeldToken::read(app, device_id).await?;
+                if tries < REFRESH_TRIES && now.is_some_and(|now| now.sealed != held.sealed) {
+                    continue;
+                }
+                tracing::error!(code, device_id, "a refreshed sign-in was never stored");
                 return Err(ApiError::session_expired()
                     .hint("Ring could not confirm a token refresh. Sign in again to restore notifications."));
             }
-            return Err(accounts_error(&e));
+            // The answer may be lost. The token and its key stay, so the next try repeats this one.
+            code => {
+                tracing::warn!(code, "refresh failed; the same one is sent again next time");
+                return Err(accounts_error(&error));
+            }
         }
-    };
-    let Some(new_refresh) = tokens.refresh_token.as_ref() else {
+    }
+}
+
+/// Stores the token that follows `held`, and forgets the operation that brought it.
+async fn store_refreshed(
+    app: &AppState,
+    device_id: &str,
+    held: &HeldToken,
+    tokens: &TokenResponse,
+) -> ApiResult<()> {
+    let Some(next) = tokens.refresh_token.as_ref() else {
         return Err(ApiError::dependency("Silicon Accounts"));
     };
-    let sealed = seal_refresh(app, device_id, new_refresh.expose());
+    let sealed = seal_refresh(app, device_id, next.expose());
     let expires = tokens
         .refresh_token_expires_at
         .map(|t| (t.unix_timestamp_nanos() / 1_000_000) as i64);
-    app.db.with(|c| {
-        c.execute(
-            "UPDATE sessions SET refresh_sealed = ?2, expires_at = COALESCE(?3, expires_at) WHERE device_id = ?1",
-            params![device_id, sealed, expires],
-        )
-    })?;
-    Ok(tokens.access_token)
+    let mut tx = app.db.begin().await?;
+    let stored = exec!(
+        tx,
+        "UPDATE sessions SET refresh_sealed = $2, expires_at = COALESCE($3, expires_at)
+         WHERE device_id = $1 AND revoked_at IS NULL AND refresh_sealed = $4",
+        device_id,
+        sealed,
+        expires,
+        &held.sealed
+    )?;
+    exec!(
+        tx,
+        "DELETE FROM refresh_operations WHERE device_id = $1",
+        device_id
+    )?;
+    tx.commit().await?;
+    if stored == 0 {
+        // Signed out here meanwhile: the sign-in that was just renewed must not live on unseen.
+        spawn_revoke(app, next.expose().to_string());
+        return Err(ApiError::session_expired());
+    }
+    Ok(())
 }
 
 /// Ends an Accounts sign-in. Best effort with a few retries; revocation always answers 200.
-pub fn spawn_revoke(app: std::sync::Arc<App>, token: String) {
-    tokio::spawn(async move {
+pub fn spawn_revoke(app: &AppState, token: String) {
+    let app2 = app.clone();
+    app.tasks.spawn(async move {
         for attempt in 0..4u32 {
-            match app.accounts.app().revoke(&token).await {
+            match app2.accounts.app().revoke(&token).await {
                 Ok(()) => return,
                 Err(e) => {
                     tracing::warn!(
@@ -543,4 +755,25 @@ pub fn spawn_revoke(app: std::sync::Arc<App>, token: String) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_photo_saved_at_the_old_address_is_read_at_the_new_one() {
+        let now = "https://backend.accounts.example/v1/photos/";
+        assert_eq!(
+            photo_url(format!("{OLD_PHOTOS}ab/cd.png"), now),
+            format!("{now}ab/cd.png")
+        );
+        for other in [
+            "https://accounts.teamofsilicons.com/v1/photo/x.png",
+            "https://elsewhere.example/v1/photos/x.png",
+            "http://accounts.teamofsilicons.com/v1/photos/x.png",
+        ] {
+            assert_eq!(photo_url(other.to_string(), now), other);
+        }
+    }
 }
