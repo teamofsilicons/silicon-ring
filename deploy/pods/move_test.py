@@ -35,7 +35,7 @@ UNCHANGED = (
     ("sessions", "token_hash"), ("push_tokens", "token"), ("ting_subscriptions", "subscription_id"),
 )  # fmt: skip
 OUTBOX = {"to": "si:scout", "note": "queued before the move"}
-CHANGE = {"voice": "vesper"}
+CHANGE = {"to": "c:bob"}
 CHANGED = {"answered": "before the move"}
 
 
@@ -310,8 +310,8 @@ def make():
             status=state, attempts=1, next_attempt_at=NOW, created_at=NOW - HOUR, updated_at=NOW - HOUR,
         )  # fmt: skip
     old.add(
-        "idempotency", scope=f"{ada}:PATCH:/v1/settings:moved-key-0001",
-        request_hash=digest(b"PATCH /v1/settings\n" + json.dumps(CHANGE).encode()), status=200,
+        "idempotency", scope=f"{ada}:POST:/v1/calls:moved-key-0001",
+        request_hash=digest(b"POST /v1/calls\n" + json.dumps(CHANGE).encode()), status=200,
         body=json.dumps(CHANGED).encode(), created_at=NOW - HOUR,
     )  # fmt: skip
     old.add("auth_claims", hash=digest("slt:ok/si:scout/used"), kind="slt", created_at=NOW - HOUR)
@@ -475,7 +475,7 @@ def preferences():
     check("Eve is still blocked", ids(blocked, "id") == ["c:eve"], blocked)
     check("and Bob does not see her call", M["hidden"] not in ids(ring("GET", "/v1/calls", token("Bob's phone"))))
     check("but she does", ids(ring("GET", "/v1/calls", token("Eve's browser"))) == named("hidden"))
-    same = ring("PATCH", "/v1/settings", token("Ada's phone"), CHANGE, headers={"Idempotency-Key": "moved-key-0001"})
+    same = ring("POST", "/v1/calls", token("Ada's phone"), CHANGE, headers={"Idempotency-Key": "moved-key-0001"})
     check("a request from before the move gets its old answer", (same.status, same.json) == (200, CHANGED), same)
     again = accounts_event(
         "account.id_changed", event_id="evt_moved",

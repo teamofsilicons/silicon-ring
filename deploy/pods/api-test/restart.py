@@ -88,7 +88,7 @@ def everything_is_there(when):
     talk = ring("GET", "/v1/calls/{ringid}", W.robin, ringid=W.talk)
     check(f"{when}: the running call goes on", talk.json["state"] == "active", talk)
     check(f"{when}: the media worker is back", until(lambda: W.worker.messages or not W.worker.closed, 30), W.worker.closed)
-    socket = W.rita.listen(0)
+    socket = W.robin.listen(0)
     check(f"{when}: live events arrive", socket.wait("transcript.entry", timeout=30), socket.messages[-2:])
     return socket
 
@@ -96,6 +96,7 @@ def everything_is_there(when):
 def main():
     W.rita, W.ben, W.ella, W.finn = (Person(f"c:{name}", "phone", "ios") for name in ("rita", "ben", "ella", "finn"))
     W.robin = Person("si:robin", "server")
+    W.caller = Person("c:gina", "phone", "ios")
     calls = []
     threading.Thread(target=media_worker, args=(calls,), daemon=True).start()
 
@@ -126,11 +127,10 @@ def main():
     joins(W.second, W.ben.sound)
 
     # Somebody calls Finn, who never answers: the minute ends while the server is away.
-    caller = Person("c:gina", "phone", "ios")
-    made = ring("POST", "/v1/calls", caller, {"to": "c:finn"})
+    made = ring("POST", "/v1/calls", W.caller, {"to": "c:finn"})
     status("gina calls finn", made, 201)
     missed, called = made.json["call"]["ringid"], time.monotonic()
-    joins(missed, caller.sound)
+    joins(missed, W.caller.sound)
 
     first = ring("GET", "/v1/calls/{ringid}", W.robin, ringid=W.talk)
     live = until(lambda: ring("GET", "/v1/calls/{ringid}", W.robin, ringid=W.talk).json["participants"][0]["representative"]["status"] == "live", 20)
@@ -144,8 +144,8 @@ def main():
     outage("killed")
     check("killed: open connections end", before.wait_closed(30))
     status_of = lambda ringid, who: ring("GET", "/v1/calls/{ringid}", who, ringid=ringid).json  # noqa: E731
-    check("a minute that ended meanwhile is noticed", until(lambda: status_of(missed, caller)["state"] in ("voicemail", "ended"), 60), status_of(missed, caller))
-    lines = ring("GET", "/v1/calls/{ringid}/transcript", caller, ringid=missed).json["items"]
+    check("a minute that ended meanwhile is noticed", until(lambda: status_of(missed, W.caller)["state"] in ("voicemail", "ended"), 60), status_of(missed, W.caller))
+    lines = ring("GET", "/v1/calls/{ringid}/transcript", W.caller, ringid=missed).json["items"]
     check("once", [e["kind"] for e in lines].count("missed") == 1, [e["kind"] for e in lines])
     check("somebody who left meanwhile is noticed", until(lambda: status_of(W.second, W.ella)["state"] == "ended", 120), status_of(W.second, W.ella))
     socket = everything_is_there("after a crash")

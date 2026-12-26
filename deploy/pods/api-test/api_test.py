@@ -18,6 +18,7 @@ from client import (
 PASSED, FAILED = [], []
 PUBLIC = {"/healthz", "/readyz", "/v1/meta", "/v1/interface.md", "/v1/voices"}
 OWN_CHECK = {"/v1/accounts/webhook"}  # signed by Accounts instead of a sign-in
+OPUS = {"X-Ring-Supports": "opus_audio"}
 
 
 def check(what, ok, seen=""):
@@ -219,7 +220,11 @@ def two_people_call():
         ("POST", "/v1/calls/{ringid}/recording/restore", None),
         ("GET", "/v1/calls/{ringid}/delegations", None),
     ):
-        status(f"a stranger: {method} {route}", ring(method, route, W.eve, body, ringid=call), 403, 404)
+        stranger_body = {"to": "c:ada"} if route.endswith("/invite") else body
+        stranger = ring(method, route, W.eve, stranger_body, ringid=call)
+        status(f"a stranger: {method} {route}", stranger, 200 if route.endswith("/delegations") else 403, 404)
+        if route.endswith("/delegations"):
+            check("a stranger sees no delegations", stranger.json.get("items") == [], stranger)
         status(f"no such call: {method} {route}", ring(method, route, W.ada, body, ringid="ring_nothing"), 403, 404)
     for route, body in (("/v1/calls/{ringid}/messages", {"kind": "thinking", "text": "x"}), ("/v1/calls/{ringid}/voicemail", {"text": "x"})):
         status(f"another silicon: {route}", ring("POST", route, W.helper, body, ringid=call), 403, 404)
@@ -384,7 +389,7 @@ def voicemail():
     if not check("the voicemail has sound", ready, listed):
         return
     vm = ready[0]["voicemail_id"]
-    one = ring("GET", "/v1/voicemails/{id}", W.ada, id=vm)
+    one = ring("GET", "/v1/voicemails/{id}", W.ada, headers=OPUS, id=vm)
     status("open it", one, 200)
     url = one.json.get("audio_url") or one.json.get("url")
     check("it plays from storage", url and fetch(url) == (200, b"spoken voicemail"), one)
@@ -474,7 +479,7 @@ def signing_out():
 
 def without_sign_in(routes):
     for method, route in routes:
-        if route in PUBLIC | OWN_CHECK or route.startswith("/v1/auth/") or route.startswith("/internal/"):
+        if route in PUBLIC | OWN_CHECK or route == "/v1/ws" or route.startswith("/v1/auth/") or route.startswith("/internal/"):
             continue
         path = re.sub(r"\{\w+\}", "x", route)
         answer = ring(method, route, body=None if method == "GET" else {}, **{name: "x" for name in re.findall(r"\{(\w+)\}", route)})

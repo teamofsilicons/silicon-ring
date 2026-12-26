@@ -28,7 +28,8 @@ LOCK = threading.RLock()
 
 def uuid_of(account_id):
     """The same id always has the same uuid; it does not say what kind of account it is."""
-    return "u" + hashlib.sha256(account_id.encode()).hexdigest()[:20]
+    digest = hashlib.sha256(account_id.encode()).hexdigest()[:32]
+    return f"{digest[:8]}-{digest[8:12]}-{digest[12:16]}-{digest[16:20]}-{digest[20:]}"
 
 
 def b64(data):
