@@ -1,6 +1,6 @@
 """The server is killed in the middle of work and starts again with nothing kept; later it is stopped and started again.
-run.sh does both when this test prints the lines STOP. Nothing that was confirmed may be missing, and nothing may be there
-twice."""
+run.sh stops the server when this test prints a line STOP, and starts it only after the line START. Nothing that was
+confirmed may be missing, and nothing may be there twice."""
 
 import threading
 import time
@@ -69,13 +69,15 @@ class Writer(threading.Thread):
             time.sleep(2)
 
 
-def outage(what):
+def outage(what, lasts_until=0):
     print(f"STOP {what}", flush=True)
-    if not check(f"{what}: the server went away", until(lambda: not alive(), 60)):
-        return
+    # A server that is away may take half a minute to be noticed, because a question to it can hang.
+    check(f"{what}: the server went away", until(lambda: not alive(), 90))
     if what == "killed":
         # Ben's phone goes while nobody listens to LiveKit's webhook.
         control(8092, {"leave": [W.second, W.ben.sound]})
+    time.sleep(max(0, lasts_until - time.monotonic()))
+    print(f"START {what}", flush=True)
     check(f"{what}: it is back", until(lambda: alive() == len(COPIES), 120))
 
 
@@ -142,7 +144,7 @@ def main():
     before = W.rita.listen(0)
     time.sleep(max(0, 45 - (time.monotonic() - called)))
 
-    outage("killed")
+    outage("killed", lasts_until=called + 70)
     check("killed: open connections end", before.wait_closed(30))
     status_of = lambda ringid, who: ring("GET", "/v1/calls/{ringid}", who, ringid=ringid).json  # noqa: E731
     check("a minute that ended meanwhile is noticed", until(lambda: status_of(missed, W.caller)["state"] in ("voicemail", "ended"), 60), status_of(missed, W.caller))

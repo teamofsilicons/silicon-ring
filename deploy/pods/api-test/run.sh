@@ -134,21 +134,22 @@ echo "=== the server is killed and stopped in the middle of work"
 containers+=("$name-restart")
 docker run -d --name "$name-restart" "${addresses[@]}" "${tester[@]}" restart.py >/dev/null
 asked() { # what the test asked for; false when it ended before that
-  for _ in $(seq 180); do
-    if docker logs "$name-restart" 2>&1 | grep -q "^STOP $1"; then return 0; fi
+  for _ in $(seq 400); do
+    if docker logs "$name-restart" 2>&1 | grep -q "^$1"; then return 0; fi
     [ "$(docker inspect -f '{{.State.Running}}' "$name-restart")" = true ] || return 1
     sleep 1
   done
   return 1
 }
-if asked killed; then
+if asked "STOP killed"; then
   docker kill "${names[@]}" >/dev/null
-  sleep 25
+  asked "START killed" || true
   docker rm -v "${names[@]}" >/dev/null
   for copy in $copies; do start_ring "$copy"; done
 fi
-if asked stopped; then
+if asked "STOP stopped"; then
   docker stop --time 30 "${names[@]}" >/dev/null
+  asked "START stopped" || true
   echo "exit code after SIGTERM: $(docker inspect -f '{{.State.ExitCode}}' "${names[@]}" | tr '\n' ' ')"
   docker rm -v "${names[@]}" >/dev/null
   for copy in $copies; do start_ring "$copy"; done
