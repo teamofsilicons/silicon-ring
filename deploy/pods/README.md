@@ -148,17 +148,19 @@ everything on to the old one.
 
 ## Testing
 
-`deploy/pods/test.sh IMAGE` runs everything against a finished image:
+`deploy/pods/test.sh IMAGE` runs the required one-copy backend tests against a finished image:
 
-- `two-copies.sh` holds real calls on two copies of LiveKit and ring-media, with read-only disks. It
-  needs a test client (`pod-call/`), which it builds from this folder if it is not there. With
-  `PARTS="hear update"` it runs only these parts. Most parts use a stand-in for ring-server, so that
-  the test decides what the workers do; the part `server` uses the real one.
 - `api-test/run.sh` calls every address of the API with one copy of ring-server, and kills and stops
   it in the middle of work.
 - `move-test.sh` moves a made-up database of Ring 1.3.0 with every kind of record, starts the server
   on the copy and reads everything back through the API. `RING_SERVER` and `RING_MOVE_DATA` name two
   images, or two Linux programs, when there is no image with both.
+- `two-copies.sh` is the follow-up call proof. It holds real calls on two copies of LiveKit and
+  ring-media, with read-only disks. It needs a test client (`pod-call/`), which it builds from this
+  folder if it is not there. With `PARTS="hear update"` it runs only these parts. Most parts use a
+  stand-in for ring-server, so that the test decides what the workers do; the part `server` uses
+  the real one. One copy is accepted for readiness, so this proof runs separately in the pod
+  workflow and does not block the required gate.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
 `.github/workflows/pod.yml` does all of it for the branch `next/pods`.

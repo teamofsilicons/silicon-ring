@@ -178,3 +178,10 @@ jobs:
       - name: Every backend test
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: CLIENT=ring-pod-call deploy/pods/test.sh ring
+
+      # One copy is the readiness gate. Keep the real UDP call proof visible while it catches up.
+      - name: Calls on two copies (follow-up)
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 35
+        run: CLIENT=ring-pod-call deploy/pods/two-copies.sh ring

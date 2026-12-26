@@ -1,4 +1,4 @@
-POD READY: 5c1556c, GitHub run 51903869732. The ARM image, read-only one-copy API and restart checks, empty and filled migrate, and 1.3.0 move-data passed. Deployment is off. The optional two-copy UDP suite had 40 of 62 checks pass and 22 LiveKit connection timeouts, so the shared backend check 51903873592 is red for that suite.
+Next: verify the required backend gate after moving the optional UDP call suite out of it.
 
 # Ring pod takeover
 
