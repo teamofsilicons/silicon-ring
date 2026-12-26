@@ -193,6 +193,18 @@ fn refuses(from: &Path, url: &str, flags: &[&str]) -> String {
     said
 }
 
+/// A text that Postgres cannot make smaller to fit it into an index.
+fn incompressible(length: usize) -> String {
+    let mut text = String::new();
+    let mut block = Sha256::digest(b"start");
+    while text.len() < length {
+        text.extend(block.iter().map(|b| char::from(b'!' + b % 94)));
+        block = Sha256::digest(block);
+    }
+    text.truncate(length);
+    text
+}
+
 /// The name and SHA-256 of every file in a folder.
 fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     fs::read_dir(dir)
@@ -231,6 +243,16 @@ async fn everything_is_copied_and_a_second_run_changes_nothing() {
         )
         .unwrap();
     let bytes: Vec<u8> = (0..=255).cycle().take(3_000_000).collect();
+    // The longest push token ring-server takes.
+    let token = incompressible(4096);
+    old.db
+        .as_ref()
+        .unwrap()
+        .execute(
+            "INSERT INTO push_tokens VALUES ('dev_2', 'web', ?1, NULL, 1)",
+            [&token],
+        )
+        .unwrap();
     old.db
         .as_ref()
         .unwrap()
@@ -271,7 +293,8 @@ async fn everything_is_copied_and_a_second_run_changes_nothing() {
         new.text("SELECT pfp_url FROM accounts WHERE id = 'maya'")
             .await
             .unwrap(),
-        "https://backend.accounts.teamofsilicons.com/v1/photos/maya.png?v=2"
+        "https://accounts.teamofsilicons.com/v1/photos/maya.png?v=2",
+        "a saved link moves as it is"
     );
     assert_eq!(
         new.text("SELECT pfp_url FROM accounts WHERE id = 'theo'")
@@ -307,6 +330,13 @@ async fn everything_is_copied_and_a_second_run_changes_nothing() {
         .await
         .unwrap();
     assert!(stored == bytes);
+
+    assert!(
+        new.text("SELECT token FROM push_tokens WHERE device_id = 'dev_2'")
+            .await
+            .unwrap()
+            == token
+    );
 
     // A second run, and a check, find everything there and change nothing.
     let second = moves(&from, &new.url, &[]);
@@ -352,7 +382,6 @@ async fn a_clean_backup_of_version_6_is_copied() {
     let mut old = Old::new(6);
     old.run(
         "UPDATE sessions SET accounts_backend = 'https://accounts.example.com', other_accounts = 1 WHERE device_id = 'dev_3';
-         -- Saved with the old address by a version 6 server: it stays.
          UPDATE accounts SET pfp_url = 'https://accounts.teamofsilicons.com/v1/photos/late.png' WHERE id = 'theo';",
     );
     let backup = old.dir.path().join("backup.sqlite3");
@@ -643,27 +672,22 @@ async fn a_row_postgres_refuses_is_named() {
         return;
     };
     let old = Old::new(5);
-    // Longer than an entry of Postgres' index on this column may be, and not compressible.
-    let mut long = String::new();
-    let mut block = Sha256::digest(b"start");
-    while long.len() < 4000 {
-        long.extend(block.iter().map(|b| char::from(b'!' + b % 94)));
-        block = Sha256::digest(block);
-    }
+    // Longer than an entry of a primary key's index may be.
+    let scope = incompressible(4000);
     old.db
         .as_ref()
         .unwrap()
         .execute(
-            "INSERT INTO push_tokens VALUES ('dev_2', 'fcm', ?1, NULL, 1)",
-            [&long],
+            "INSERT INTO idempotency VALUES (?1, 'h', 200, NULL, 1)",
+            [&scope],
         )
         .unwrap();
     let said = refuses(&old.path(), &new.url, &[]);
     assert!(
-        said.contains("push_tokens, device_id \"dev_2\", kind \"fcm\": Postgres refuses this row"),
+        said.contains("idempotency, scope ")
+            && said.contains("Postgres refuses this row: a value is too long"),
         "{said}"
     );
-    assert!(!said.contains(&long[..20]));
     assert_eq!(new.count("accounts").await, 0);
 
     // And a database without Ring's tables.
