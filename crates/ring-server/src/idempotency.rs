@@ -1,25 +1,113 @@
 //! `Idempotency-Key` for call creation, invites, messages and voicemail: a retry with the same
 //! key and body within 24 h returns the original response; a different body is a conflict.
+//!
+//! Whoever writes the key's row runs the request, and its `created_at` says which run it belongs
+//! to: one that took too long and lost the key to another cannot store its answer over that one's.
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use rusqlite::{OptionalExtension, params};
+use tracing::Instrument;
 
 use crate::app::AppState;
+use crate::db::{Conn, Result, exec, maybe, row};
 use crate::error::ApiError;
 use crate::extract::{authenticate_any, session_token};
 use crate::util::{now_ms, sha256_hex};
-
-/// (request hash, stored status, stored body)
-type Stored = (String, Option<i64>, Option<Vec<u8>>);
 
 const MAX_BODY: usize = 1024 * 1024;
 const RETENTION_MS: i64 = 24 * 3600 * 1000;
 /// An in-flight marker older than this belongs to a request that never finished.
 const ABANDONED_MS: i64 = 2 * 60 * 1000;
+/// A longer scope is kept as its hash: the path is the client's, and an index takes about 2700 bytes.
+const MAX_SCOPE: usize = 1000;
+
+/// What a request finds under its key.
+#[derive(Debug, PartialEq)]
+enum Found {
+    /// Nothing. The request runs, and gives this number back with its answer.
+    Mine(i64),
+    /// The same request, still running.
+    Running,
+    /// The same request, answered.
+    Answered(i64, Vec<u8>),
+    /// Another request.
+    Other,
+}
+
+/// Starts with the account, whose deletion deletes these too.
+fn scope(uuid: &str, method: &str, path: &str, key: &str) -> String {
+    let scope = format!("{uuid}:{method}:{path}:{key}");
+    if scope.len() <= MAX_SCOPE {
+        scope
+    } else {
+        format!("{uuid}:{}", sha256_hex(scope.as_bytes()))
+    }
+}
+
+/// Takes the key for one request, or says what is there.
+async fn claim(conn: &mut Conn, scope: &str, hash: &str, now: i64) -> Result<Found> {
+    loop {
+        let mine: Option<i64> = maybe!(
+            conn,
+            "INSERT INTO idempotency (scope, request_hash, created_at) VALUES ($1, $2, $3)
+             ON CONFLICT (scope) DO UPDATE SET request_hash = excluded.request_hash, status = NULL, body = NULL, created_at = excluded.created_at
+             WHERE idempotency.created_at < $4 OR (idempotency.status IS NULL AND idempotency.created_at < $5)
+             RETURNING created_at",
+            scope,
+            hash,
+            now,
+            now - RETENTION_MS,
+            now - ABANDONED_MS
+        )?;
+        if let Some(run) = mine {
+            return Ok(Found::Mine(run));
+        }
+        let stored: Option<(String, Option<i64>, Option<Vec<u8>>)> = row!(
+            conn,
+            "SELECT request_hash, status, body FROM idempotency WHERE scope = $1",
+            scope
+        )?;
+        return Ok(match stored {
+            // It failed in between, which frees the key.
+            None => continue,
+            Some((stored, _, _)) if stored != hash => Found::Other,
+            Some((_, Some(status), Some(body))) => Found::Answered(status, body),
+            Some(_) => Found::Running,
+        });
+    }
+}
+
+/// Stores the answer of a run. Failures are not remembered, so the client can retry with the same
+/// key.
+async fn finish(
+    conn: &mut Conn,
+    scope: &str,
+    run: i64,
+    status: StatusCode,
+    body: &[u8],
+) -> Result<()> {
+    if status.is_success() {
+        exec!(
+            conn,
+            "UPDATE idempotency SET status = $3, body = $4 WHERE scope = $1 AND created_at = $2 AND status IS NULL",
+            scope,
+            run,
+            status.as_u16() as i64,
+            body
+        )?;
+    } else {
+        exec!(
+            conn,
+            "DELETE FROM idempotency WHERE scope = $1 AND created_at = $2 AND status IS NULL",
+            scope,
+            run
+        )?;
+    }
+    Ok(())
+}
 
 fn valid_key(key: &str) -> bool {
     (8..=200).contains(&key.len()) && key.bytes().all(|b| (0x20..=0x7e).contains(&b))
@@ -41,19 +129,21 @@ pub async fn layer(State(app): State<AppState>, request: Request, next: Next) ->
     let Some((token, cookie)) = session_token(request.headers()) else {
         return next.run(request).await;
     };
-    let Ok(auth) = authenticate_any(&app, request.headers(), &token, cookie).await else {
-        return next.run(request).await;
+    let auth = match authenticate_any(&app, request.headers(), &token, cookie).await {
+        Ok(auth) => auth,
+        // Not known who asks, so not known either whether this is a retry.
+        Err(error) if error.status.is_server_error() => return error.into_response(),
+        Err(_) => return next.run(request).await,
     };
     let (parts, body) = request.into_parts();
     let Ok(bytes) = to_bytes(body, MAX_BODY).await else {
         return ApiError::invalid("The request body is too large.").into_response();
     };
-    let scope = format!(
-        "{}:{}:{}:{}",
-        auth.account.uuid,
-        parts.method,
+    let scope = scope(
+        &auth.account.uuid,
+        parts.method.as_str(),
         parts.uri.path(),
-        key
+        &key,
     );
     let hash = sha256_hex(
         &[
@@ -65,36 +155,20 @@ pub async fn layer(State(app): State<AppState>, request: Request, next: Next) ->
         ]
         .concat(),
     );
-    let now = now_ms();
-
-    let existing = app.db.tx(|tx| -> rusqlite::Result<Option<Stored>> {
-        tx.execute(
-            "DELETE FROM idempotency WHERE scope = ?1 AND (created_at < ?2 OR (status IS NULL AND created_at < ?3))",
-            params![scope, now - RETENTION_MS, now - ABANDONED_MS],
-        )?;
-        let row = tx
-            .query_row("SELECT request_hash, status, body FROM idempotency WHERE scope = ?1", [&scope], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .optional()?;
-        if row.is_none() {
-            tx.execute("INSERT INTO idempotency (scope, request_hash, created_at) VALUES (?1, ?2, ?3)", params![scope, hash, now])?;
-        }
-        Ok(row)
-    });
-    match existing {
-        Err(error) => {
-            tracing::error!(%error, "idempotency lookup failed");
-            return ApiError::internal().into_response();
-        }
-        Ok(Some((stored_hash, _, _))) if stored_hash != hash => {
-            return ApiError::new(
-                StatusCode::CONFLICT,
-                ring_proto::codes::IDEMPOTENCY_CONFLICT,
-                "This Idempotency-Key was used with a different request.",
+    let found = async {
+        let mut conn = app.db.conn().await?;
+        claim(&mut conn, &scope, &hash, now_ms()).await
+    };
+    let run = match found.await {
+        Ok(Found::Mine(run)) => run,
+        Ok(Found::Running) => {
+            return ApiError::conflict(
+                "A request with this Idempotency-Key is still being processed.",
             )
-            .hint("Use a new key for a new request.")
+            .retryable()
             .into_response();
         }
-        Ok(Some((_, Some(status), Some(body)))) => {
+        Ok(Found::Answered(status, body)) => {
             let mut response = Response::new(Body::from(body));
             *response.status_mut() = StatusCode::from_u16(status as u16).unwrap_or(StatusCode::OK);
             response.headers_mut().insert(
@@ -106,35 +180,40 @@ pub async fn layer(State(app): State<AppState>, request: Request, next: Next) ->
                 .insert("idempotent-replayed", HeaderValue::from_static("true"));
             return response;
         }
-        Ok(Some(_)) => {
-            return ApiError::conflict(
-                "A request with this Idempotency-Key is still being processed.",
+        Ok(Found::Other) => {
+            return ApiError::new(
+                StatusCode::CONFLICT,
+                ring_proto::codes::IDEMPOTENCY_CONFLICT,
+                "This Idempotency-Key was used with a different request.",
             )
-            .retryable()
+            .hint("Use a new key for a new request.")
             .into_response();
         }
-        Ok(None) => {}
-    }
-
-    let response = next
-        .run(Request::from_parts(parts, Body::from(bytes)))
-        .await;
-    let (parts, body) = response.into_parts();
-    let body = to_bytes(body, 16 * MAX_BODY).await.unwrap_or_default();
-    let stored = if parts.status.is_success() {
-        app.db.with(|c| {
-            c.execute(
-                "UPDATE idempotency SET status = ?2, body = ?3 WHERE scope = ?1",
-                params![scope, parts.status.as_u16(), body.to_vec()],
-            )
-        })
-    } else {
-        // Failures are not remembered, so the client can retry with the same key.
-        app.db
-            .with(|c| c.execute("DELETE FROM idempotency WHERE scope = ?1", [&scope]))
+        Err(error) => return ApiError::from(error).into_response(),
     };
-    if let Err(error) = stored {
-        tracing::error!(%error, "could not store idempotent response");
+
+    // Goes on when the client hangs up: its retry has to find this answer.
+    let app2 = app.clone();
+    let work = async move {
+        let response = next
+            .run(Request::from_parts(parts, Body::from(bytes)))
+            .await;
+        let (parts, body) = response.into_parts();
+        let body = to_bytes(body, 16 * MAX_BODY).await.unwrap_or_default();
+        let stored = async {
+            let mut conn = app2.db.conn().await?;
+            finish(&mut conn, &scope, run, parts.status, &body).await
+        };
+        if let Err(error) = stored.await {
+            tracing::error!(%error, "could not store idempotent response");
+        }
+        Response::from_parts(parts, Body::from(body))
+    };
+    match app.tasks.spawn(work.in_current_span()).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, "a request with an Idempotency-Key broke off");
+            ApiError::internal().into_response()
+        }
     }
-    Response::from_parts(parts, Body::from(body))
 }
