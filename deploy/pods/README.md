@@ -136,6 +136,16 @@ The load balancer cuts the connections to an old copy much earlier. That is only
 `/rtc`; sound and video do not use it. The device connects again through a new copy, which passes
 everything on to the old one.
 
+### Not proven yet
+
+`two-copies.sh` tests most of this, but it has not run to its end yet:
+
+- calls on two copies of LiveKit and ring-media, and an update during a call
+- a killed LiveKit, and a Valkey that was restarted or lost everything
+- LiveKit behind ports of the call server, devices that only get through with TURN, and a cut `/rtc`
+- recordings while ring-server is away
+- LiveKit 1.14.1 with the installed iPhone and Android apps. Make one call with each.
+
 ## Testing
 
 `deploy/pods/test.sh IMAGE` runs everything against a finished image:
@@ -146,6 +156,9 @@ everything on to the old one.
   the test decides what the workers do; the part `server` uses the real one.
 - `api-test/run.sh` calls every address of the API with one copy of ring-server, and kills and stops
   it in the middle of work.
+- `move-test.sh` moves a made-up database of Ring 1.3.0 with every kind of record, starts the server
+  on the copy and reads everything back through the API. `RING_SERVER` and `RING_MOVE_DATA` name two
+  images, or two Linux programs, when there is no image with both.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
 `.github/workflows/pod.yml` does all of it for the branch `next/pods`.
@@ -162,7 +175,18 @@ into S3. It opens the old data read-only and never changes it.
    nothing, then compares every row's checksum and stops at the first difference. It can run again:
    rows that are there already stay as they are, and different ones are an error.
 4. `ring-move-data --media-dir <folder>` for the audio the old ring-media could not store. It goes to
-   `kept/` in the bucket. Only this needs S3.
+   `kept/` in the bucket, and its call stays "failed". Only this needs S3.
+5. Copy the bucket, then start ring-server.
+
+The records hold only file names, with their prefix, never a bucket, region or address. So
+`RING_S3_PREFIX` stays the same, and for the bucket:
+
+- **Every file must be in the new bucket before ring-server starts.** It forgets a recording somebody
+  asked for from the archive when the file is not there, and that person never hears of it.
+- S3 cannot copy a file that is in the archive. It has to be restored first, which takes about 12
+  hours, and `aws s3 sync` leaves such files out with only a warning.
+- `calls/`, `recordings/`, `voicemail/` and `kept/` move, with their content types. `playback/` does
+  not have to.
 
 - Every program that opens Postgres takes an address that ends with
   `?sslmode=verify-full&sslrootcert=/certificates/rds.pem`.
