@@ -21,7 +21,7 @@ cd "$(dirname "$0")/../.."
 run=ring-pods-$$
 image=${1:?"say which image to test"}
 client=${2:-}
-parts=${PARTS:-hear recording orphaned server_away update killed emptied restarted}
+parts=${PARTS:-hear recording orphaned limit server_away update killed emptied restarted}
 key=test-key
 secret=test-secret-test-secret-test-secret
 checked=0
@@ -120,13 +120,13 @@ node_of() { # number: the name LiveKit gave this copy
   docker logs "$run-livekit-$1" 2>&1 | grep 'starting LiveKit server' | tail -1 |
     sed 's/.*"nodeID":"\([^"]*\)".*/\1/'
 }
-media() { # number: starts a ring-media copy
+media() { # number, more docker-run-options…: starts a ring-media copy
   pod "media-$1" --network "$run-inside" -p 127.0.0.1::8080 \
     -e RING_MEDIA_SERVER_URL=ws://ring:8081/internal/media \
     -e RING_MEDIA_SECRET=test-media-secret-test -e RING_LIVEKIT_URL=ws://livekit:7880 \
     -e RING_S3_BUCKET=ring-test -e RING_S3_PREFIX=test/ -e AWS_ENDPOINT_URL=http://s3:9090 \
     -e AWS_REGION=us-east-1 -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test \
-    --entrypoint /ring-media "$image"
+    "${@:2}" --entrypoint /ring-media "$image"
   start "media-$1"
   wait_for 30 "ring-media $1 is ready" ready "media-$1"
 }
@@ -270,6 +270,27 @@ orphaned() {
   curl -fs -X POST "$ring/test/finish/$(worker_of 2)/orphaned"
   wait_for 60 "the recording is finished" finished orphaned && ok "the recording is finished"
   recording 2 orphaned 8 0 500 900
+}
+
+# ── A call that lasts longer than a stopping worker may wait ──────────────────────────────────────
+limit() {
+  say "limit: ring-media 4 may wait 10 s after SIGTERM, and its call lasts longer"
+  media 4 -e RING_MEDIA_DRAIN_SECONDS=10
+  person limit a 500 60
+  person limit b 900 60
+  wait_for 15 "a hears b" hears limit-a b
+  record 4 limit
+  sleep 20
+  docker kill -s TERM "$run-media-4" >/dev/null
+  sleep 5
+  check "it still runs after 5 s" running media-4
+  wait_for 25 "it leaves its call" stopped media-4 && ok "it left its call"
+  record 2 limit
+  wait_for 60 "the call ends" stopped limit-a
+  stop_recording 2 limit
+  wait_for 60 "the recording is finished" finished limit && ok "the recording is finished"
+  recording 2 limit 45 0 500 900
+  docker rm -f "$run-media-4" >/dev/null
 }
 
 # ── ring-server is away for half a minute ─────────────────────────────────────────────────────────
@@ -417,7 +438,7 @@ set +e
 for part in $parts; do
   case "$part" in
     recording) recording_part ;;
-    hear | orphaned | server_away | update | killed | emptied | restarted) "$part" ;;
+    hear | orphaned | limit | server_away | update | killed | emptied | restarted) "$part" ;;
     *) echo "no part is called $part" && exit 2 ;;
   esac
 done
