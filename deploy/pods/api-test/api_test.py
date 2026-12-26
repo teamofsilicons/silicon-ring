@@ -409,6 +409,10 @@ def notifications():
     check("a saved sign-in is renewed by one copy at a time", seen["refresh_reuse"] == 0, seen["refresh_reuse"])
     check("nobody is signed out by it", all(x.status == 200 for x in answers), answers)
     status("the silicon is still signed in", ring("GET", "/v1/me", W.scout), 200)
+    control(8090, {"lose_answers": 1})
+    ring("POST", "/v1/notifications", W.scout, {"enabled": True}, copy=0)
+    after = until(lambda: ring("POST", "/v1/notifications", W.scout, {"enabled": True}, copy=1).status == 200, 60)
+    check("a lost answer from Accounts signs nobody out", after and control(8090)["refresh_reuse"] == 0, control(8090)["refresh_reuse"])
     helper = ring("POST", "/v1/calls", W.ada, {"to": "si:helper"})
     status("call a silicon", helper, 201)
     call = helper.json["call"]["ringid"]
