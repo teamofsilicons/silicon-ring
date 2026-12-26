@@ -35,8 +35,15 @@ impl S3 {
             .region(aws_config::Region::new(region.to_string()))
             .load()
             .await;
+        // A stand-in for S3 answers on one address for every bucket.
+        let stand_in = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]
+            .iter()
+            .any(|name| std::env::var(name).is_ok_and(|url| !url.trim().is_empty()));
+        let config = aws_sdk_s3::config::Builder::from(&config)
+            .force_path_style(stand_in)
+            .build();
         S3 {
-            client: aws_sdk_s3::Client::new(&config),
+            client: aws_sdk_s3::Client::from_conf(config),
             bucket: bucket.to_string(),
         }
     }
@@ -132,6 +139,29 @@ impl S3 {
         }
     }
 
+    /// The keys that begin with `prefix`, at most a thousand of them.
+    pub async fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
+        let found = self
+            .client
+            .list_objects_v2()
+            .bucket(&self.bucket)
+            .prefix(prefix)
+            .send()
+            .await
+            .map_err(|e| {
+                format!(
+                    "list failed: {}",
+                    aws_sdk_s3::error::DisplayErrorContext(&e)
+                )
+            })?;
+        Ok(found
+            .contents()
+            .iter()
+            .filter_map(|object| object.key().map(String::from))
+            .collect())
+    }
+
+    /// Deletes one object. One that is not there counts as deleted.
     pub async fn delete(&self, key: &str) -> Result<(), String> {
         self.client
             .delete_object()

@@ -16,6 +16,8 @@ use serde_json::{Map, Value, json};
 use crate::app::{App, AppState};
 use crate::calls::{CallData, InvitationRow};
 use crate::config::Config;
+use crate::copies;
+use crate::db::{Conn, Result as DbResult, exec, maybe, rows};
 use crate::sessions::{PushTarget, push_targets};
 use crate::util::{new_id, now_ms};
 use crate::{webhook, webpush};
@@ -29,6 +31,9 @@ struct Apns {
     key_id: String,
     team_id: String,
     bundle_id: String,
+    /// In place of Apple's own addresses, for tests.
+    url: Option<String>,
+    /// Signed here and good for an hour. Every copy of this server signs its own.
     jwt: std::sync::Mutex<Option<(i64, String)>>,
 }
 
@@ -36,6 +41,9 @@ struct Fcm {
     key: EncodingKey,
     email: String,
     project: String,
+    url: String,
+    token_url: String,
+    /// Every copy of this server asks Google for its own.
     token: tokio::sync::Mutex<Option<(i64, String)>>,
 }
 
@@ -108,6 +116,7 @@ impl Push {
                 key_id: c.key_id.clone(),
                 team_id: c.team_id.clone(),
                 bundle_id: c.bundle_id.clone(),
+                url: config.apns_url.clone(),
                 jwt: std::sync::Mutex::new(None),
             }),
             None => None,
@@ -135,6 +144,8 @@ impl Push {
                         .as_str()
                         .ok_or("the FCM service account has no project_id")?
                         .to_string(),
+                    url: config.fcm_url.clone(),
+                    token_url: config.google_token_url.clone(),
                     token: tokio::sync::Mutex::new(None),
                 })
             }
@@ -196,10 +207,10 @@ impl Push {
         let Some(apns) = &self.apns else {
             return Outcome::Failed("APNs is not configured".into());
         };
-        let host = if job.sandbox {
-            "api.sandbox.push.apple.com"
-        } else {
-            "api.push.apple.com"
+        let server = match &apns.url {
+            Some(url) => url.as_str(),
+            None if job.sandbox => "https://api.sandbox.push.apple.com",
+            None => "https://api.push.apple.com",
         };
         let topic = if voip {
             format!("{}.voip", apns.bundle_id)
@@ -214,7 +225,7 @@ impl Push {
             };
             let mut request = self
                 .http
-                .post(format!("https://{host}/3/device/{}", job.token))
+                .post(format!("{server}/3/device/{}", job.token))
                 .bearer_auth(jwt)
                 .header("apns-push-type", if voip { "voip" } else { "alert" })
                 .header("apns-topic", topic.as_str())
@@ -269,7 +280,7 @@ impl Push {
         let claims = json!({
             "iss": fcm.email,
             "scope": "https://www.googleapis.com/auth/firebase.messaging",
-            "aud": "https://oauth2.googleapis.com/token",
+            "aud": fcm.token_url,
             "iat": now,
             "exp": now + 3600,
         });
@@ -277,7 +288,7 @@ impl Push {
             .map_err(|_| "FCM JWT signing failed")?;
         let response = self
             .http
-            .post("https://oauth2.googleapis.com/token")
+            .post(&fcm.token_url)
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
                 ("assertion", assertion.as_str()),
@@ -328,8 +339,8 @@ impl Push {
         let response = match self
             .http
             .post(format!(
-                "https://fcm.googleapis.com/v1/projects/{}/messages:send",
-                fcm.project
+                "{}/v1/projects/{}/messages:send",
+                fcm.url, fcm.project
             ))
             .bearer_auth(access)
             .json(&body)
@@ -481,55 +492,71 @@ impl Push {
     }
 }
 
+/// Sends pushes in the background, each on its own.
 fn spawn_jobs(app: &AppState, jobs: Vec<Job>) {
     for job in jobs {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let kind = crate::calls::enum_str(&job.kind);
-            for attempt in 0..3u32 {
-                match app.push.deliver(&app, &job).await {
-                    Outcome::Sent => {
-                        tracing::debug!(
-                            device_id = job.device_id.as_str(),
-                            kind = kind.as_str(),
-                            "push sent"
-                        );
-                        return;
-                    }
-                    Outcome::InvalidToken => {
-                        tracing::info!(
-                            device_id = job.device_id.as_str(),
-                            kind = kind.as_str(),
-                            "push token is no longer valid; dropping it"
-                        );
-                        let _ = app.db.with(|c| {
-                            c.execute("DELETE FROM push_tokens WHERE device_id = ?1 AND kind = ?2 AND token = ?3", rusqlite::params![job.device_id, kind, job.token])
-                        });
-                        return;
-                    }
-                    Outcome::Failed(error) => {
-                        tracing::warn!(
-                            device_id = job.device_id.as_str(),
-                            kind = kind.as_str(),
-                            error = error.as_str(),
-                            "push failed"
-                        );
-                        return;
-                    }
-                    Outcome::Retry(error) => {
-                        tracing::warn!(
-                            device_id = job.device_id.as_str(),
-                            kind = kind.as_str(),
-                            error = error.as_str(),
-                            attempt,
-                            "push will be retried"
-                        );
-                        tokio::time::sleep(Duration::from_secs(1 + 2 * attempt as u64)).await;
-                    }
-                }
-            }
-        });
+        let app2 = app.clone();
+        app.tasks.spawn(async move { send(&app2, &job).await });
     }
+}
+
+async fn send(app: &AppState, job: &Job) {
+    let kind = crate::calls::enum_str(&job.kind);
+    for attempt in 0..3u32 {
+        match app.push.deliver(app, job).await {
+            Outcome::Sent => {
+                tracing::debug!(
+                    device_id = job.device_id.as_str(),
+                    kind = kind.as_str(),
+                    "push sent"
+                );
+                return;
+            }
+            Outcome::InvalidToken => {
+                tracing::info!(
+                    device_id = job.device_id.as_str(),
+                    kind = kind.as_str(),
+                    "push token is no longer valid; dropping it"
+                );
+                if let Err(error) = drop_token(app, job, &kind).await {
+                    tracing::warn!(%error, "could not drop a push token");
+                }
+                return;
+            }
+            Outcome::Failed(error) => {
+                tracing::warn!(
+                    device_id = job.device_id.as_str(),
+                    kind = kind.as_str(),
+                    error = error.as_str(),
+                    "push failed"
+                );
+                return;
+            }
+            Outcome::Retry(error) => {
+                tracing::warn!(
+                    device_id = job.device_id.as_str(),
+                    kind = kind.as_str(),
+                    error = error.as_str(),
+                    attempt,
+                    "push will be retried"
+                );
+                tokio::time::sleep(Duration::from_secs(1 + 2 * attempt as u64)).await;
+            }
+        }
+    }
+}
+
+/// Forgets a token its push service refuses, unless the device has registered another one since.
+async fn drop_token(app: &AppState, job: &Job, kind: &str) -> DbResult<()> {
+    let mut conn = app.db.conn().await?;
+    exec!(
+        conn,
+        "DELETE FROM push_tokens WHERE device_id = $1 AND kind = $2 AND token = $3",
+        &job.device_id,
+        kind,
+        &job.token
+    )?;
+    Ok(())
 }
 
 fn person(account: &ring_proto::Account) -> PushPerson {
@@ -612,13 +639,28 @@ fn participant(a: Account) -> PushParticipant {
     }
 }
 
-fn targets(app: &AppState, uuid: &str) -> Vec<PushTarget> {
-    app.db
-        .with(|c| push_targets(c, uuid))
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read push targets");
-            vec![]
-        })
+/// Reads what a push needs and sends it, after the change it reports is stored. Nobody waits for it;
+/// a server that stops does.
+fn spawn(
+    app: &AppState,
+    what: &'static str,
+    work: impl Future<Output = DbResult<Vec<Job>>> + Send + 'static,
+) {
+    let app2 = app.clone();
+    app.tasks.spawn(async move {
+        match work.await {
+            Ok(jobs) => spawn_jobs(&app2, jobs),
+            Err(error) => tracing::error!(%error, what, "could not send pushes"),
+        }
+    });
+}
+
+/// An account's devices, and which of them are connected right now.
+async fn targets(conn: &mut Conn, uuid: &str) -> DbResult<(Vec<PushTarget>, HashSet<String>)> {
+    let targets = push_targets(conn, uuid).await?;
+    let devices: Vec<&str> = targets.iter().map(|t| t.device_id.as_str()).collect();
+    let online = copies::online(conn, &devices).await?;
+    Ok((targets, online))
 }
 
 fn job(t: &PushTarget, delivery: Delivery) -> Job {
@@ -643,14 +685,29 @@ pub fn incoming(app: &AppState, data: &CallData, inv: &InvitationRow) {
         expires_at: crate::util::time(inv.expires_at),
         video: data.call.video,
     });
+    let (app2, inv, video) = (app.clone(), inv.clone(), data.call.video);
+    spawn(app, "incoming", async move {
+        ring(&app2, &inv, &from, &payload, video).await
+    });
+}
+
+async fn ring(
+    app: &AppState,
+    inv: &InvitationRow,
+    from: &Account,
+    payload: &Value,
+    video: bool,
+) -> DbResult<Vec<Job>> {
     let expiration = inv.expires_at / 1000;
+    let mut tx = app.db.begin().await?;
+    let (targets, online) = targets(&mut tx, &inv.to_uuid).await?;
     let mut jobs = Vec::new();
-    for t in targets(app, &inv.to_uuid).iter().filter(|t| t.ring_enabled) {
-        let online = app.hub.is_online(&t.device_id);
+    for t in targets.iter().filter(|t| t.ring_enabled) {
+        let online = online.contains(&t.device_id);
         let delivery = match t.kind {
             PushKind::ApnsVoip => Delivery::Apns {
                 voip: true,
-                body: with_aps(&payload, json!({"content-available": 1})),
+                body: with_aps(payload, json!({"content-available": 1})),
                 expiration,
                 priority: 10,
                 collapse: None,
@@ -658,9 +715,9 @@ pub fn incoming(app: &AppState, data: &CallData, inv: &InvitationRow) {
             PushKind::Apns if t.platform == Some(Platform::Macos) && !online => Delivery::Apns {
                 voip: false,
                 body: with_aps(
-                    &payload,
+                    payload,
                     json!({
-                        "alert": {"title": from.label(), "subtitle": from.id, "body": if data.call.video { "Incoming Ring video call" } else { "Incoming Ring call" }},
+                        "alert": {"title": from.label(), "subtitle": from.id, "body": if video { "Incoming Ring video call" } else { "Incoming Ring call" }},
                         "sound": "default",
                         "interruption-level": "time-sensitive",
                         "category": "RING_CALL",
@@ -672,7 +729,7 @@ pub fn incoming(app: &AppState, data: &CallData, inv: &InvitationRow) {
                 collapse: Some(inv.call_uuid.clone()),
             },
             PushKind::Fcm => Delivery::Fcm {
-                data: fcm_data(&payload),
+                data: fcm_data(payload),
                 ttl_secs: CALL_TTL_SECS,
                 collapse: Some(inv.call_uuid.clone()),
             },
@@ -680,65 +737,67 @@ pub fn incoming(app: &AppState, data: &CallData, inv: &InvitationRow) {
                 body: payload.to_string().into_bytes(),
                 ttl_secs: CALL_TTL_SECS,
             },
-            PushKind::Webhook if !online => webhook(&payload, &inv.to_uuid, t, expiration),
+            PushKind::Webhook if !online => webhook(payload, &inv.to_uuid, t, expiration),
             _ => continue,
         };
         jobs.push(job(t, delivery));
     }
-    spawn_jobs(app, record_rang(app, inv, jobs));
+    let recorded = async {
+        let ringing = record_rang(&mut tx, inv, &jobs).await?;
+        tx.commit().await?;
+        DbResult::Ok(ringing)
+    };
+    match recorded.await {
+        Ok(true) => Ok(jobs),
+        Ok(false) => Ok(vec![]),
+        Err(error) => {
+            // Ringing matters more than a precise cancel: send it anyway.
+            tracing::error!(%error, "could not record incoming pushes");
+            Ok(jobs)
+        }
+    }
 }
 
 /// Remembers which devices an incoming push goes to, so the cancel push goes only to them. Nothing
 /// is sent once the invitation stopped ringing, or once the invitee blocked the inviter (a block
 /// can land after the invitation was loaded to ring): then its cancel push has already been
-/// decided.
-fn record_rang(app: &AppState, inv: &InvitationRow, jobs: Vec<Job>) -> Vec<Job> {
-    if jobs.is_empty() {
-        return jobs;
+/// decided. Returns whether to send.
+async fn record_rang(conn: &mut Conn, inv: &InvitationRow, jobs: &[Job]) -> DbResult<bool> {
+    // The lock makes an answer that comes right now wait for this, so its cancel push finds the
+    // devices recorded here.
+    let ringing: Option<i32> = maybe!(
+        conn,
+        "SELECT 1 FROM invitations WHERE invitation_id = $1 AND state = 'ringing' AND NOT hidden FOR SHARE",
+        &inv.invitation_id
+    )?;
+    if ringing.is_none() || jobs.is_empty() {
+        return Ok(false);
     }
-    let recorded = app.db.tx(|tx| -> rusqlite::Result<bool> {
-        let ringing: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM invitations WHERE invitation_id = ?1 AND state = 'ringing' AND hidden = 0)",
-            [&inv.invitation_id],
-            |r| r.get(0),
-        )?;
-        if !ringing {
-            return Ok(false);
-        }
-        let now = now_ms();
-        for job in &jobs {
-            tx.execute(
-                "INSERT OR IGNORE INTO invitation_pushes (invitation_id, device_id, kind, created_at) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![inv.invitation_id, job.device_id, crate::calls::enum_str(&job.kind), now],
-            )?;
-        }
-        Ok(true)
-    });
-    match recorded {
-        Ok(true) => jobs,
-        Ok(false) => vec![],
-        Err(error) => {
-            // Ringing matters more than a precise cancel: send it anyway.
-            tracing::error!(%error, "could not record incoming pushes");
-            jobs
-        }
-    }
+    let devices: Vec<&str> = jobs.iter().map(|j| j.device_id.as_str()).collect();
+    let kinds: Vec<String> = jobs
+        .iter()
+        .map(|j| crate::calls::enum_str(&j.kind))
+        .collect();
+    exec!(
+        conn,
+        "INSERT INTO invitation_pushes (invitation_id, device_id, kind, created_at)
+         SELECT $1, device_id, kind, $4 FROM unnest($2::TEXT[], $3::TEXT[]) AS rung(device_id, kind) ON CONFLICT DO NOTHING",
+        &inv.invitation_id,
+        devices,
+        kinds,
+        now_ms()
+    )?;
+    Ok(true)
 }
 
 /// The devices (and push kinds) an invitation's incoming push went to.
-fn rang(app: &AppState, invitation_id: &str) -> HashSet<(String, String)> {
-    app.db
-        .with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT device_id, kind FROM invitation_pushes WHERE invitation_id = ?1",
-            )?;
-            let rows = stmt.query_map([invitation_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect()
-        })
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read incoming pushes");
-            HashSet::new()
-        })
+async fn rang(conn: &mut Conn, invitation_id: &str) -> DbResult<HashSet<(String, String)>> {
+    let rang: Vec<(String, String)> = rows!(
+        conn,
+        "SELECT device_id, kind FROM invitation_pushes WHERE invitation_id = $1",
+        invitation_id
+    )?;
+    Ok(rang.into_iter().collect())
 }
 
 /// Stops ringing on the invitee's other devices: those the incoming push went to. A device that
@@ -749,10 +808,25 @@ pub fn cancel(
     reason: RingingStoppedReason,
     acting_device: Option<&str>,
 ) {
-    let rang = rang(app, &inv.invitation_id);
+    let (app2, inv) = (app.clone(), inv.clone());
+    let acting_device = acting_device.map(String::from);
+    spawn(app, "cancel", async move {
+        stop_ringing(&app2, &inv, reason, acting_device.as_deref()).await
+    });
+}
+
+async fn stop_ringing(
+    app: &AppState,
+    inv: &InvitationRow,
+    reason: RingingStoppedReason,
+    acting_device: Option<&str>,
+) -> DbResult<Vec<Job>> {
+    let mut conn = app.db.conn().await?;
+    let rang = rang(&mut conn, &inv.invitation_id).await?;
     if rang.is_empty() {
-        return;
+        return Ok(vec![]);
     }
+    let targets = push_targets(&mut conn, &inv.to_uuid).await?;
     let payload = payload_value(&PushPayload::CallCancelled {
         ringid: inv.ringid.clone(),
         invitation_id: inv.invitation_id.clone(),
@@ -761,7 +835,7 @@ pub fn cancel(
     });
     let expiration = now_ms() / 1000 + CALL_TTL_SECS;
     let mut jobs = Vec::new();
-    for t in targets(app, &inv.to_uuid).iter().filter(|t| {
+    for t in targets.iter().filter(|t| {
         Some(t.device_id.as_str()) != acting_device
             && rang.contains(&(t.device_id.clone(), crate::calls::enum_str(&t.kind)))
     }) {
@@ -787,27 +861,30 @@ pub fn cancel(
         };
         jobs.push(job(t, delivery));
     }
-    spawn_jobs(app, jobs);
+    Ok(jobs)
 }
 
-fn alert_jobs(
-    app: &AppState,
-    uuid: &str,
-    payload: &Value,
-    title: &str,
-    body: &str,
-    thread: &str,
-) -> Vec<Job> {
+/// An alert to every device of an account.
+fn alert(app: &AppState, uuid: &str, payload: Value, title: &str, body: &str, thread: &str) {
+    let app2 = app.clone();
+    let uuid = uuid.to_string();
+    let aps =
+        json!({"alert": {"title": title, "body": body}, "sound": "default", "thread-id": thread});
+    spawn(app, "alert", async move {
+        let mut conn = app2.db.conn().await?;
+        let targets = push_targets(&mut conn, &uuid).await?;
+        Ok(alert_jobs(&targets, &uuid, &payload, &aps))
+    });
+}
+
+fn alert_jobs(targets: &[PushTarget], uuid: &str, payload: &Value, aps: &Value) -> Vec<Job> {
     let expiration = now_ms() / 1000 + ALERT_TTL_SECS;
     let mut jobs = Vec::new();
-    for t in targets(app, uuid) {
+    for t in targets {
         let delivery = match t.kind {
             PushKind::Apns => Delivery::Apns {
                 voip: false,
-                body: with_aps(
-                    payload,
-                    json!({"alert": {"title": title, "body": body}, "sound": "default", "thread-id": thread}),
-                ),
+                body: with_aps(payload, aps.clone()),
                 expiration,
                 priority: 10,
                 collapse: None,
@@ -821,10 +898,10 @@ fn alert_jobs(
                 body: payload.to_string().into_bytes(),
                 ttl_secs: CALL_TTL_SECS,
             },
-            PushKind::Webhook => webhook(payload, uuid, &t, expiration),
+            PushKind::Webhook => webhook(payload, uuid, t, expiration),
             PushKind::ApnsVoip => continue,
         };
-        jobs.push(job(&t, delivery));
+        jobs.push(job(t, delivery));
     }
     jobs
 }
@@ -854,45 +931,57 @@ pub fn handoff(app: &AppState, data: &CallData, uuid: &str, offer: &HandoffOffer
         Some(name) => format!("It is on {name} now. Open Ring to take it here."),
         None => "Open Ring to take it here.".to_string(),
     };
-    let online = app.hub.is_online(&offer.to.device_id);
+    let aps = json!({
+        "alert": {"title": title, "body": body},
+        "sound": "default",
+        "interruption-level": "time-sensitive",
+        "category": "RING_HANDOFF",
+        "thread-id": offer.ringid,
+    });
     let collapse = Some(format!("handoff:{}", offer.ringid));
-    let mut jobs = Vec::new();
-    for t in targets(app, uuid)
-        .iter()
-        .filter(|t| t.device_id == offer.to.device_id)
-    {
-        let delivery = match t.kind {
-            PushKind::Apns if t.platform != Some(Platform::Macos) || !online => Delivery::Apns {
-                voip: false,
-                body: with_aps(
-                    &payload,
-                    json!({
-                        "alert": {"title": title, "body": body},
-                        "sound": "default",
-                        "interruption-level": "time-sensitive",
-                        "category": "RING_HANDOFF",
-                        "thread-id": offer.ringid,
-                    }),
-                ),
-                expiration,
-                priority: 10,
-                collapse: collapse.clone(),
-            },
-            PushKind::Fcm => Delivery::Fcm {
-                data: fcm_data(&payload),
-                ttl_secs: CALL_TTL_SECS,
-                collapse: collapse.clone(),
-            },
-            PushKind::Webpush if !online => Delivery::Web {
-                body: payload.to_string().into_bytes(),
-                ttl_secs: CALL_TTL_SECS,
-            },
-            PushKind::Webhook if !online => webhook(&payload, uuid, t, expiration),
-            _ => continue,
-        };
-        jobs.push(job(t, delivery));
-    }
-    spawn_jobs(app, jobs);
+    let (app2, uuid) = (app.clone(), uuid.to_string());
+    let device_id = offer.to.device_id.clone();
+    spawn(app, "handoff", async move {
+        let mut conn = app2.db.conn().await?;
+        let (targets, online) = targets(&mut conn, &uuid).await?;
+        let online = online.contains(&device_id);
+        let to = targets.iter().filter(|t| t.device_id == device_id);
+        Ok(to
+            .filter_map(|t| offer_job(t, &uuid, online, &payload, &aps, expiration, &collapse))
+            .collect())
+    });
+}
+
+fn offer_job(
+    t: &PushTarget,
+    uuid: &str,
+    online: bool,
+    payload: &Value,
+    aps: &Value,
+    expiration: i64,
+    collapse: &Option<String>,
+) -> Option<Job> {
+    let delivery = match t.kind {
+        PushKind::Apns if t.platform != Some(Platform::Macos) || !online => Delivery::Apns {
+            voip: false,
+            body: with_aps(payload, aps.clone()),
+            expiration,
+            priority: 10,
+            collapse: collapse.clone(),
+        },
+        PushKind::Fcm => Delivery::Fcm {
+            data: fcm_data(payload),
+            ttl_secs: CALL_TTL_SECS,
+            collapse: collapse.clone(),
+        },
+        PushKind::Webpush if !online => Delivery::Web {
+            body: payload.to_string().into_bytes(),
+            ttl_secs: CALL_TTL_SECS,
+        },
+        PushKind::Webhook if !online => webhook(payload, uuid, t, expiration),
+        _ => return None,
+    };
+    Some(job(t, delivery))
 }
 
 pub fn missed(app: &AppState, data: &CallData, inv: &InvitationRow) {
@@ -901,15 +990,14 @@ pub fn missed(app: &AppState, data: &CallData, inv: &InvitationRow) {
         ringid: inv.ringid.clone(),
         from: person(&from),
     });
-    let jobs = alert_jobs(
+    alert(
         app,
         &inv.to_uuid,
-        &payload,
+        payload,
         "Missed call",
         from.label(),
         &inv.ringid,
     );
-    spawn_jobs(app, jobs);
 }
 
 /// A recording `uuid` asked for is back from the archive.
@@ -934,8 +1022,7 @@ pub fn recording_restored(app: &AppState, data: &CallData, uuid: &str) {
         ringid: ringid.clone(),
         participants,
     });
-    let jobs = alert_jobs(app, uuid, &payload, "Your recording is back", &body, ringid);
-    spawn_jobs(app, jobs);
+    alert(app, uuid, payload, "Your recording is back", &body, ringid);
 }
 
 pub fn voicemail(app: &AppState, vm: &Voicemail) {
@@ -949,6 +1036,5 @@ pub fn voicemail(app: &AppState, vm: &Voicemail) {
         _ => "New voicemail".into(),
     };
     let title = format!("Voicemail from {}", vm.from.label());
-    let jobs = alert_jobs(app, &vm.to.uuid, &payload, &title, &body, &vm.ringid);
-    spawn_jobs(app, jobs);
+    alert(app, &vm.to.uuid, payload, &title, &body, &vm.ringid);
 }
