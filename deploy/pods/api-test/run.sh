@@ -1,9 +1,11 @@
 #!/bin/bash
-# Calls every address of Ring's API against two copies of the finished image, with a read-only disk, an empty Postgres,
-# an S3 stand-in, and stand-ins for Accounts, Ting and LiveKit. Nothing leaves the test's own network, and everything is
+# Calls every address of Ring's API against the finished image, with a read-only disk, an empty Postgres, an S3 stand-in,
+# and stand-ins for Accounts, Ting and LiveKit. Then it kills the server in the middle of work, starts it again with
+# nothing kept, and looks whether everything is still there. Nothing leaves the test's own network, and everything is
 # removed at the end, also after a failure.
 #
 #   deploy/pods/api-test/run.sh IMAGE
+#   COPIES=2 deploy/pods/api-test/run.sh IMAGE     several copies side by side, which take turns
 set -euo pipefail
 
 image=${1:?"say which image to test"}
@@ -11,11 +13,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 router=$here/../../../crates/ring-server/src/router.rs
 name=ring-api-test-$$
 containers=()
+copies=$(seq "${COPIES:-1}")
 
 clean_up() {
   local result=$?
   if [ "$result" -ne 0 ]; then
-    for copy in 1 2; do
+    for copy in $copies; do
       echo "--- last lines of copy $copy"
       docker logs --tail 40 "$name-ring-$copy" 2>&1 | cut -c1-400 || true
     done
@@ -79,18 +82,58 @@ settings=(
 
 wait_for Postgres docker exec "$name-postgres" pg_isready -U postgres -d ring -h 127.0.0.1
 docker run --rm --name "$name-migrate" --network "$name" --read-only "${settings[@]}" "$image" migrate
-for copy in 1 2; do
-  start "ring-$copy" --read-only --tmpfs /tmp --memory 256m --cpus 0.5 "${settings[@]}" "$image" serve
-done
-
+start_ring() { # copy
+  start "ring-$1" --read-only --tmpfs /tmp --memory 256m --cpus 0.5 "${settings[@]}" "$image" serve
+}
 ask() { docker exec "$name-stand-ins" python -c "import urllib.request as u; u.urlopen('$1', timeout=2)"; }
-wait_for "copy 1" ask http://ring-1:8080/readyz
-wait_for "copy 2" ask http://ring-2:8080/readyz
-wait_for "the S3 stand-in" ask http://s3:9090/
 
-echo "memory when idle: $(docker stats --no-stream --format '{{.MemUsage}}' "$name-ring-1" "$name-ring-2" | tr '\n' ' ')"
-docker run --rm --name "$name-tester" --network "$name" "${python[@]}" -v "$name:/test:ro" \
-  -e RING_MEDIA_SECRET=test-media-secret-test -e RING_LIVEKIT_API_KEY=test-key \
-  -e RING_LIVEKIT_API_SECRET=test-secret-test-secret-test-secret \
-  -e RING_ACCOUNTS_WEBHOOK_SECRET=test-webhook-secret \
-  python:3.13-alpine python api_test.py router.rs
+public= internal= names=()
+for copy in $copies; do
+  start_ring "$copy"
+  public+=",http://ring-$copy:8080"
+  internal+=",http://ring-$copy:8081"
+  names+=("$name-ring-$copy")
+done
+for copy in $copies; do
+  wait_for "copy $copy" ask "http://ring-$copy:8080/readyz"
+done
+wait_for "the S3 stand-in" ask http://s3:9090/
+echo "memory when idle: $(docker stats --no-stream --format '{{.MemUsage}}' "${names[@]}" | tr '\n' ' ')"
+
+tester=(
+  --network "$name" "${python[@]}" -v "$name:/test:ro" -e PYTHONUNBUFFERED=1
+  -e RING_COPIES="${public#,}" -e RING_INTERNAL_COPIES="${internal#,}"
+  -e RING_MEDIA_SECRET=test-media-secret-test
+  -e RING_LIVEKIT_API_KEY=test-key -e RING_LIVEKIT_API_SECRET=test-secret-test-secret-test-secret
+  -e RING_ACCOUNTS_WEBHOOK_SECRET=test-webhook-secret
+  python:3.13-alpine python
+)
+result=0
+docker run --rm --name "$name-tester" "${tester[@]}" api_test.py router.rs || result=1
+
+echo "=== the server is killed and stopped in the middle of work"
+containers+=("$name-restart")
+docker run -d --name "$name-restart" "${tester[@]}" restart.py >/dev/null
+asked() { # what the test asked for; false when it ended before that
+  for _ in $(seq 180); do
+    if docker logs "$name-restart" 2>&1 | grep -q "^STOP $1"; then return 0; fi
+    [ "$(docker inspect -f '{{.State.Running}}' "$name-restart")" = true ] || return 1
+    sleep 1
+  done
+  return 1
+}
+if asked killed; then
+  docker kill "${names[@]}" >/dev/null
+  sleep 25
+  docker rm -v "${names[@]}" >/dev/null
+  for copy in $copies; do start_ring "$copy"; done
+fi
+if asked stopped; then
+  docker stop --time 30 "${names[@]}" >/dev/null
+  echo "exit code after SIGTERM: $(docker inspect -f '{{.State.ExitCode}}' "${names[@]}" | tr '\n' ' ')"
+  docker rm -v "${names[@]}" >/dev/null
+  for copy in $copies; do start_ring "$copy"; done
+fi
+[ "$(docker wait "$name-restart")" = 0 ] || result=1
+docker logs "$name-restart" 2>&1
+exit "$result"

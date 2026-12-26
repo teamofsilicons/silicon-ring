@@ -68,7 +68,7 @@ class Person:
         return f"carbon:{self.uuid}:{self.device}"
 
     def listen(self, copy):
-        socket = Socket(COPIES[copy].replace("http", "ws") + "/v1/ws", self.token)
+        socket = Socket(COPIES[copy % len(COPIES)].replace("http", "ws") + "/v1/ws", self.token)
         HITS.setdefault(("GET", "/v1/ws"), set()).add(socket.status)
         check(f"{self.id} connects to copy {copy + 1}", socket.status == 101 and socket.wait("ready"), socket.status)
         return socket
@@ -82,7 +82,7 @@ W = World()
 
 
 def health():
-    for copy in (0, 1):
+    for copy in range(len(COPIES)):
         status(f"copy {copy + 1} is alive", ring("GET", "/healthz", copy=copy), 200)
         status(f"copy {copy + 1} is ready", ring("GET", "/readyz", copy=copy), 200)
         for path in ("/internal/media", "/internal/livekit/webhook"):

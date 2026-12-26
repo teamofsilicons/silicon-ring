@@ -59,7 +59,7 @@ jobs:
   media:
     name: Media worker
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 75
     services:
       s3:
         image: adobe/s3mock
@@ -117,3 +117,34 @@ jobs:
         run: |
           rustup component add clippy
           cargo clippy --locked -p silicon-ring-media --all-targets -- -D warnings
+
+      - uses: docker/setup-buildx-action@v4
+        if: ${{ !cancelled() }}
+
+      # Each step of the Dockerfile is built again only when something in it changed.
+      - name: The test client's image
+        if: ${{ !cancelled() }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: pod-call
+          tags: ring-pod-call
+          load: true
+          cache-from: type=gha,scope=pod-call
+          cache-to: type=gha,scope=pod-call,mode=max
+
+      - name: The image
+        id: image
+        if: ${{ !cancelled() }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: SERVER=
+          tags: ring
+          load: true
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
+
+      - name: Calls on two copies
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        run: deploy/pods/two-copies.sh ring ring-pod-call

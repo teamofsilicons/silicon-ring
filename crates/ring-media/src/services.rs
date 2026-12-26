@@ -14,8 +14,9 @@ use tokio::{sync::OnceCell, time::Instant};
 
 use crate::{compress, config::Config};
 
-/// How long to try to store audio that exists nowhere else.
-pub const PATIENCE: Duration = Duration::from_secs(3600);
+/// How long to try to store audio that exists nowhere else: as long as it takes. When S3 refuses it,
+/// because of an outage or of rights we forgot, it waits here until somebody has put that right.
+pub const PATIENCE: Duration = Duration::MAX;
 /// The longest wait between two tries.
 const MAX_DELAY: Duration = Duration::from_secs(20);
 
