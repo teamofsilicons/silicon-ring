@@ -241,7 +241,7 @@ def two_people_call():
     check("two devices answer at once: exactly one gets the call", sorted(x.status == 200 for x in answers) == [False, True], answers)
     bob = W.bob if answers[0].status == 200 else W.bob2
     joins(call, bob.sound)
-    active = lambda m: m["call"]["ringid"] == call and m["call"]["state"] == "active"  # noqa: E731
+    active = lambda m: m["data"]["call"]["ringid"] == call and m["data"]["call"]["state"] == "active"  # noqa: E731
     check("the caller hears of it", a.wait("call.updated", active), a.messages[-2:])
     recorders = until(lambda: [m for m in W.media for x in m.messages if x["type"] == "recorder.start" and x["ringid"] == call])
     check("exactly one media worker records it", len(recorders or []) == 1, recorders)
