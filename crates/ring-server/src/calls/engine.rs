@@ -44,6 +44,11 @@ const CHECK_ROOMS_EVERY: Duration = Duration::from_secs(5 * 60);
 const DELETE_ROOM_TRIES: i64 = 3;
 /// A finished recording normally arrives long before it is asked for again.
 const RECORDING_DUE: Duration = Duration::from_secs(10 * 60);
+/// How long silicons may talk with each other while no carbon is on the call. Their voices cost money
+/// for as long as they are on it, also while they are silent, and nobody is there to notice.
+const SILICONS_ALONE: Duration = Duration::from_secs(30 * 60);
+/// Such a call ends earlier when nothing has been said or done on it for this long.
+const SILICONS_SILENT: Duration = Duration::from_secs(5 * 60);
 
 fn voicemail_reason_to_end(reason: VoicemailReason) -> EndReason {
     match reason {
@@ -418,6 +423,7 @@ pub async fn end_call_tx(
     super::handoff::call_ended(tx, ringid).await?;
     timers::cancel_prefix(tx, &format!("grace:{ringid}:")).await?;
     timers::cancel(tx, &format!("voicemail:{ringid}")).await?;
+    timers::cancel(tx, &silicons_timer(ringid)).await?;
     tracing::info!(ringid, reason = enum_str(&reason), "call ended");
     Ok(())
 }
@@ -599,9 +605,86 @@ async fn continuation(tx: &mut Tx, data: &CallData, fx: &mut Effects) -> Result<
     let joined = data.joined().count();
     let ringing = data.ringing().count();
     if joined >= 2 || (joined == 1 && ringing > 0) {
-        return Ok(());
+        return watch_silicons(tx, data).await;
     }
     end_call_tx(tx, data, EndReason::Completed, fx).await
+}
+
+// ---- silicons among themselves -------------------------------------------------------------------
+
+fn silicons_timer(ringid: &str) -> String {
+    format!("silicons:{ringid}")
+}
+
+/// Whether an active call has no carbon on it.
+fn silicons_only(data: &CallData) -> bool {
+    data.call.state == CallState::Active && data.joined().all(|p| data.is_silicon(&p.account_uuid))
+}
+
+/// Has `limit_silicons` look at the call when no carbon is on it. It says itself when to look again, so
+/// asking for it once too often moves nothing.
+async fn watch_silicons(conn: &mut Conn, data: &CallData) -> Result<()> {
+    if !silicons_only(data) {
+        return Ok(());
+    }
+    let ringid = data.call.ringid.clone();
+    let name = silicons_timer(&ringid);
+    timers::schedule_once(conn, &name, Duration::ZERO, &Job::Silicons { ringid }).await
+}
+
+/// Ends a call on which silicons have been alone for `SILICONS_ALONE`, or silent for
+/// `SILICONS_SILENT`. Otherwise says when to look again; once a carbon is on the call, nobody looks
+/// until the last one leaves.
+pub async fn limit_silicons(app: &AppState, ringid: &str) -> ApiResult<Option<Duration>> {
+    let mut tx = app.db.begin().await?;
+    let Some(data) = lock(&mut tx, ringid).await? else {
+        return Ok(None);
+    };
+    if !silicons_only(&data) {
+        return Ok(None);
+    }
+    let last_entry: Option<i64> = value!(
+        tx,
+        "SELECT max(at) FROM transcript_entries WHERE ringid = $1",
+        ringid
+    )?;
+    let carbons = data
+        .participants
+        .iter()
+        .filter(|p| !data.is_silicon(&p.account_uuid));
+    let alone_since = carbons
+        .filter_map(|p| p.left_at)
+        .chain(data.call.answered_at)
+        .max()
+        .unwrap_or(data.call.created_at);
+    let now = now_ms();
+    let alone = alone_since + SILICONS_ALONE.as_millis() as i64 - now;
+    let silent =
+        last_entry.unwrap_or(0).max(alone_since) + SILICONS_SILENT.as_millis() as i64 - now;
+    let left = alone.min(silent);
+    if left > 0 {
+        return Ok(Some(Duration::from_millis(left as u64)));
+    }
+    let note = if alone <= 0 {
+        "Silicons can talk with each other for 30 minutes."
+    } else {
+        "Nobody said anything for 5 minutes."
+    };
+    let mut fx = Effects::default();
+    let entry = append(
+        &mut tx,
+        ringid,
+        EntryKind::Note,
+        None,
+        Some(note),
+        json!({}),
+        None,
+    )
+    .await?;
+    fx.entry(entry, None);
+    end_call_tx(&mut tx, &data, EndReason::Completed, &mut fx).await?;
+    fx.commit(app, tx, ringid).await?;
+    Ok(None)
 }
 
 // ---- create -----------------------------------------------------------------------------------
@@ -712,8 +795,7 @@ async fn make(app: &AppState, auth: &Auth, new: NewCall) -> ApiResult<CreatedCal
     } = new;
     let caller = &auth.account;
     let silicon = auth.is_silicon();
-    let silicons_only = silicon && callee.kind == AccountKind::Silicon;
-    if let Err(error) = app.livekit.create_room(&ringid, silicons_only).await {
+    if let Err(error) = app.livekit.create_room(&ringid).await {
         tracing::error!(%error, "could not create the LiveKit room");
         return Err(ApiError::dependency("Ring media"));
     }
@@ -1081,6 +1163,7 @@ pub async fn accept(
     );
     fx.call_updated = true;
     timers::cancel(&mut tx, &expiry_timer(&inv.invitation_id)).await?;
+    watch_silicons(&mut tx, &after).await?;
     if let Some(grant) = &media {
         expect_media(&mut tx, ringid, &account.uuid, &grant.identity).await?;
     }
@@ -1798,6 +1881,7 @@ async fn check_room(app: &AppState, data: &CallData, now: i64) -> ApiResult<()> 
         let name = format!("voicemail:{ringid}");
         timers::schedule_once(&mut conn, &name, limit, &job).await?;
     }
+    watch_silicons(&mut conn, data).await?;
     drop(conn);
     if data.call.state != CallState::Active {
         return Ok(());

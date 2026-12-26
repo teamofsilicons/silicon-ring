@@ -72,6 +72,10 @@ pub enum Job {
     Restores,
     /// WAVs from before Ring compressed what it stores.
     Compress,
+    /// Silicons that talk with each other, without a carbon.
+    Silicons {
+        ringid: String,
+    },
     /// Running calls, compared with who is in their rooms.
     Rooms,
     /// Sign-ins that Accounts has not confirmed for a while.
@@ -81,7 +85,7 @@ pub enum Job {
 
 /// The kinds this version can run, as `Job` names them. During an update an older copy leaves a newer
 /// one's kinds to the newer copies.
-const KINDS: [&str; 14] = [
+const KINDS: [&str; 15] = [
     "expiry",
     "voicemail",
     "media_lost",
@@ -93,6 +97,7 @@ const KINDS: [&str; 14] = [
     "files",
     "restores",
     "compress",
+    "silicons",
     "rooms",
     "sign_ins",
     "cleanup",
@@ -417,6 +422,7 @@ async fn perform(app: &AppState, job: Job, attempts: i64) -> ApiResult<Option<Du
         Job::Files => return crate::deletion::delete_files(app).await.map(Some),
         Job::Restores => return crate::recordings::check_restores(app).await.map(Some),
         Job::Compress => return crate::recordings::compress_next(app).await.map(Some),
+        Job::Silicons { ringid } => return engine::limit_silicons(app, &ringid).await,
         Job::Rooms => return engine::check_rooms(app).await.map(Some),
         Job::SignIns => return crate::sessions::check_sign_ins(app).await.map(Some),
         Job::Cleanup => return crate::cleanup::run(app).await.map(Some),
@@ -454,6 +460,7 @@ mod tests {
             Job::Files,
             Job::Restores,
             Job::Compress,
+            Job::Silicons { ringid: ringid() },
             Job::Rooms,
             Job::SignIns,
             Job::Cleanup,

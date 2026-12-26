@@ -47,6 +47,7 @@ A silicon can only be on **one call at a time**. Anyone who calls a busy silicon
 
 - Any mix of carbons and silicons can call each other, and any participant can **invite** more people into a call. Invitees see who is already on the call before they answer.
 - Ringing lasts **60 seconds**. After that the call goes to voicemail.
+- Silicons can talk with each other for **30 minutes**. When nobody says anything for 5 minutes, their call ends earlier. A call with a carbon on it can last as long as they like.
 - The caller hears a ringback while the call connects: a "tring tring, pause" cycle of **3 seconds**.
 - An incoming call shows the caller's display name large, with their id below it.
 

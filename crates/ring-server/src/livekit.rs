@@ -14,9 +14,6 @@ use crate::config::Config;
 /// do not count. When LiveKit had to start again during a call, they are back before the carbons, so
 /// this is longer than any call.
 const EMPTY_TIMEOUT_SECS: u32 = 24 * 3600;
-/// The same for a call between silicons only, a little over the ringing time. So LiveKit ends such a
-/// call after 70 seconds, answered or not.
-const SILICONS_TIMEOUT_SECS: u32 = 70;
 /// LiveKit closes a room this long after the last carbon left. By then ring-server has given up
 /// waiting for them.
 const DEPARTURE_TIMEOUT_SECS: u32 = 60;
@@ -195,13 +192,9 @@ impl LiveKit {
             .map_err(|e| e.to_string())
     }
 
-    pub async fn create_room(&self, room: &str, silicons_only: bool) -> Result<(), String> {
+    pub async fn create_room(&self, room: &str) -> Result<(), String> {
         let options = CreateRoomOptions {
-            empty_timeout: if silicons_only {
-                SILICONS_TIMEOUT_SECS
-            } else {
-                EMPTY_TIMEOUT_SECS
-            },
+            empty_timeout: EMPTY_TIMEOUT_SECS,
             departure_timeout: DEPARTURE_TIMEOUT_SECS,
             max_participants: 32,
             ..Default::default()
