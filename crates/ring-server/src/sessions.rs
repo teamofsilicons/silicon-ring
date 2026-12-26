@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use silicon_accounts_client::{AccountForApp, TokenResponse};
 use sqlx::FromRow;
 
-use crate::accounts;
+use crate::accounts::{self, Liveness};
 use crate::app::{App, AppState};
 use crate::db::{self, Conn, Result, exec, maybe, row, rows};
 use crate::error::{ApiError, ApiResult};
@@ -31,6 +31,9 @@ use crate::{copies, events, ratelimit, realtime};
 /// Sessions without an Accounts expiry fall back to the longest Accounts sign-in (900 days).
 const DEFAULT_SESSION_MS: i64 = 900 * 24 * 3600 * 1000;
 const LOGIN_COOKIE_TTL_MS: i64 = 10 * 60 * 1000;
+/// How long a sign-in counts without Accounts confirming it, and how many are asked about in one go.
+const CONFIRM_EVERY_MS: i64 = 3600 * 1000;
+const CONFIRM_AT_ONCE: i64 = 500;
 pub const NATIVE_REDIRECT_URI: &str = "com.teamofsilicons.ring:/auth/callback";
 pub const LOOPBACK_REDIRECT_URI: &str = "http://127.0.0.1/auth/callback";
 
@@ -798,9 +801,11 @@ pub async fn revoke_account(
 /// example when Ring itself revoked one device. Each Ring session is its own sign-in, so only the
 /// sessions whose refresh token Accounts now reports inactive are ended.
 ///
+/// Fails when Accounts gave no clear answer about one of them, so that the message comes again.
+///
 /// Ring holds no refresh token of an Interface's, so it cannot tell whether that sign-in is the one
-/// that ended. An Interface is therefore told nothing more by webhook once the token Ring last saw
-/// expires, until it shows a live one again.
+/// that ended. An Interface therefore has to show a token that Accounts calls live now. By webhook it
+/// is told nothing more once the token Ring last saw expires, until it does.
 pub async fn revoke_ended_sign_ins(
     app: &AppState,
     uuid: &str,
@@ -809,20 +814,85 @@ pub async fn revoke_ended_sign_ins(
     let mut conn = app.db.conn().await?;
     exec!(
         conn,
-        "UPDATE sessions SET webhook_until = LEAST(webhook_until, expires_at)
-         WHERE account_uuid = $1 AND interface AND webhook_until IS NOT NULL",
-        uuid
+        "UPDATE sessions SET webhook_until = LEAST(webhook_until, expires_at), expires_at = LEAST(expires_at, $2)
+         WHERE account_uuid = $1 AND interface",
+        uuid,
+        now_ms()
     )?;
     drop(conn);
+    let mut unclear = false;
     for device in signed_in(app, uuid, signed_in_before).await? {
-        if matches!(
-            accounts::session_liveness(app, &device, uuid).await,
-            accounts::Liveness::Inactive
-        ) {
-            revoke_session(app, &device, "accounts_signed_out", false).await?;
+        match accounts::session_liveness(app, &device, uuid).await {
+            Liveness::Inactive => {
+                revoke_session(app, &device, "accounts_signed_out", false).await?
+            }
+            Liveness::Unknown => unclear = true,
+            Liveness::Active | Liveness::NotHeld => {}
         }
     }
+    if unclear {
+        return Err(ApiError::dependency("Silicon Accounts"));
+    }
     Ok(())
+}
+
+/// Asks Accounts about the sign-ins it has not confirmed for an hour (`timers::Job::SignIns`), in
+/// case its message about one that ended never arrived. A device with an open socket is asked about
+/// every ten minutes anyway. Returns when to look again.
+pub async fn check_sign_ins(app: &AppState) -> ApiResult<Duration> {
+    let mut conn = app.db.conn().await?;
+    // In no order, so that a few without an answer do not keep the others waiting.
+    let due: Vec<(String, String)> = rows!(
+        conn,
+        "SELECT device_id, account_uuid FROM sessions
+         WHERE revoked_at IS NULL AND NOT other_accounts AND refresh_sealed IS NOT NULL AND expires_at > $1
+           AND COALESCE(introspected_at, 0) < $1 - $2 ORDER BY random() LIMIT $3",
+        now_ms(),
+        CONFIRM_EVERY_MS,
+        CONFIRM_AT_ONCE
+    )?;
+    drop(conn);
+    let mut silent = 0;
+    for (device, uuid) in &due {
+        if app.stopping.is_cancelled() {
+            break;
+        }
+        match accounts::session_liveness(app, device, uuid).await {
+            Liveness::Inactive => {
+                silent = 0;
+                revoke_session(app, device, "accounts_signed_out", false).await?;
+            }
+            // Accounts is away: look again later instead of asking it about everybody.
+            Liveness::Unknown => {
+                silent += 1;
+                if silent == 5 {
+                    break;
+                }
+            }
+            Liveness::Active | Liveness::NotHeld => silent = 0,
+        }
+    }
+    Ok(if due.len() as i64 == CONFIRM_AT_ONCE {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(600)
+    })
+}
+
+/// Whether a device's sign-in is over: signed out, or an Interface's for which no live token has been
+/// seen. Its socket then closes; an Interface opens a new one with a fresh token.
+pub async fn over(app: &AppState, device_id: &str) -> bool {
+    let found = async {
+        let mut conn = app.db.conn().await?;
+        by_device(&mut conn, device_id).await
+    };
+    match found.await {
+        Ok(Some(session)) => {
+            session.revoked_at.is_some() || (session.interface && session.expires_at <= now_ms())
+        }
+        Ok(None) => true,
+        Err(_) => false,
+    }
 }
 
 // ---- devices ----------------------------------------------------------------------------------

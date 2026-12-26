@@ -27,6 +27,8 @@ mod s3;
 mod sessions;
 mod settings;
 #[cfg(test)]
+mod sign_out_tests;
+#[cfg(test)]
 mod tests;
 mod timers;
 mod ting;

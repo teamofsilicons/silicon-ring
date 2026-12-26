@@ -74,12 +74,14 @@ pub enum Job {
     Compress,
     /// Running calls, compared with who is in their rooms.
     Rooms,
+    /// Sign-ins that Accounts has not confirmed for a while.
+    SignIns,
     Cleanup,
 }
 
 /// The kinds this version can run, as `Job` names them. During an update an older copy leaves a newer
 /// one's kinds to the newer copies.
-const KINDS: [&str; 13] = [
+const KINDS: [&str; 14] = [
     "expiry",
     "voicemail",
     "media_lost",
@@ -92,16 +94,18 @@ const KINDS: [&str; 13] = [
     "restores",
     "compress",
     "rooms",
+    "sign_ins",
     "cleanup",
 ];
 
 /// Jobs that run again and again. The first start of a server on a database creates them.
-const RECURRING: [(&str, Job); 6] = [
+const RECURRING: [(&str, Job); 7] = [
     ("deletions", Job::Deletions),
     ("files", Job::Files),
     ("restores", Job::Restores),
     ("compress", Job::Compress),
     ("rooms", Job::Rooms),
+    ("sign_ins", Job::SignIns),
     ("cleanup", Job::Cleanup),
 ];
 
@@ -416,6 +420,7 @@ async fn perform(app: &AppState, job: Job, attempts: i64) -> ApiResult<Option<Du
         Job::Restores => return crate::recordings::check_restores(app).await.map(Some),
         Job::Compress => return crate::recordings::compress_next(app).await.map(Some),
         Job::Rooms => return engine::check_rooms(app).await.map(Some),
+        Job::SignIns => return crate::sessions::check_sign_ins(app).await.map(Some),
         Job::Cleanup => return crate::cleanup::run(app).await.map(Some),
     }
     Ok(None)
@@ -452,6 +457,7 @@ mod tests {
             Job::Restores,
             Job::Compress,
             Job::Rooms,
+            Job::SignIns,
             Job::Cleanup,
         ];
         let kinds: Vec<String> = jobs

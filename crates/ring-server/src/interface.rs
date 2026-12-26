@@ -345,36 +345,33 @@ async fn find(app: &AppState, device: &str) -> DbResult<Option<(SessionRow, Acco
     Ok(account.map(|account| (session, account)))
 }
 
-/// The token, checked now or within the last minute, and whether that was now.
-async fn checked(app: &AppState, token: &str) -> ApiResult<(Checked, bool)> {
-    let hash = sha256_hex(token.as_bytes());
-    if let Some(checked) = app.interfaces.recall(&hash, now_ms()) {
-        return Ok((checked, false));
-    }
+/// The token, checked now.
+async fn check_now(app: &AppState, token: &str, hash: String) -> ApiResult<Checked> {
     let checked = check(app, token).await?;
     // Stores the account (or refuses one that is not active) before a device is made for it.
     accounts::resolve(app, &checked.uuid).await?;
     app.interfaces.remember(hash, checked.clone(), now_ms());
-    Ok((checked, true))
+    Ok(checked)
 }
 
 /// The signed-in device behind an Accounts access token for Ring.
 pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) -> ApiResult<Auth> {
-    let (checked, fresh) = checked(app, token).await?;
-    let device = device_id(&checked.uuid, install);
-    // One token may come from several installs, so a device can be new, or signed out, while the
-    // token was checked a moment ago.
-    let mut found = if fresh {
-        None
-    } else {
-        find(app, &device).await?
-    };
-    let current = found.as_ref().is_some_and(|(session, _)| {
-        session.interface
-            && session.revoked_at.is_none()
-            && session.expires_at >= checked.expires_at
-    });
-    if !current {
+    let hash = sha256_hex(token.as_bytes());
+    let mut found = None;
+    // Checked within the last minute, and nothing has happened to its device since.
+    if let Some(checked) = app.interfaces.recall(&hash, now_ms()) {
+        let device = device_id(&checked.uuid, install);
+        found = find(app, &device).await?.filter(|(session, _)| {
+            session.interface
+                && session.revoked_at.is_none()
+                && session.expires_at >= checked.expires_at
+        });
+    }
+    // Otherwise the device is new (one token may come from several installs), or a sign-in of this
+    // account ended, and what Accounts said before that does not count any more.
+    if found.is_none() {
+        let checked = check_now(app, token, hash).await?;
+        let device = device_id(&checked.uuid, install);
         open_device(app, &checked, install).await?;
         found = find(app, &device).await?;
     }
@@ -399,22 +396,6 @@ pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) ->
         silicon_video: false,
         opus_audio: false,
     })
-}
-
-/// True when this is an Interface device and no live token has been seen for it. Its socket then
-/// closes, and the Interface opens a new one with a fresh token.
-pub async fn lapsed(app: &AppState, device: &str) -> bool {
-    let found = async {
-        let mut conn = app.db.conn().await?;
-        sessions::by_device(&mut conn, device).await
-    };
-    match found.await {
-        Ok(Some(session)) => {
-            session.interface && (session.revoked_at.is_some() || session.expires_at <= now_ms())
-        }
-        Ok(None) => true,
-        Err(_) => false,
-    }
 }
 
 #[cfg(test)]

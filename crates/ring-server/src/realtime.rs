@@ -213,7 +213,7 @@ async fn check_live(app: &AppState, device_id: &str, uuid: &str) -> bool {
             }
             false
         }
-        Liveness::Active | Liveness::Unknown => true,
+        Liveness::Active | Liveness::Unknown | Liveness::NotHeld => true,
     }
 }
 
@@ -274,6 +274,11 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
     let stored = connected(&app, &socket_id, &uuid, &device_id).await;
     let (mut sink, mut stream) = socket.split();
     let mut alive = match stored {
+        // Signed out after its request was let in, and before this socket could be told.
+        Ok(()) if crate::sessions::over(&app, &device_id).await => {
+            say_over(&mut sink).await;
+            false
+        }
         Ok(()) if heard_since.is_some() => {
             let ready = frame(&Event::Ready {
                 account,
@@ -352,10 +357,8 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
                 break;
             },
             _ = introspect.tick() => {
-                if !check_live(&app, &device_id, &uuid).await || crate::interface::lapsed(&app, &device_id).await {
-                    let revoked = frame(&Event::SessionRevoked {});
-                    let _ = sink.send(Message::Text(revoked.into())).await;
-                    let _ = sink.send(Message::Close(Some(CloseFrame { code: 4401, reason: "session revoked".into() }))).await;
+                if !check_live(&app, &device_id, &uuid).await || crate::sessions::over(&app, &device_id).await {
+                    say_over(&mut sink).await;
                     break;
                 }
             },
@@ -366,6 +369,17 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
         tracing::warn!(%error, "could not store that a device disconnected");
         app.hub.forget_later();
     }
+}
+
+async fn say_over(sink: &mut futures_util::stream::SplitSink<WebSocket, Message>) {
+    let revoked = frame(&Event::SessionRevoked {});
+    let _ = sink.send(Message::Text(revoked.into())).await;
+    let _ = sink
+        .send(Message::Close(Some(CloseFrame {
+            code: 4401,
+            reason: "session revoked".into(),
+        })))
+        .await;
 }
 
 fn reconnect() -> CloseFrame {

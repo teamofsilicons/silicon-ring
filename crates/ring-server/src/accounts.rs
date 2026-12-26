@@ -487,7 +487,10 @@ pub async fn refresh_profile(app: &App, uuid: &str) -> Option<Account> {
 pub enum Liveness {
     Active,
     Inactive,
+    /// No clear answer. Ask again.
     Unknown,
+    /// Ring holds no token to ask about: an Interface's sign-in, or one that is over here.
+    NotHeld,
 }
 
 /// Introspects a stored refresh token. Introspection never spends it.
@@ -511,8 +514,7 @@ pub async fn introspect(app: &App, refresh_token: &str, uuid: &str) -> Liveness 
 }
 
 /// Introspects one session's stored refresh token. Holds the session's lease, so it never reads a
-/// token that a concurrent refresh is about to spend. A session without a readable token is reported
-/// as `Unknown`.
+/// token that a concurrent refresh is about to spend.
 pub async fn session_liveness(app: &AppState, device_id: &str, uuid: &str) -> Liveness {
     match held_liveness(app, device_id, uuid).await {
         Ok(liveness) => liveness,
@@ -532,7 +534,7 @@ async fn held_liveness(app: &AppState, device_id: &str, uuid: &str) -> ApiResult
     };
     let liveness = async {
         let Some(mut held) = HeldToken::read(app, device_id).await? else {
-            return Ok(Liveness::Unknown);
+            return Ok(Liveness::NotHeld);
         };
         if held.operation.is_some() {
             // A refresh whose answer got lost: the stored token may be spent, and Accounts would call
