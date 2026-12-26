@@ -4,7 +4,7 @@ This document is the contract between `ring-server` and every client. `crates/ri
 
 ## Basics
 
-- **Base URL:** `https://backend.ring.teamofsilicons.com`, for every client, the web app included. Local development uses `http://127.0.0.1:8765`. The site, `https://ring.teamofsilicons.com`, answers no API calls.
+- **Base URL:** `https://backend.ring.teamofsilicons.com`, for every client, the web app included. Local development uses `http://127.0.0.1:8765`. The site, `https://ring.teamofsilicons.com`, answers no API calls. Up to version 1.3.0 it does; use the address above, which works for every version.
 - **Browsers:** only pages on `web_url` (from `GET /v1/meta`) may call the API with the session cookie.
 - **Format:** JSON (UTF-8) for every body.
 - **Times:** RFC 3339 UTC with milliseconds, e.g. `2026-10-15T09:30:00.000Z`.
@@ -273,7 +273,7 @@ An Interface that lists the app ID `ring` gets `apps["ring"].access_token` from 
 - The server checks the signature (EdDSA, against `GET {accounts_url}/.well-known/jwks.json`), the audience (`ring`) and the expiry. It then introspects the token with Ring's app credentials and requires `active`, `token_type: "access_token"`, `client_id: "ring"` and the same `sub`. A token that passed is remembered by hash for 60 s.
 - Errors: `401 unauthenticated` for a token that is not Ring's. `401 session_expired` for one that expired or is no longer active. `503 dependency_unavailable` when Accounts cannot be asked.
 - Carbons and silicons are both accepted. Each install of an Interface is one **Interface device**: the request names the install with the header `X-Ring-Device: <key>`, a stable key the Interface chose (8–128 letters, digits, `-`, `_`, `.` or `:`; anything else is `400 invalid_input`). `device_id` is derived from the account uuid and the key, `name` starts as `"Silicon Interface"`, `platform` and `app` as `null`. Without the header, the account has one shared Interface device for everything, as before. The key proves nothing; the token does. An account can have 50 (`409 conflict` beyond that).
-- An Interface device has no Ring session token and no stored refresh token. Its expiry is the latest token expiry seen. With a `webhook` push registration it stays listed and reachable for 30 days after the last token, or until that token expires if Accounts reports a sign-out of the account (`membership.signed_out`) in the meantime.
+- An Interface device has no Ring session token and no stored refresh token. Its expiry is the latest token expiry seen. With a `webhook` push registration it stays listed and reachable for 30 days after the last token, or until that token expires if Accounts reports a sign-out of the account (`membership.signed_out`) in the meantime. After such a report every Interface of the account has to show its token again, because Ring cannot tell which one was signed out: their sockets close with `4401`, and the next request with a token that Accounts still calls live goes on as before.
 - `DELETE /v1/session`, or deleting the device from another one, revokes it. Tokens issued (`iat`) at or before that moment get `401 session_expired`; a token issued later restores it.
 - The first accepted token puts the account on Ring, as a sign-in does. An account that deleted its Ring account gets `403 forbidden` until it signs in to Ring itself.
 - Every route is available with an Accounts token except `DELETE /v1/me`, which answers `403 forbidden`: only Ring itself deletes a Ring account. `POST /v1/notifications` registers Ting with the token sent.
@@ -646,7 +646,7 @@ Close codes:
 
 | Code | Meaning | What the client does |
 |---|---|---|
-| `4401` | The session was revoked or signed out (a `session.revoked` frame comes first). | Sign out locally; do not reconnect with this token. |
+| `4401` | The session was revoked or signed out (a `session.revoked` frame comes first). | Sign out locally; do not reconnect with this token. An Interface opens a new socket with its current token. |
 | `1013` | The server is restarting, or this socket fell behind on events. | Reconnect with backoff, then reconcile. |
 | `1001` | Idle: no client frame for 90 s. | Reconnect, and send pings at least every 60 s. |
 

@@ -63,9 +63,10 @@ Each session remembers which Accounts server issued it. After `SILICON_ACCOUNTS_
 
 - Key every record on `account.uuid`. Store `id`, `display_name` and `pfp_url` from the token response, and keep them current from webhooks and from `GET /v1/apps/ring/users/{uuid}`.
 - Seal Accounts refresh tokens with AES-256-GCM.
-  - Introspect them when a WebSocket connects, then every 10 minutes. Introspection does not spend a refresh token.
+  - Introspect them when a WebSocket connects, then every 10 minutes, and once an hour for a session without one, in case a webhook never arrived. Introspection does not spend a refresh token.
   - Refresh only to mint proofs. Refresh under a per-session lock, and persist the rotated refresh token before using the access token.
-- `membership.signed_out` reports that one Accounts sign-in ended (Ring revoking a single device sends it too). Each Ring session is its own sign-in, so the server introspects the account's sessions and ends only those that Accounts now reports inactive.
+- `membership.signed_out` reports that one Accounts sign-in ended (Ring revoking a single device sends it too). Each Ring session is its own sign-in, so the server introspects the account's sessions and ends only those that Accounts now reports inactive. When Accounts gives no clear answer, the server answers the webhook with `503`, so that it comes again.
 - `membership.access_removed` and `account.deleted` end every Ring session of that account.
+- A device whose session ends, for whatever reason, is off its call: its account leaves, and LiveKit takes the device out of the room.
 - Resolve callees with `GET /v1/accounts/by-id/{id}` (Basic app auth). The account must be `status: active`.
 - Ting sends use an App verification proof (`receiving_app: ting`, scope `tings.send`, lifetime up to 30 min). Cache it, and mint a fresh one when 3 minutes remain.

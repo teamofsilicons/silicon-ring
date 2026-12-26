@@ -165,7 +165,7 @@ Measured on production in December 2026 (one t4g.small in us-west-1, 1.2.0) and 
 ## Identity and security
 - Every record is keyed by the Silicon Accounts **uuid**. `c:`/`si:` ids are for display and lookup only, because they can change. The Accounts webhook keeps ids, names and photos current.
 - Ring sessions are opaque tokens (`rst_…`, stored only as SHA-256 hashes). Each session is one device.
-  - The Accounts refresh token is stored encrypted with AES-256-GCM (`RING_ENCRYPTION_KEY`). It is introspected without rotation when a WebSocket connects and every 10 minutes.
+  - The Accounts refresh token is stored encrypted with AES-256-GCM (`RING_ENCRYPTION_KEY`). It is introspected without rotation when a WebSocket connects and every 10 minutes, and once an hour without one.
   - It is refreshed (under a per-session lock) only when an access token is needed to mint a Ting registration proof.
 - The web app uses an HttpOnly `ring_session` cookie that belongs to `backend.ring.teamofsilicons.com` alone. The server accepts it only from pages on `ring.teamofsilicons.com` (exact CORS origin, checked on the WebSocket too), and mutations require the `X-Ring-Client` header (CSRF).
 - Sessions are tied to the Accounts server that issued them; see [accounts.md](accounts.md#addresses).
