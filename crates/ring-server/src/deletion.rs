@@ -810,7 +810,7 @@ mod tests {
     }
 
     async fn delete(test: &TestDb, uuid: &str) -> crate::db::Tx {
-        let app = crate::app::testing::app(test.db.clone()).await;
+        let app = crate::app::testing::app(test.db.clone());
         let mut tx = test.db.begin().await.unwrap();
         let removed = delete_data(&app, &mut tx, uuid, Initiator::User, 200)
             .await
