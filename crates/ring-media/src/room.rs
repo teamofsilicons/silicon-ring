@@ -94,6 +94,8 @@ pub enum Change {
     Left(String),
     /// The call's room was ended by the server (deleted, closed, or this participant removed).
     Ended,
+    /// Another worker joined under the same identity: the call is its now.
+    Replaced,
     /// The connection to the room failed for good.
     Disconnected(String),
 }
@@ -148,6 +150,7 @@ pub fn apply(feeds: &mut Feeds, event: RoomEvent, cameras: Cameras) -> Change {
             | livekit::DisconnectReason::RoomClosed
             | livekit::DisconnectReason::ParticipantRemoved
             | livekit::DisconnectReason::ClientInitiated => Change::Ended,
+            livekit::DisconnectReason::DuplicateIdentity => Change::Replaced,
             reason => Change::Disconnected(format!("{reason:?}")),
         },
         RoomEvent::Reconnecting => {

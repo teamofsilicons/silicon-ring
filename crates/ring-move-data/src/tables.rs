@@ -203,7 +203,11 @@ impl fmt::Display for Value {
             Value::Null => write!(f, "(empty)"),
             Value::Bool(value) => write!(f, "{value}"),
             Value::Int(value) => write!(f, "{value}"),
-            Value::Text(value) => write!(f, "{:?}", value),
+            Value::Text(value) if value.chars().count() > 200 => {
+                let start: String = value.chars().take(200).collect();
+                write!(f, "{start:?}… ({} bytes)", value.len())
+            }
+            Value::Text(value) => write!(f, "{value:?}"),
             Value::Bytes(value) => write!(f, "({} bytes)", value.len()),
         }
     }

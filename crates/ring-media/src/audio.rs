@@ -4,7 +4,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fs::File,
-    io::{BufWriter, Read, Seek, SeekFrom, Write},
+    io::{BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -729,14 +729,8 @@ impl WavWriter {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // Readable too: audio that arrives late is mixed into what was already written.
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)
-            .with_context(|| format!("cannot create {}", path.display()))?;
+        let file =
+            File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
         let mut file = BufWriter::new(file);
         file.write_all(&wav_header(rate, 0))?;
         Ok(Self {
@@ -750,47 +744,6 @@ impl WavWriter {
     pub fn write(&mut self, samples: &[i16]) -> Result<()> {
         self.file.write_all(&pcm_bytes(samples))?;
         self.samples += samples.len() as u64;
-        Ok(())
-    }
-
-    /// Mixes `samples` into the audio already written from sample `position` on.
-    pub fn mix_at(&mut self, position: u64, samples: &[i16]) -> Result<()> {
-        if position + samples.len() as u64 > self.samples {
-            bail!("late audio runs past the end of the recording");
-        }
-        self.file.flush()?;
-        let file = self.file.get_mut();
-        let offset = 44 + position * 2;
-        file.seek(SeekFrom::Start(offset))?;
-        let mut bytes = vec![0u8; samples.len() * 2];
-        file.read_exact(&mut bytes)?;
-        let mut mixed: Vec<i32> = pcm_samples(&bytes).into_iter().map(i32::from).collect();
-        mixed
-            .iter_mut()
-            .zip(samples)
-            .for_each(|(m, &s)| *m += s as i32);
-        file.seek(SeekFrom::Start(offset))?;
-        file.write_all(&pcm_bytes(&clip(&mixed)))?;
-        file.seek(SeekFrom::End(0))?;
-        Ok(())
-    }
-
-    pub fn samples(&self) -> u64 {
-        self.samples
-    }
-
-    /// Appends the audio of a file this writer produced earlier, including one whose header was
-    /// never completed because the process stopped while recording.
-    pub fn append_file(&mut self, path: &Path) -> Result<()> {
-        let mut file = File::open(path)?;
-        let mut header = [0u8; 44];
-        file.read_exact(&mut header)?;
-        if &header[0..4] != b"RIFF" || header[24..28] != self.rate.to_le_bytes() {
-            bail!("{} is not a recording in this format", path.display());
-        }
-        let len = file.metadata()?.len().saturating_sub(44) & !1;
-        let copied = std::io::copy(&mut file.take(len), &mut self.file)?;
-        self.samples += copied / 2;
         Ok(())
     }
 
