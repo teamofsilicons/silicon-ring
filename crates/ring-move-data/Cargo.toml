@@ -1,0 +1,27 @@
+[package]
+name = "silicon-ring-move-data"
+description = "Copies Silicon Ring's SQLite records and kept audio files to Postgres and S3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "ring-move-data"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+aws-config = { version = "1.12", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
+aws-sdk-s3 = { version = "1.152", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+anyhow = "1"
+base64 = "0.22"
+hex = "0.4"
+sha2 = "0.10"
+tempfile = "3"

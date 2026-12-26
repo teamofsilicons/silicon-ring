@@ -1,9 +1,12 @@
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 
 /// The OpenAI model a representative delegates to unless `RING_DELEGATION_MODEL` says otherwise.
 const DEFAULT_DELEGATION_MODEL: &str = "gpt-6.1-terra";
+/// How long calls may go on after SIGTERM: five hours, less five minutes to store what is left
+/// before a pod is ended for good.
+const DEFAULT_DRAIN_SECONDS: u64 = 5 * 3600 - 300;
 
 /// Runtime configuration, read once from the environment.
 #[derive(Clone)]
@@ -20,8 +23,15 @@ pub struct Config {
     /// delegation straight to the silicon (`RING_DELEGATION_MODEL=client`).
     pub delegation_model: Option<String>,
     pub s3_bucket: Option<String>,
+    /// What every key this service makes up itself begins with, e.g. `production/`.
+    pub s3_prefix: String,
     pub aws_region: Option<String>,
-    pub data_dir: PathBuf,
+    /// Scratch files of a single task. Nothing in it is needed after a restart.
+    pub scratch_dir: PathBuf,
+    /// Where `/healthz` and `/readyz` answer.
+    pub health_bind: SocketAddr,
+    /// How long calls may go on after SIGTERM.
+    pub drain: Duration,
 }
 
 impl Config {
@@ -33,10 +43,21 @@ impl Config {
         let livekit_url = websocket_url(
             &optional("RING_LIVEKIT_URL").unwrap_or_else(|| "ws://127.0.0.1:7880".into()),
         )?;
-        let data_dir =
-            PathBuf::from(optional("RING_MEDIA_DATA_DIR").unwrap_or_else(|| "data/media".into()));
-        std::fs::create_dir_all(&data_dir)
-            .with_context(|| format!("cannot create RING_MEDIA_DATA_DIR {}", data_dir.display()))?;
+        let scratch_dir = optional("RING_MEDIA_SCRATCH_DIR")
+            .map_or_else(|| std::env::temp_dir().join("ring-media"), PathBuf::from);
+        std::fs::create_dir_all(&scratch_dir).with_context(|| {
+            format!("cannot create the scratch folder {}", scratch_dir.display())
+        })?;
+        let health_bind = optional("RING_MEDIA_HEALTH_BIND")
+            .unwrap_or_else(|| "0.0.0.0:8080".into())
+            .parse()
+            .context("RING_MEDIA_HEALTH_BIND must be an address and a port")?;
+        let drain = match optional("RING_MEDIA_DRAIN_SECONDS") {
+            Some(seconds) => seconds
+                .parse()
+                .context("RING_MEDIA_DRAIN_SECONDS must be a number")?,
+            None => DEFAULT_DRAIN_SECONDS,
+        };
         Ok(Self {
             server_url,
             media_secret: required("RING_MEDIA_SECRET")?,
@@ -48,9 +69,30 @@ impl Config {
                 model => Some(model.unwrap_or_else(|| DEFAULT_DELEGATION_MODEL.into())),
             },
             s3_bucket: optional("RING_S3_BUCKET"),
+            s3_prefix: optional("RING_S3_PREFIX").unwrap_or_default(),
             aws_region: optional("AWS_REGION"),
-            data_dir,
+            scratch_dir,
+            health_bind,
+            drain: Duration::from_secs(drain),
         })
+    }
+
+    #[cfg(test)]
+    pub fn for_tests() -> Self {
+        Self {
+            server_url: "ws://127.0.0.1:1/internal/media".into(),
+            media_secret: "test".into(),
+            livekit_url: "ws://127.0.0.1:1".into(),
+            openai_key: None,
+            deepgram_key: None,
+            delegation_model: None,
+            s3_bucket: Some("ring-test".into()),
+            s3_prefix: "test/".into(),
+            aws_region: Some("us-east-1".into()),
+            scratch_dir: std::env::temp_dir(),
+            health_bind: ([127, 0, 0, 1], 0).into(),
+            drain: Duration::ZERO,
+        }
     }
 
     pub fn openai_key(&self) -> Result<&str> {

@@ -1,0 +1,56 @@
+# LiveKit in pods. This file is in the image; what differs from place to place comes from the
+# environment, where LiveKit reads every setting as LIVEKIT_ and its path:
+#
+#   LIVEKIT_KEYS              "key: secret", the pair ring-server has as RING_LIVEKIT_API_KEY and
+#                             RING_LIVEKIT_API_SECRET
+#   LIVEKIT_WEBHOOK_API_KEY   that key again: LiveKit signs its webhooks with it
+#   LIVEKIT_REDIS_ADDRESS     Valkey, as host:port, and if it needs them
+#   LIVEKIT_REDIS_USERNAME, LIVEKIT_REDIS_PASSWORD, LIVEKIT_REDIS_USE_TLS
+#   NODE_IP                   this server's public address, only where STUN cannot find it
+#
+# LiveKit writes no files and logs JSON lines. There is no Prometheus port and no debug handler.
+
+port: 7880
+
+rtc:
+  tcp_port: 7881
+  udp_port: 7882-7892
+  # Sound and video go straight to this server, not through the load balancer. It asks STUN for its
+  # public address, and gives its private one too, so ring-media reaches it inside the network.
+  use_external_ip: true
+  advertise_internal_ip: true
+  allow_tcp_fallback: true
+
+turn:
+  # Devices get turn:<this server's public address>:3478, never the load balancer's address, which
+  # has no UDP. Only TURN over TLS would need a name; ICE over TCP on 7881 covers what UDP does not.
+  enabled: true
+  udp_port: 3478
+  tls_port: 0
+
+webhook:
+  # ring-server's inner port, under the name it has inside the cluster.
+  urls:
+    - http://ring:8081/internal/livekit/webhook
+
+room:
+  # Rooms are created by ring-server; a silicon-to-silicon call can ring for 60 s before anyone
+  # joins, so empty rooms must outlive the ringing window.
+  auto_create: true
+  empty_timeout: 180
+  departure_timeout: 30
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    # Cameras. Every client can encode and decode VP8; rtx resends lost video packets.
+    - mime: video/vp8
+    - mime: video/h264
+    - mime: video/rtx
+
+audio:
+  active_red_encoding: true
+
+logging:
+  level: info
+  pion_level: error
+  json: true

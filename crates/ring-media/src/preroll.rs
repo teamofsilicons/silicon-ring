@@ -32,7 +32,7 @@ use livekit::{
 /// LiveKit's topic for pre-connect audio.
 pub const TOPIC: &str = "lk.agent.pre-connect-audio-buffer";
 /// The most a pre-roll may hold; a client stops at its first subscriber, a few seconds in.
-const MAX_DURATION: Duration = Duration::from_secs(15);
+pub const MAX_DURATION: Duration = Duration::from_secs(15);
 /// How long after it opened a pre-roll that names no track may still meet its track.
 const UNNAMED_WINDOW: Duration = Duration::from_secs(20);
 /// How long a pre-roll stays on file for the ring's sessions.

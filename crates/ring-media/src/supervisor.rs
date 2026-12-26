@@ -97,11 +97,17 @@ struct Registry {
 pub struct Supervisor {
     pub config: Arc<Config>,
     pub reporter: Reporter,
-    pub services: Services,
+    /// This process, for as long as it runs.
+    pub worker_id: String,
+    pub services: Arc<Services>,
     pub greetings: voicemail::Greetings,
     /// Clients' pre-roll audio, shared by the sessions of each call.
     pub prerolls: Arc<Prerolls>,
-    /// Cancelled on SIGTERM: every session finishes its work and ends.
+    /// Cancelled on SIGTERM. Nothing ends because of it: ring-server gives this worker no new calls
+    /// from then on, and the ones it has go on until they are over.
+    pub draining: CancellationToken,
+    /// Cancelled when calls took too long to end after that: every session leaves its call to
+    /// another worker.
     pub shutdown: CancellationToken,
     pub tracker: TaskTracker,
     registry: Mutex<Registry>,
@@ -109,14 +115,16 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    pub fn new(config: Arc<Config>, reporter: Reporter, shutdown: CancellationToken) -> Self {
+    pub fn new(config: Arc<Config>, reporter: Reporter, draining: CancellationToken) -> Self {
         Self {
-            services: Services::new(config.clone()),
+            worker_id: uuid::Uuid::new_v4().simple().to_string(),
+            services: Arc::new(Services::new(config.clone())),
             greetings: voicemail::Greetings::default(),
             prerolls: Arc::default(),
             config,
             reporter,
-            shutdown,
+            draining,
+            shutdown: CancellationToken::new(),
             tracker: TaskTracker::new(),
             registry: Mutex::default(),
             next_id: AtomicU64::new(1),
@@ -170,8 +178,10 @@ impl Supervisor {
     }
 
     pub fn dispatch(self: &Arc<Self>, command: ToMedia) {
-        // While draining for a restart, new sessions are declined without a result: ring-server
-        // still counts them as pending and reissues them when the next worker says hello.
+        // A worker that got SIGTERM still starts what it is told to: a silicon that joins one of its
+        // calls, or a call that ring-server gave it before it heard of the signal. Once the
+        // sessions leave, new ones are declined without a result: ring-server still counts them as
+        // pending and gives them to the next worker.
         let shutting_down = self.shutdown.is_cancelled();
         match command {
             ToMedia::RepresentativeStart {
@@ -425,7 +435,9 @@ impl Supervisor {
                 }
                 self.spawn(voicemail::prepare(self.clone(), voice, text), |_, _| {});
             }
-            ToMedia::GreetingForget { voice, texts } => voicemail::forget(self, &voice, &texts),
+            ToMedia::GreetingForget { voice, texts } => {
+                self.spawn(voicemail::forget(self.clone(), voice, texts), |_, _| {});
+            }
             ToMedia::VoicemailSynthesize {
                 voicemail_id,
                 text,

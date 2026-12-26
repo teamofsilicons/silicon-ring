@@ -5,7 +5,7 @@ them, through /control on each port:
 
   GET  /control            what was received (sign-ins, repeated refresh tokens, tings, rooms)
   POST /control            {"join": [room, identity]}, {"leave": [room, identity]}, {"down": true} (answer 503),
-                           {"slow": seconds}
+                           {"slow": seconds}, {"lose_answers": 1} (renew a sign-in, but never answer)
 
 A refresh token used twice ends the sign-in and is counted, exactly like the real Accounts."""
 
@@ -46,6 +46,8 @@ class State:
         self.used_codes = set()
         self.refresh_reuse = 0
         self.refreshes = 0
+        self.refresh_repeats = 0
+        self.lose_answers = 0
         self.introspections = 0
         self.tings = []
         self.subscriptions = {}
@@ -173,8 +175,10 @@ class Handler(BaseHTTPRequestHandler):
                     S.rooms.get(room, {}).pop(identity, None)
                 S.down[port] = change.get("down", S.down[port])
                 S.slow[port] = change.get("slow", S.slow[port])
+                S.lose_answers = change.get("lose_answers", S.lose_answers)
             self.answer(200, {
-                "refresh_reuse": S.refresh_reuse, "refreshes": S.refreshes, "introspections": S.introspections,
+                "refresh_reuse": S.refresh_reuse, "refreshes": S.refreshes, "refresh_repeats": S.refresh_repeats,
+                "introspections": S.introspections,
                 "tings": S.tings, "subscriptions": S.subscriptions, "rooms": S.rooms, "removed": S.removed,
                 "live_sign_ins": sum(f["live"] for f in S.families.values()),
             })  # fmt: skip
@@ -237,12 +241,23 @@ class Handler(BaseHTTPRequestHandler):
             family = family_of(presented)
             if family not in S.families or not S.families[family]["live"]:
                 return self.refuse(400, "invalid_grant")
+            # The same token with the same key is a repeat after a lost answer: Accounts repeats its answer.
+            key = self.headers.get("Idempotency-Key")
+            if key and S.families[family].get("last") == (presented, key):
+                S.refresh_repeats += 1
+                return self.answer(200, S.families[family]["answer"])
             if presented != S.families[family]["refresh"]:
                 S.refresh_reuse += 1
                 S.families[family]["live"] = False
                 return self.refuse(400, "invalid_grant")
             S.refreshes += 1
-            return self.answer(200, tokens(family))
+            answer = tokens(family)
+            S.families[family].update(last=(presented, key), answer=answer)
+            if S.lose_answers:
+                S.lose_answers -= 1
+                self.close_connection = True
+                return self.connection.close()
+            return self.answer(200, answer)
         # Codes and short-lived tokens look like "ok/c:ada/1": good for that account, once.
         presented = form.get("code") or form.get("slt") or ""
         parts = presented.split("/")

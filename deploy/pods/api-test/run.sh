@@ -43,7 +43,9 @@ wait_for() { # what, command…
 }
 
 docker network create "$name" >/dev/null
-start postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ring postgres:17-alpine
+# The test plays the load balancer, so the copies believe what it says about a caller's address.
+proxies=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}},{{end}}' "$name")
+start postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=ring postgres:18-alpine
 start s3 -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=ring-test -e initialBuckets=ring-test adobe/s3mock
 
 # Copied in, not mounted: the machine that runs Docker may not see this folder.
@@ -56,6 +58,7 @@ docker cp -q "$router" "$name-files:/test/router.rs"
 start stand-ins "${python[@]}" -v "$name:/test:ro" python:3.13-alpine python stand_ins.py
 
 settings=(
+  -e TRUSTED_PROXY_NETWORKS="${proxies%,}"
   -e DATABASE_URL="postgres://postgres:test@postgres:5432/ring"
   -e SILICON_ACCOUNTS_BACKEND_URL=http://stand-ins:8090
   -e SILICON_TING_BACKEND_URL=http://stand-ins:8091

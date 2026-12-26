@@ -110,6 +110,10 @@ pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Sessi
     report(RepresentativeStatus::Starting, None);
     tracing::info!(ringid = %params.ringid, silicon = %params.silicon.id, "representative starting");
     match serve(&supervisor, &params, &mut session).await {
+        Err(e) if e.is::<Replaced>() => {
+            tracing::info!(ringid = %params.ringid, silicon = %params.silicon.id, "another worker's representative took over");
+            return;
+        }
         // ring-server starts a representative again when the worker reconnects, as long as it
         // still counts it as running, so a worker restart must not end it for the whole call.
         Ok(()) if supervisor.shutdown.is_cancelled() => {
@@ -124,6 +128,18 @@ pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Sessi
     }
     tracing::info!(ringid = %params.ringid, silicon = %params.silicon.id, "representative ended");
 }
+
+/// Another worker joined the call as this silicon's representative.
+#[derive(Debug)]
+struct Replaced;
+
+impl std::fmt::Display for Replaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another worker took over")
+    }
+}
+
+impl std::error::Error for Replaced {}
 
 async fn serve(
     supervisor: &Supervisor,
@@ -714,6 +730,7 @@ impl Bridge {
                     match room::apply(&mut feeds, event, self.cameras) {
                         // ring-server ends the room with the call; call.closed follows.
                         Change::Ended => return Ok(()),
+                        Change::Replaced => return Err(Replaced.into()),
                         Change::Disconnected(reason) => bail!("disconnected from the LiveKit room ({reason})"),
                         // Someone's audio may have just arrived: speak to them at once.
                         Change::None | Change::Left(_) => self.stop_waiting(live, &voice, room, &feeds, &me).await,
