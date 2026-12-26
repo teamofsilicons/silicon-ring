@@ -1,5 +1,5 @@
 #!/bin/bash
-# Every required one-copy backend test of a finished image. Ends with 0 only if all of them ran and passed. Needs Docker and nothing else.
+# Every required backend test of a finished image. Ends with 0 only if all of them ran and passed. Needs Docker and nothing else.
 #
 #   deploy/pods/test.sh IMAGE
 #   CLIENT=ring-pod-call deploy/pods/test.sh IMAGE     with a test client that is built already

@@ -9,12 +9,16 @@ How Ring runs in pods that can start and stop at any time. The live service stil
 
 | Program | What it does | How many copies | How it stops |
 |---|---|---|---|
-| `ring-server` | API, realtime sockets, everything that is stored | one for now | within 25 seconds, and only then the new one starts; clients reconnect. Calls go on meanwhile |
+| `ring-server` | API, realtime sockets, everything that is stored | one to six; any copy answers any request | within 25 seconds; clients reconnect to another copy. Calls go on meanwhile |
 | `ring-media` | silicon representatives, recording, voicemail, speech-to-text | any number; each call belongs to one | takes no new calls and keeps the ones it has until they end |
 | LiveKit | sound and video between the people on a call | one per call server | the same |
 
-An update treats them differently: ring-server is replaced (`stop_first`), LiveKit and ring-media
-never are. Their new copies start beside the old ones, which keep their calls.
+An update starts new copies beside the old ones, for all three. An old ring-server hands everything
+over and ends; an old LiveKit or ring-media keeps its calls until they are over.
+
+LiveKit stays at one copy per call server. Sound and video go straight from people's devices to ports
+of that server, with fixed numbers, and two programs cannot have the same port. More copies need more
+call servers; they find each other through Valkey, and each call is on one of them.
 
 Records are in Postgres and audio is in S3. LiveKit's copies find each other through Valkey, which
 holds nothing Ring needs once no call is running.
@@ -38,20 +42,32 @@ holds nothing Ring needs once no call is running.
   running calls are compared with who LiveKit says is in their rooms, because whoever left meanwhile
   was reported to nobody. Somebody who is missing gets 30 more seconds and is asked for once more.
   When LiveKit does not answer, nothing happens.
+- **What each copy has in memory** is only its own sockets, and copies of something stored elsewhere,
+  such as Accounts' public keys. Whatever other copies must know too is in Postgres.
+- **A copy opens 5 connections to Postgres** (`RING_DATABASE_CONNECTIONS`), so 30 with six copies, and
+  twice that for a moment during an update.
 - **Postgres is reached directly.** `LISTEN` and the limits a connection starts with do not work
   through a pooler that shares connections between transactions, RDS Proxy included.
 
-### Not proven for several copies yet
+### Several copies
 
-ring-server is written for several copies at once, but it runs as one, and only these parts were
-tested with two copies on one database: refreshing the same sign-in, and timers and calls that two
-requests change at the same time. Before it runs as several copies, test with two real ones:
+Proven with real copies by `api-test/run.sh`, which every pull request runs:
 
-- events that reach a socket on the other copy, also those above 8000 bytes (`event_frames`)
-- a lost listening connection: the copy's sockets close with 1013
-- who is online after a copy was killed (at most about 20 seconds too long)
-- commands for a ring-media worker whose socket is on the other copy
-- an update with an old and a new version side by side
+| What happens | What people notice |
+|---|---|
+| Something changes on one copy | the sockets on every copy hear it, once and in the right order, also when it is longer than the 8000 bytes a notification holds |
+| A copy loses its listening connection | its sockets close with 1013 and connect again. The copy takes new ones after less than a second |
+| A copy is killed | its requests fail once. Its devices connect to another copy; one that does not still counts as online for up to 20 seconds |
+| A command is for a ring-media whose socket is on another copy | nothing; it arrives there |
+| The copy that holds ring-media's socket is killed | nothing; ring-media connects to another copy and gets what waited for it |
+| A timer is due, and the copy that set it is gone | nothing; another copy does it, once |
+| An update | no request fails, no message is lost or doubled, every socket closes once with 1013 |
+
+**During an update the old and the new version run side by side on one database.** `migrate` of the new
+one runs first, while the old one works. So a change of the database must not disturb the version before
+it: add columns and tables in one release, stop using the old ones, and remove them in the next. A
+column or table that the old version still reads or writes must stay as it is. `OLD_IMAGE=<the image that
+runs now> deploy/pods/api-test/run.sh IMAGE` tests an update from that image.
 
 ## ring-media
 
@@ -148,10 +164,10 @@ everything on to the old one.
 
 ## Testing
 
-`deploy/pods/test.sh IMAGE` runs the required one-copy backend tests against a finished image:
+`deploy/pods/test.sh IMAGE` runs the required backend tests against a finished image:
 
-- `api-test/run.sh` calls every address of the API with one copy of ring-server, and kills and stops
-  it in the middle of work.
+- `api-test/run.sh` calls every address of the API on two copies of ring-server in turn, kills and stops
+  both in the middle of work, lets single copies die, and updates them all (see "Several copies").
 - `move-test.sh` moves a made-up database of Ring 1.3.0 with every kind of record, starts the server
   on the copy and reads everything back through the API. `RING_SERVER` and `RING_MOVE_DATA` name two
   images, or two Linux programs, when there is no image with both.
@@ -159,8 +175,8 @@ everything on to the old one.
   ring-media, with read-only disks. It needs a test client (`pod-call/`), which it builds from this
   folder if it is not there. With `PARTS="hear update"` it runs only these parts. Most parts use a
   stand-in for ring-server, so that the test decides what the workers do; the part `server` uses
-  the real one. One copy is accepted for readiness, so this proof runs separately in the pod
-  workflow and does not block the required gate.
+  the real one. It takes long, so it runs separately in the pod workflow and does not block the
+  required gate.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
 `.github/workflows/pod.yml` does all of it when it is started by hand (Actions, Pod, Run workflow).

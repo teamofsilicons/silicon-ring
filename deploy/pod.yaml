@@ -1,12 +1,13 @@
 # What Ring needs to run in pods, in the format of our pod standard. The values for production live
 # in the infrastructure repo. How the three programs work together: deploy/pods/README.md.
 #
-# THE THREE PROGRAMS STOP DIFFERENTLY:
+# THE THREE PROGRAMS STOP DIFFERENTLY. In an update the new copies always start beside the old ones,
+# never stop_first. Then the old ones end:
 #
-#   ring-server          one copy. An update stops the old one first, then starts the new one. It
-#   (the main program)   gets 30 seconds. Apps connect again; calls go on without it meanwhile.
-#   livekit, media       never stop_first: the new copies start beside the old ones. The old ones
-#   (under `workers`)    get 18000 seconds, because people are talking on them.
+#   ring-server          within 30 seconds. Apps and ring-media connect again to another copy.
+#   (the main program)
+#   livekit, media       after up to 18000 seconds, because people are talking on them.
+#   (under `workers`)
 #
 # So `update`, `scale` and `stop_seconds` at the top level are only ring-server's, and each worker
 # has its own.
@@ -186,8 +187,8 @@ practice_stand_ins:
 calls: [accounts, ting]
 
 # From here on: ring-server only.
-update: stop_first                        # ring-server only. Never two copies of it at the same time
-scale: { min: 1, max: 1 }                 # ring-server only
+update: start_first                       # ring-server only
+scale: { min: 1, max: 6 }                 # ring-server only. Each opens 5 connections to Postgres
 stop_seconds: 30                          # ring-server only
 size: { cpu: 100m, memory: 128Mi, memory_limit: 256Mi, tmp: 16Mi }
 live_connections: true                    # apps keep a WebSocket open

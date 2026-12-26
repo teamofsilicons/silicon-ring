@@ -180,7 +180,7 @@ jobs:
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         run: CLIENT=ring-pod-call deploy/pods/test.sh ring
 
-      # One copy is the readiness gate. Keep the real UDP call proof visible while it catches up.
+      # Not part of the required gate, because it takes long.
       - name: Calls on two copies (follow-up)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         continue-on-error: true
