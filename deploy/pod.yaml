@@ -46,6 +46,8 @@ needs:
       # goes into the archive class after a day, playback/ expires after a day. No other prefix may
       # be archived, and pieces/, voicemail/ and kept/ must never expire: a piece can be the only
       # copy of what was said.
+  aws:
+    - "s3:RestoreObject"                  # ring-server brings a recording back from the archive
   udp: ["7882-7892", 3478]                # LiveKit: sound and video, and TURN
   tcp: [7881]                             # LiveKit: sound and video where UDP is blocked
   # These go straight from people's devices to the server that has their call, not through the load
