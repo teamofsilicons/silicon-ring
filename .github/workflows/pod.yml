@@ -187,7 +187,7 @@ jobs:
       # Not part of the required gate, because it takes long.
       - name: Calls on two copies (follow-up)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name == 'push' }}  # started by hand, a failure shows
         timeout-minutes: 50
         env:
           PARTS: ${{ inputs.parts }}

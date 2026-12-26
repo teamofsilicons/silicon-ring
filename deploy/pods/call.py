@@ -20,6 +20,7 @@ def tell(line):
 
 
 def start():
+    Person.number = time.time_ns()  # a sign-in code works once, and a run starts several calls
     ada, bob, eve = (Person(f"c:{name}", "phone", "ios") for name in ("ada", "bob", "eve"))
     made = ring("POST", "/v1/calls", ada, {"to": "c:bob"})
     ringid = made.json["call"]["ringid"]
