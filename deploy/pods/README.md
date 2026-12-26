@@ -33,14 +33,114 @@ holds nothing Ring needs once no call is running.
 
 ## ring-media
 
-- Each copy opens one socket to a ring-server copy and says who it is (`worker_id`). ring-server
-  stores which worker has which call, and passes a command to the ring-server copy that holds that
-  worker's socket.
+- Each copy opens one socket to a ring-server copy and says who it is (`worker_id`, new for every
+  process). ring-server stores which worker has which call, and passes a command to the ring-server
+  copy that holds that worker's socket.
 - When a worker stops answering, its calls go to another worker, which joins the running call.
-- The recording goes to S3 in pieces while the call runs, so a worker that dies loses seconds.
+  LiveKit lets nobody be in a call twice, so an old worker that still lives is put out and leaves
+  without a word.
+- **Results are confirmed.** ring-media follows each one with a ping, and sends again on the next
+  connection what was never answered. So ring-server can hear the same thing twice.
+- **On SIGTERM** `/readyz` says 503 and ring-server hears `draining`. The worker takes no new calls,
+  still obeys commands for the ones it has, and ends with the last of them. After
+  `RING_MEDIA_DRAIN_SECONDS` (default 17,700, five minutes less than the pod's 18,000) it leaves its
+  calls to another worker.
+- `/healthz` and `/readyz` are on port 8080. Ready means: connected to ring-server and not stopping.
+- **On its disk** are only scratch files of a single task, in `/tmp/ring-media`: a voicemail until it
+  is stored, and audio that is being converted. A WAV is 345 MB for an hour of call, and one is made
+  at a time.
+
+### Recordings
+
+The recorder mixes everybody into one track and compresses it while the call runs. Every four seconds
+or so it stores a piece under `pieces/<call>/`. The newest 23 seconds wait in memory first, because
+the start of somebody's first sentence can arrive late and is then mixed in where it belongs.
+
+When the call is over, the pieces become one file, `calls/<call>.m4a`, the same kind of file as
+before. They are deleted only after S3 has confirmed its checksum. The file's metadata says which
+pieces are in it, and it is only written if nobody wrote it meanwhile, so it does no harm when two
+workers do this, or one does it twice.
+
+| What happens | What is lost |
+|---|---|
+| A worker dies during a call | less than 30 seconds; the next worker adds its pieces after the old ones |
+| A worker dies after the call, before the file is ready | nothing; ring-server sends `recorder.start` with an empty token, and any worker makes the file |
+| S3 is away, or rights are missing | nothing while the worker runs: it keeps the compressed audio (11 MB an hour) and goes on trying |
+| LiveKit is away for a moment | what was said meanwhile; the recorder joins again |
+
+A voicemail is short and is stored when it is complete. If its worker dies before that, it is lost,
+as today.
+
+### What is in the bucket
+
+`deploy/pod.yaml` lists which program reads, writes, lists and deletes what. Three things matter for
+whoever sets up the bucket:
+
+- **`pieces/` must never expire or be archived.** A piece can be the only copy of what was said.
+  `greetings/`, `voicemail/` and `kept/` must not be archived either.
+- `calls/` goes into the archive class after a day and `playback/` expires after a day, as today.
+- All programs need `s3:ListBucket` on the whole bucket, without a condition on the prefix. Without
+  it, a file that is not there looks like a missing right.
+
+Greetings are kept under the digest of their voice and text, so every worker finds them. Those that
+nobody used for 30 days are deleted by the workers themselves.
 
 ## Calls
 
 A device gets LiveKit's address and a token from ring-server and connects to `/rtc` on the backend's
 address. Any LiveKit copy takes that connection and passes it to the copy that has the call. Sound and
 video then go straight to that copy's machine, on 7882-7892/udp, 3478/udp (TURN) or 7881/tcp.
+
+- `deploy/pods/livekit.yaml` is in the image. What differs from place to place comes from the
+  environment; the file lists the names.
+- **The call servers** are a small group of their own, with public addresses. Each runs one LiveKit
+  copy on the host's network, and ring-media beside it. One server is normal, two during an update.
+- LiveKit tells each device its own public address for TURN (`turn:<address>:3478`), not a name. So
+  the load balancer never sees UDP.
+- ring-media reaches LiveKit over its private address, also when the call is on another call server.
+- LiveKit sends its webhooks to `http://ring:8081/internal/livekit/webhook`, so ring-server needs to
+  be found as `ring` inside the cluster.
+
+### An update
+
+New copies start beside the old ones and take every new call. The old ones get SIGTERM, keep their
+calls and end with the last one, after five hours at the latest. Nobody has to wait for that.
+
+## Testing
+
+`deploy/pods/test.sh IMAGE` runs everything against a finished image:
+
+- `two-copies.sh` holds real calls on two copies of LiveKit and ring-media, with read-only disks. It
+  needs a test client (`pod-call/`), which it builds from this folder if it is not there. With
+  `PARTS="hear update"` it runs only these parts.
+- `api-test/run.sh` calls every address of the API against two copies of ring-server.
+
+`test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
+`.github/workflows/pod.yml` does all of it for the branch `next/pods`.
+
+## Moving today's data
+
+`ring-move-data` copies the SQLite database into Postgres and the audio that is still on the server
+into S3. It opens the old data read-only and never changes it.
+
+1. Stop the old ring-server, so that nothing is written after the copy.
+2. `ring-server migrate` with the new `DATABASE_URL`.
+3. `ring-move-data --from ring.sqlite3` with a backup of the old database, or with the file itself
+   and its `-wal` next to it. It copies in one transaction, so either everything is there or
+   nothing, then compares every row's checksum and stops at the first difference. It can run again:
+   rows that are there already stay as they are, and different ones are an error.
+4. `ring-move-data --media-dir <folder>` for the audio the old ring-media could not store. It goes to
+   `kept/` in the bucket. Only this needs S3.
+
+- In the image it is `/ring-move-data`. `--check-only` compares and copies nothing.
+- It works on a private copy of the database in the temporary folder, so there must be as much room
+  there as the database is large. Only a SIGKILL leaves that copy behind.
+- It never prints what is in a row, only its table and key.
+
+## What surprises people
+
+- **A lost LiveKit copy** is noticed by devices within seconds, but the call's state was in it.
+- LiveKit's port 7880 answers "Not Ready" at `/` while Valkey is away, although its calls go on. A
+  health check on that address would end them.
+- LiveKit prefers the copy a call is already on, even one that is stopping. So somebody who joins an
+  old call during an update still lands in the right one.
