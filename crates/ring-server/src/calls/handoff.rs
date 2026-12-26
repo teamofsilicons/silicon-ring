@@ -207,9 +207,15 @@ mod tests {
             "INSERT INTO calls (ringid, state, created_by, created_at) VALUES ('ring_1', 'active', 'one', 1)"
         )
         .unwrap();
-        put(c, "one", &offer("ring_1", "dev_b", 60_000)).await.unwrap();
-        put(c, "two", &offer("ring_1", "dev_c", 60_000)).await.unwrap();
-        put(c, "one", &offer("ring_1", "dev_d", 60_000)).await.unwrap();
+        put(c, "one", &offer("ring_1", "dev_b", 60_000))
+            .await
+            .unwrap();
+        put(c, "two", &offer("ring_1", "dev_c", 60_000))
+            .await
+            .unwrap();
+        put(c, "one", &offer("ring_1", "dev_d", 60_000))
+            .await
+            .unwrap();
         assert!(to_device(c, "one", "dev_b").await.unwrap().is_empty());
         assert_eq!(to_device(c, "one", "dev_d").await.unwrap().len(), 1);
         assert!(to_device(c, "two", "dev_d").await.unwrap().is_empty());

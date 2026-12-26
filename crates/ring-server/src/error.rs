@@ -195,7 +195,7 @@ impl From<sqlx::Error> for ApiError {
             .unwrap_or_default();
         match &*code {
             // The two things Postgres refuses that came from the request itself.
-            "22021" => return ApiError::invalid("Text must not contain NUL characters."),
+            "22021" | "22P05" => return ApiError::invalid("Text must not contain NUL characters."),
             "54000" => return ApiError::invalid("A value in this request is too long."),
             _ => {}
         }
@@ -208,7 +208,9 @@ impl From<sqlx::Error> for ApiError {
                 | sqlx::Error::PoolTimedOut
                 | sqlx::Error::PoolClosed
                 | sqlx::Error::WorkerCrashed
-        ) || ["08", "53", "57"].iter().any(|class| code.starts_with(class))
+        ) || ["08", "53", "57"]
+            .iter()
+            .any(|class| code.starts_with(class))
             || matches!(&*code, "40001" | "40P01" | "55P03" | "25P03");
         if away {
             tracing::warn!(%error, "the database did not answer in time");

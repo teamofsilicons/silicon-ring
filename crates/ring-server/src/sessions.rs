@@ -376,9 +376,10 @@ fn exchange_error(e: &silicon_accounts_client::Error, slt: bool) -> ApiError {
 }
 
 async fn rate_limit_auth(app: &App, headers: &HeaderMap, peer: Peer) -> ApiResult<()> {
-    let ip = client_ip(headers, peer.0, app.config.trusted_proxies)
-        .map(|ip| ip.to_string())
-        .unwrap_or_default();
+    // Without an address of their own, people would use up each other's attempts.
+    let Some(ip) = client_ip(headers, peer.0, &app.config.trusted_proxies) else {
+        return Ok(());
+    };
     ratelimit::check(app, &format!("auth:{ip}"), 30, Duration::from_secs(60)).await
 }
 
@@ -748,7 +749,11 @@ pub async fn revoke_session(
         now_ms(),
         reason
     )?;
-    exec!(tx, "DELETE FROM push_tokens WHERE device_id = $1", device_id)?;
+    exec!(
+        tx,
+        "DELETE FROM push_tokens WHERE device_id = $1",
+        device_id
+    )?;
     events::revoke_device(&mut tx, device_id).await?;
     tx.commit().await?;
     tracing::info!(device_id, reason, "session revoked");

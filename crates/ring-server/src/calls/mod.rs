@@ -11,7 +11,7 @@ use ring_proto::internal::{RosterMember, ToMedia};
 use ring_proto::{
     Account, AccountKind, Call, CallState, DeviceRef, Direction, EndReason, Event, Invitation,
     InvitationState, Participant, ParticipantState, RecordingStatus, RecordingSummary,
-    RepresentativeInfo, RepresentativeStatus, RingingStoppedReason, TranscriptEntry,
+    RepresentativeInfo, RepresentativeStatus, RingingStoppedReason, TranscriptEntry, Voicemail,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -313,7 +313,7 @@ impl From<StoredInvitation> for InvitationRow {
 /// starts with this, so nothing it decides on can change under it, on any copy.
 pub async fn lock(tx: &mut Tx, ringid: &str) -> Result<Option<CallData>> {
     let found: Option<i32> = maybe!(
-        *tx,
+        tx,
         "SELECT 1 FROM calls WHERE ringid = $1 FOR UPDATE",
         ringid
     )?;
@@ -353,20 +353,19 @@ pub async fn load_many(conn: &mut Conn, ringids: &[&str]) -> Result<Vec<CallData
            call_uuid, hidden FROM invitations WHERE ringid = ANY($1) ORDER BY created_at, invitation_id",
         ringids
     )?;
-    let uuids: Vec<&str> = calls
-        .iter()
-        .map(|c| c.created_by.as_str())
-        .chain(
-            participants.iter().flat_map(|p| {
+    let uuids: Vec<&str> =
+        calls
+            .iter()
+            .map(|c| c.created_by.as_str())
+            .chain(participants.iter().flat_map(|p| {
                 std::iter::once(p.account_uuid.as_str()).chain(p.invited_by.as_deref())
-            }),
-        )
-        .chain(
-            invitations
-                .iter()
-                .flat_map(|i| [i.from_uuid.as_str(), i.to_uuid.as_str()]),
-        )
-        .collect();
+            }))
+            .chain(
+                invitations
+                    .iter()
+                    .flat_map(|i| [i.from_uuid.as_str(), i.to_uuid.as_str()]),
+            )
+            .collect();
     let accounts = accounts::load_with_deletion(conn, &uuids).await?;
     let on: Vec<&str> = participants
         .iter()
@@ -419,7 +418,11 @@ pub async fn load_many(conn: &mut Conn, ringids: &[&str]) -> Result<Vec<CallData
             }
             data.accounts.insert(uuid.to_string(), account);
         }
-        for device_id in data.participants.iter().filter_map(|p| p.device_id.as_ref()) {
+        for device_id in data
+            .participants
+            .iter()
+            .filter_map(|p| p.device_id.as_ref())
+        {
             if let Some(device) = devices.get(device_id) {
                 data.devices.insert(device_id.clone(), device.clone());
             }
@@ -590,6 +593,8 @@ pub struct Effects {
     pub media: Vec<ToMedia>,
     pub delete_room: bool,
     pub schedule_expiry: Vec<InvitationRow>,
+    /// A voicemail that was just left.
+    pub voicemail: Option<String>,
 }
 
 impl Effects {
@@ -613,14 +618,24 @@ impl Effects {
         let data = load(&mut tx, ringid)
             .await?
             .ok_or_else(ApiError::internal)?;
-        self.write(&mut tx, &data).await?;
-        tx.commit().await?;
-        self.push(app, &data);
-        Ok(data)
+        let voicemail = self.write(&mut tx, &data).await?;
+        // On its own task: a caller that hangs up right now must not keep the pushes from going out.
+        let app2 = app.clone();
+        let committed = app.tasks.spawn(async move {
+            tx.commit().await?;
+            self.push(&app2, &data);
+            if let Some(voicemail) = voicemail {
+                crate::push::voicemail(&app2, &voicemail);
+            }
+            Ok::<_, ApiError>(data)
+        });
+        committed
+            .await
+            .unwrap_or_else(|_| Err(ApiError::internal()))
     }
 
-    /// Everything that is stored or sent with the transaction.
-    async fn write(&self, tx: &mut Tx, data: &CallData) -> Result<()> {
+    /// Everything that is stored or sent with the transaction. Returns a voicemail to push.
+    async fn write(&self, tx: &mut Tx, data: &CallData) -> Result<Option<Voicemail>> {
         let ringid = data.call.ringid.as_str();
         for (entry, owner) in &self.entries {
             let to = entry_recipients(data, owner.as_deref(), entry.at.millis());
@@ -630,6 +645,9 @@ impl Effects {
                 entry: entry.clone(),
             };
             events::send_frame(tx, &to, &frame(&event)).await?;
+        }
+        if !self.entries.is_empty() {
+            crate::transcript::schedule_batch(tx, data).await?;
         }
         for inv in self.rung(data) {
             let event = Event::CallIncoming {
@@ -668,7 +686,10 @@ impl Effects {
             )
             .await?;
         }
-        Ok(())
+        match &self.voicemail {
+            Some(id) => crate::voicemail::announce(tx, id, true).await,
+            None => Ok(None),
+        }
     }
 
     /// Invitations to ring for: only those still ringing, and never one from someone the invitee

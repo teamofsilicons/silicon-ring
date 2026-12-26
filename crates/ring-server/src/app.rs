@@ -44,3 +44,39 @@ pub struct App {
     /// stops waits for it.
     pub tasks: TaskTracker,
 }
+
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    /// A copy of the server on this database, with made-up settings and no other service to reach.
+    /// Several on one database are several copies.
+    pub async fn app(db: Db) -> AppState {
+        with(db, |_| {}).await
+    }
+
+    /// `app`, with its settings changed first.
+    pub async fn with(db: Db, change: impl FnOnce(&mut Config)) -> AppState {
+        let mut config = Config::for_tests();
+        change(&mut config);
+        Arc::new(App {
+            copy_id: crate::util::new_id("copy_"),
+            db,
+            sealer: Sealer::new(&config.encryption_key),
+            accounts: Accounts::new(&config).expect("Accounts"),
+            hub: Hub::default(),
+            media: MediaLinks::default(),
+            livekit: LiveKit::new(&config),
+            push: Push::new(&config).expect("push"),
+            ting: Ting::new(&config.ting_url),
+            s3: None,
+            conversions: Default::default(),
+            timers: Timers::default(),
+            interfaces: InterfaceTokens::default(),
+            stopping: CancellationToken::new(),
+            stopping_done: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+            config,
+        })
+    }
+}

@@ -33,12 +33,17 @@ const LIMITS: [(&str, &str); 3] = [
     ("idle_in_transaction_session_timeout", "30s"),
 ];
 
+/// Lets the macros below take a connection and a transaction alike.
+pub fn on(conn: &mut Conn) -> &mut Conn {
+    conn
+}
+
 /// `exec!(conn, "UPDATE … WHERE id = $1", id).await`-style statements, awaited inside. Returns how
 /// many rows changed.
 macro_rules! exec {
     ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
         sqlx::query($sql)$(.bind($value))*
-            .execute(&mut *$conn)
+            .execute($crate::db::on(&mut *$conn))
             .await
             .map(|done| done.rows_affected())
     };
@@ -47,35 +52,35 @@ macro_rules! exec {
 /// The one row of a query, if there is one, as a tuple or a `FromRow` type.
 macro_rules! row {
     ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
-        sqlx::query_as($sql)$(.bind($value))*.fetch_optional(&mut *$conn).await
+        sqlx::query_as($sql)$(.bind($value))*.fetch_optional($crate::db::on(&mut *$conn)).await
     };
 }
 
 /// Every row of a query.
 macro_rules! rows {
     ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
-        sqlx::query_as($sql)$(.bind($value))*.fetch_all(&mut *$conn).await
+        sqlx::query_as($sql)$(.bind($value))*.fetch_all($crate::db::on(&mut *$conn)).await
     };
 }
 
 /// The one value of a query that always has a row.
 macro_rules! value {
     ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
-        sqlx::query_scalar($sql)$(.bind($value))*.fetch_one(&mut *$conn).await
+        sqlx::query_scalar($sql)$(.bind($value))*.fetch_one($crate::db::on(&mut *$conn)).await
     };
 }
 
 /// The one value of a query, if it has a row.
 macro_rules! maybe {
     ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
-        sqlx::query_scalar($sql)$(.bind($value))*.fetch_optional(&mut *$conn).await
+        sqlx::query_scalar($sql)$(.bind($value))*.fetch_optional($crate::db::on(&mut *$conn)).await
     };
 }
 
 /// One value of every row.
 macro_rules! values {
     ($conn:expr, $sql:expr $(, $value:expr)* $(,)?) => {
-        sqlx::query_scalar($sql)$(.bind($value))*.fetch_all(&mut *$conn).await
+        sqlx::query_scalar($sql)$(.bind($value))*.fetch_all($crate::db::on(&mut *$conn)).await
     };
 }
 
@@ -145,8 +150,10 @@ impl Db {
     /// Whether Postgres answers and `migrate` of this version (or a later one) has run.
     pub async fn ready(&self) -> Result<bool> {
         let mut conn = self.conn().await?;
-        let applied: Option<i64> =
-            value!(conn, "SELECT max(version) FROM _sqlx_migrations WHERE success")?;
+        let applied: Option<i64> = value!(
+            conn,
+            "SELECT max(version) FROM _sqlx_migrations WHERE success"
+        )?;
         let newest = MIGRATIONS.iter().map(|m| m.version).max();
         Ok(applied >= newest)
     }
@@ -226,7 +233,9 @@ pub mod testing {
         /// Removes the database. A failed test leaves it to the container's end.
         pub async fn remove(self) {
             self.db.close().await;
-            let pool = PgPool::connect(&self.admin).await.expect("the test Postgres");
+            let pool = PgPool::connect(&self.admin)
+                .await
+                .expect("the test Postgres");
             let drop = format!("DROP DATABASE {} WITH (FORCE)", self.name);
             let _ = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&pool).await;
             pool.close().await;

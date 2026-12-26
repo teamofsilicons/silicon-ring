@@ -206,7 +206,11 @@ pub async fn ws(
 async fn check_live(app: &AppState, device_id: &str, uuid: &str) -> bool {
     match accounts::session_liveness(app, device_id, uuid).await {
         Liveness::Inactive => {
-            crate::sessions::revoke_session(app, device_id, "signed_out", false).await;
+            let ended = crate::sessions::revoke_session(app, device_id, "signed_out", false).await;
+            if let Err(error) = ended {
+                // Accounts says the same again when the device comes back.
+                tracing::warn!(error = error.message, "could not end a session");
+            }
             false
         }
         Liveness::Active | Liveness::Unknown => true,
@@ -242,7 +246,11 @@ async fn disconnected(
     device_id: &str,
 ) -> db::Result<()> {
     let mut tx = app.db.begin().await?;
-    let removed = exec!(tx, "DELETE FROM open_sockets WHERE socket_id = $1", socket_id)?;
+    let removed = exec!(
+        tx,
+        "DELETE FROM open_sockets WHERE socket_id = $1",
+        socket_id
+    )?;
     let online: bool = value!(
         tx,
         "SELECT EXISTS (SELECT 1 FROM open_sockets WHERE device_id = $1)",
@@ -373,11 +381,7 @@ fn is_ping(text: &str) -> bool {
 }
 
 /// Tells the account's devices about one of them (online, name, …), as it is in this transaction.
-pub async fn announce_device(
-    conn: &mut Conn,
-    uuid: &str,
-    device_id: &str,
-) -> db::Result<()> {
+pub async fn announce_device(conn: &mut Conn, uuid: &str, device_id: &str) -> db::Result<()> {
     let Some(row) = crate::sessions::by_device(conn, device_id).await? else {
         return Ok(());
     };

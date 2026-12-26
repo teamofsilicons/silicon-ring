@@ -11,8 +11,9 @@ const BEAT_EVERY: Duration = Duration::from_secs(5);
 /// A copy not heard from for this long is gone: its sockets count as closed.
 const GONE_MS: i64 = 15_000;
 /// Beats in a row before this copy may say another one is gone. After Postgres was away for a while
-/// everybody looks gone, until they had the time to say otherwise.
-const SURE_AFTER: u32 = 4;
+/// everybody looks gone, until they had the time to say otherwise. The same holds for ring-media after
+/// this server was away: it tries to connect every 10 seconds.
+const SURE_AFTER: u32 = 6;
 
 /// Beats until the server stops. The first beat makes this copy known, which its sockets need.
 pub async fn worker(app: AppState) {
@@ -55,8 +56,8 @@ pub async fn worker(app: AppState) {
             if let Err(error) = clear_up(&app).await {
                 tracing::warn!(%error, "could not clear up after a copy that is gone");
             }
-            crate::media::replace_gone_workers(&app).await;
         }
+        crate::media::tend(&app, in_a_row >= SURE_AFTER).await;
     }
 }
 
@@ -120,7 +121,11 @@ async fn remove(conn: &mut Conn, copy_id: &str) -> Result<()> {
         "DELETE FROM open_sockets WHERE copy_id = $1 RETURNING account_uuid, device_id",
         copy_id
     )?;
-    exec!(conn, "DELETE FROM server_copies WHERE copy_id = $1", copy_id)?;
+    exec!(
+        conn,
+        "DELETE FROM server_copies WHERE copy_id = $1",
+        copy_id
+    )?;
     let devices: HashSet<_> = devices.into_iter().collect();
     for (uuid, device_id) in devices {
         crate::realtime::announce_device(conn, &uuid, &device_id).await?;

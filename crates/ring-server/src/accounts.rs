@@ -517,7 +517,10 @@ pub async fn session_liveness(app: &AppState, device_id: &str, uuid: &str) -> Li
     match held_liveness(app, device_id, uuid).await {
         Ok(liveness) => liveness,
         Err(error) => {
-            tracing::warn!(error = error.message, "could not check a session; keeping it");
+            tracing::warn!(
+                error = error.message,
+                "could not check a session; keeping it"
+            );
             Liveness::Unknown
         }
     }
@@ -644,7 +647,9 @@ pub async fn fresh_access_token(app: &AppState, device_id: &str) -> ApiResult<Se
         lease.release().await;
         result
     });
-    refreshed.await.unwrap_or_else(|_| Err(ApiError::internal()))
+    refreshed
+        .await
+        .unwrap_or_else(|_| Err(ApiError::internal()))
 }
 
 /// Refreshes the device's sign-in. The caller has the device's lease.
@@ -681,7 +686,9 @@ async fn refresh_held(app: &AppState, device_id: &str) -> ApiResult<Secret> {
             // Accounts has passed on the next token already. Whoever got it may have stored it by now.
             // If not, nothing can bring it back, but the sign-in itself may live on; the person decides
             // when to sign in again.
-            code @ ("refresh_superseded" | "refresh_result_unavailable" | "idempotency_key_reused") => {
+            code @ ("refresh_superseded"
+            | "refresh_result_unavailable"
+            | "idempotency_key_reused") => {
                 let now = HeldToken::read(app, device_id).await?;
                 if tries < REFRESH_TRIES && now.is_some_and(|now| now.sealed != held.sealed) {
                     continue;

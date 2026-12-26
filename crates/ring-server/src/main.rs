@@ -4,14 +4,18 @@ mod accounts;
 mod app;
 mod blocks;
 mod calls;
+mod cleanup;
 mod config;
+mod copies;
 mod db;
 mod deletion;
 mod error;
+mod events;
 mod extract;
 mod hooks;
 mod idempotency;
 mod interface;
+mod leases;
 mod livekit;
 mod media;
 mod push;
@@ -22,6 +26,7 @@ mod router;
 mod s3;
 mod sessions;
 mod settings;
+mod timers;
 mod ting;
 mod transcript;
 mod util;
@@ -33,130 +38,208 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tracing_subscriber::EnvFilter;
 
-use crate::app::App;
-use crate::config::Config;
+use crate::app::{App, AppState};
+use crate::config::{Config, ConfigError};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "ring-server: the Silicon Ring control plane
 
-Usage: ring-server [--version | --help]
+Usage: ring-server [serve | migrate | --version | --help]
 
-Configuration comes from the environment (SILICON_RING_BACKEND_URL, SILICON_RING_URL,
-SILICON_ACCOUNTS_BACKEND_URL, SILICON_TING_BACKEND_URL, RING_BIND, RING_DATA_DIR,
-RING_ENCRYPTION_KEY, RING_ACCOUNTS_*, RING_LIVEKIT_*, RING_MEDIA_SECRET, RING_APNS_*, RING_FCM_*,
-RING_VAPID_*, RING_S3_*, AWS_REGION, RUST_LOG).";
+  serve     Answers requests (the default). It never changes the database's tables.
+  migrate   Brings the database up to this version, then ends. Run it before `serve`.
+
+Settings come from the environment; .env.example in the repository lists them all. `migrate` needs
+only DATABASE_URL and SILICON_ACCOUNTS_BACKEND_URL.";
+
+/// How long this copy goes on taking requests after it was told to stop, until nobody sends it any.
+const DRAIN: Duration = Duration::from_secs(5);
+/// How long each of the next steps may take: the sockets, the requests, the work after them, and the
+/// goodbye. Everything together stays below 25 seconds.
+const CLOSE_SOCKETS: Duration = Duration::from_secs(2);
+const FINISH_REQUESTS: Duration = Duration::from_secs(8);
+const FINISH_TASKS: Duration = Duration::from_secs(5);
+const LEAVE: Duration = Duration::from_secs(2);
+
+type Outcome = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 fn main() {
-    if let Some(arg) = std::env::args().nth(1) {
-        match arg.as_str() {
-            "--version" | "-V" => {
-                println!("ring-server {VERSION}");
-                return;
-            }
-            "--help" | "-h" => {
-                println!("{USAGE}");
-                return;
-            }
-            other => {
-                eprintln!("ring-server: unknown argument {other:?}\n\n{USAGE}");
-                std::process::exit(2);
-            }
+    let command = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
+    let result = match command.as_str() {
+        "serve" => start(|| Ok(serve(Config::from_env()?))),
+        "migrate" => start(|| Ok(migrate(config::database_url()?, config::accounts_url()?))),
+        "--version" | "-V" => {
+            println!("ring-server {VERSION}");
+            return;
         }
-    }
-    // aws-config logs the loaded credentials (access key id included) at info; keep that out.
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info"))
-        .add_directive("aws_config=warn".parse().expect("static directive"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-    let config = match Config::from_env() {
-        Ok(config) => config,
-        Err(error) => {
-            eprintln!("ring-server: {error}");
+        "--help" | "-h" => {
+            println!("{USAGE}");
+            return;
+        }
+        other => {
+            eprintln!("ring-server: unknown argument {other:?}\n\n{USAGE}");
             std::process::exit(2);
         }
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-    if let Err(error) = runtime.block_on(run(config)) {
-        eprintln!("ring-server: {error}");
+    if let Err(error) = result {
+        tracing::error!(%error, "ring-server ended");
         std::process::exit(1);
     }
 }
 
-async fn run(config: Config) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let db = db::Db::open(&config.data_dir)?;
-    db.with(|c| sessions::bind_to_accounts(c, &config.accounts_url))?;
-    let accounts = accounts::Accounts::new(&config)?;
-    let push = push::Push::new(&config).map_err(|e| format!("push configuration: {e}"))?;
+/// Sets up logs and threads, and runs what `prepare` makes of the settings.
+fn start<F: Future<Output = Outcome>>(prepare: impl FnOnce() -> Result<F, ConfigError>) -> Outcome {
+    let settings = || {
+        let threads = config::worker_threads()?;
+        log(config::readable_logs()?);
+        Ok::<_, ConfigError>((threads, prepare()?))
+    };
+    let (threads, run) = settings().unwrap_or_else(|error| {
+        eprintln!("ring-server: {error}");
+        std::process::exit(2);
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
+        .enable_all()
+        .build()?;
+    runtime.block_on(run)
+}
+
+/// Logs to stdout, a line of JSON each.
+fn log(readable: bool) {
+    // aws-config logs the loaded credentials (access key id included) at info; keep that out.
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info"))
+        .add_directive("aws_config=warn".parse().expect("static directive"));
+    let logs = tracing_subscriber::fmt().with_env_filter(filter);
+    if readable {
+        logs.init();
+    } else {
+        logs.json().flatten_event(true).init();
+    }
+}
+
+async fn migrate(database_url: String, accounts_url: String) -> Outcome {
+    let db = db::Db::new(&database_url, 2)?;
+    db.migrate().await?;
+    let mut conn = db.conn().await?;
+    sessions::bind_to_accounts(&mut conn, &accounts_url).await?;
+    tracing::info!(version = VERSION, "the database is up to date");
+    Ok(())
+}
+
+async fn new_app(config: Config) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
     let s3 = match &config.s3_bucket {
         Some(bucket) => Some(s3::S3::new(bucket, &config.aws_region).await),
         None => None,
     };
-    let app = Arc::new(App {
+    Ok(Arc::new(App {
+        copy_id: util::new_id("copy_"),
+        db: db::Db::new(&config.database_url, config.database_connections)?,
         sealer: util::Sealer::new(&config.encryption_key),
-        livekit: livekit::LiveKit::new(&config),
-        ting: ting::Ting::new(&config.ting_url),
+        accounts: accounts::Accounts::new(&config)?,
         hub: realtime::Hub::default(),
-        media: media::MediaLink::default(),
-        call_locks: app::KeyedLocks::default(),
-        timers: app::Timers::default(),
-        limiter: ratelimit::RateLimiter::default(),
-        interfaces: interface::InterfaceTokens::default(),
-        offers: calls::handoff::Offers::default(),
-        accounts,
-        push,
+        media: media::MediaLinks::default(),
+        livekit: livekit::LiveKit::new(&config),
+        push: push::Push::new(&config).map_err(|e| format!("push configuration: {e}"))?,
+        ting: ting::Ting::new(&config.ting_url),
         s3,
         conversions: recordings::Conversions::default(),
-        db,
+        timers: timers::Timers::default(),
+        interfaces: interface::InterfaceTokens::default(),
+        stopping: CancellationToken::new(),
+        stopping_done: CancellationToken::new(),
+        tasks: TaskTracker::new(),
         config,
-    });
+    }))
+}
+
+async fn serve(config: Config) -> Outcome {
+    let app = new_app(config).await?;
     tracing::info!(
         version = VERSION,
-        push = app.push.summary().as_str(),
+        copy_id = app.copy_id,
+        push = app.push.summary(),
         s3 = app.s3.is_some(),
         accounts_webhook = app.config.accounts_webhook_secret.is_some(),
         "starting ring-server"
     );
+    let public = TcpListener::bind(app.config.bind).await?;
+    let internal = TcpListener::bind(app.config.internal_bind).await?;
+    tracing::info!(bind = %app.config.bind, internal_bind = %app.config.internal_bind, "listening");
 
-    calls::engine::end_leftover_calls(&app).await;
-    voicemail::resume_synthesis(&app);
-    tokio::spawn(ting::worker(app.clone()));
-    tokio::spawn(transcript::batch_worker(app.clone()));
-    tokio::spawn(cleanup(app.clone()));
-    tokio::spawn(deletion::worker(app.clone()));
-    tokio::spawn(recordings::restore_worker(app.clone()));
-    tokio::spawn(recordings::compress_originals(app.clone()));
+    tokio::spawn(events::listen(app.clone()));
+    tokio::spawn(copies::worker(app.clone()));
+    let work = [
+        tokio::spawn(timers::worker(app.clone())),
+        tokio::spawn(ting::worker(app.clone())),
+    ];
 
-    let listener = tokio::net::TcpListener::bind(app.config.bind).await?;
-    tracing::info!(bind = %app.config.bind, "listening");
-    let router = router::build(app.clone());
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let server = axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
+    // Cancelled when no new connections are taken any more.
+    let closed = CancellationToken::new();
+    let public = axum::serve(
+        public,
+        router::build(app.clone()).into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async move {
-        shutdown().await;
-        let _ = stop_tx.send(true);
-    });
-    // Open WebSockets would hold a graceful shutdown forever; give them a few seconds.
-    let mut stopping = stop_rx.clone();
+    .with_graceful_shutdown(closed.clone().cancelled_owned());
+    let internal = axum::serve(internal, router::internal(app.clone()))
+        .with_graceful_shutdown(closed.clone().cancelled_owned());
+    let mut servers = tokio::spawn(async move { tokio::try_join!(public, internal) });
+
     tokio::select! {
-        result = server => result?,
-        _ = async {
-            let _ = stopping.wait_for(|s| *s).await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        } => {}
+        ended = &mut servers => {
+            ended??;
+            return Err("the server stopped listening".into());
+        }
+        _ = shutdown() => {}
     }
-    // Tell open WebSockets to reconnect (1013) and let them say so before the process exits.
-    app.hub.shut_down(Duration::from_secs(2)).await;
-    tracing::info!("stopped");
+    stop(&app, closed, servers, work).await;
     Ok(())
+}
+
+/// Hands this copy's work to the others: no new work, then the end of what runs.
+async fn stop(
+    app: &AppState,
+    closed: CancellationToken,
+    servers: tokio::task::JoinHandle<std::io::Result<((), ())>>,
+    work: [tokio::task::JoinHandle<()>; 2],
+) {
+    tracing::info!("stopping");
+    // `/readyz` says 503 from now on, and ring-media connects to another copy.
+    app.stopping.cancel();
+    tokio::time::sleep(DRAIN).await;
+    app.hub.shut_down(CLOSE_SOCKETS).await;
+    closed.cancel();
+    if tokio::time::timeout(FINISH_REQUESTS, servers)
+        .await
+        .is_err()
+    {
+        tracing::warn!("some requests did not end in time");
+    }
+    app.tasks.close();
+    let finished = async {
+        for worker in work {
+            let _ = worker.await;
+        }
+        app.tasks.wait().await;
+    };
+    if tokio::time::timeout(FINISH_TASKS, finished).await.is_err() {
+        // Timed work is done again by another copy.
+        tracing::warn!("some work did not end in time");
+    }
+    match tokio::time::timeout(LEAVE, copies::leave(app)).await {
+        Ok(Ok(())) => {}
+        // The others notice after a few seconds.
+        _ => tracing::warn!("could not say that this copy stops"),
+    }
+    app.stopping_done.cancel();
+    tracing::info!("stopped");
 }
 
 async fn shutdown() {
@@ -176,36 +259,5 @@ async fn shutdown() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
-    }
-}
-
-/// Hourly housekeeping: expired idempotency records, sign-in claims, previews, old outbox rows and
-/// the record of which devices old invitations rang.
-async fn cleanup(app: Arc<App>) {
-    let mut tick = tokio::time::interval(Duration::from_secs(3600));
-    loop {
-        tick.tick().await;
-        let now = util::now_ms();
-        let day = 24 * 3600 * 1000;
-        let result = app.db.with(|c| {
-            c.execute("DELETE FROM idempotency WHERE created_at < ?1", [now - day])?;
-            c.execute("DELETE FROM auth_claims WHERE created_at < ?1", [now - day])?;
-            c.execute("DELETE FROM context_preparations WHERE expires_at < ?1", [now - day])?;
-            c.execute("DELETE FROM context_approvals WHERE expires_at < ?1", [now - 30 * day])?;
-            c.execute("DELETE FROM webhook_events WHERE received_at < ?1", [now - 7 * day])?;
-            c.execute("DELETE FROM invitation_pushes WHERE created_at < ?1", [now - day])?;
-            c.execute("DELETE FROM ting_outbox WHERE status IN ('delivered', 'failed') AND updated_at < ?1", [now - 14 * day])?;
-            // Media results that never arrived (ring-media restarted mid-upload) will not arrive now.
-            c.execute("UPDATE calls SET recording_status = 'failed' WHERE recording_status = 'processing' AND ended_at < ?1", [now - 3600 * 1000])?;
-            c.execute(
-                "UPDATE voicemails SET audio_status = 'failed', transcript_status = CASE transcript_status WHEN 'pending' THEN 'failed' ELSE transcript_status END
-                 WHERE audio_status IN ('recording', 'processing') AND created_at < ?1",
-                [now - 3600 * 1000],
-            )?;
-            Ok(())
-        });
-        if let Err(error) = result {
-            tracing::error!(error = %error, "cleanup failed");
-        }
     }
 }

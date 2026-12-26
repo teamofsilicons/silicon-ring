@@ -126,3 +126,9 @@ CREATE TABLE media_jobs (
     created_at BIGINT NOT NULL
 );
 CREATE INDEX media_jobs_by_worker ON media_jobs(worker_id);
+
+-- ---- looking up the records -------------------------------------------------------------------
+
+-- Which call or voicemail a stored file belongs to.
+CREATE INDEX calls_by_recording ON calls(recording_key) WHERE recording_key IS NOT NULL;
+CREATE INDEX voicemails_by_audio ON voicemails(audio_key) WHERE audio_key IS NOT NULL;

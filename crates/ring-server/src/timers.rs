@@ -24,6 +24,10 @@ const CLAIM_MS: i64 = 60_000;
 const AT_ONCE: usize = 8;
 const MAX_RETRY_MS: i64 = 60_000;
 
+/// How long after its start a server compares the running calls with their rooms. Devices and ring-media
+/// have connected again by then.
+const AFTER_START: Duration = Duration::from_secs(20);
+
 /// One kind of later work, with what it needs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -56,6 +60,10 @@ pub enum Job {
     TranscriptBatch {
         ringid: String,
     },
+    /// A recording that ring-media has not finished.
+    Recording {
+        ringid: String,
+    },
     /// Ring accounts being deleted.
     Deletions,
     /// Stored audio to delete.
@@ -64,25 +72,26 @@ pub enum Job {
     Restores,
     /// WAVs from before Ring compressed what it stores.
     Compress,
-    /// Calls that are over but were never ended.
-    DeadCalls,
+    /// Running calls, compared with who is in their rooms.
+    Rooms,
     Cleanup,
 }
 
 /// The kinds this version can run, as `Job` names them. During an update an older copy leaves a newer
 /// one's kinds to the newer copies.
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 13] = [
     "expiry",
     "voicemail",
     "media_lost",
     "remove_from_room",
     "delete_room",
     "transcript_batch",
+    "recording",
     "deletions",
     "files",
     "restores",
     "compress",
-    "dead_calls",
+    "rooms",
     "cleanup",
 ];
 
@@ -92,7 +101,7 @@ const RECURRING: [(&str, Job); 6] = [
     ("files", Job::Files),
     ("restores", Job::Restores),
     ("compress", Job::Compress),
-    ("dead-calls", Job::DeadCalls),
+    ("rooms", Job::Rooms),
     ("cleanup", Job::Cleanup),
 ];
 
@@ -146,7 +155,11 @@ pub async fn cancel(conn: &mut Conn, name: &str) -> Result<()> {
 }
 
 pub async fn cancel_prefix(conn: &mut Conn, prefix: &str) -> Result<()> {
-    exec!(conn, "DELETE FROM timers WHERE starts_with(name, $1)", prefix)?;
+    exec!(
+        conn,
+        "DELETE FROM timers WHERE starts_with(name, $1)",
+        prefix
+    )?;
     Ok(())
 }
 
@@ -244,11 +257,27 @@ async fn seed(db: &Db) -> Result<()> {
         exec!(
             conn,
             "INSERT INTO timers (name, kind, data, due_at) VALUES ($1, $2, $3, ring_now()) ON CONFLICT (name) DO NOTHING",
-            format!("every:{name}"),
+            every(name),
             data["kind"].as_str(),
             data.to_string(),
         )?;
     }
+    // Who left a call while no server was there to hear of it is not in its room any more.
+    sooner(&mut conn, &every("rooms"), AFTER_START).await
+}
+
+fn every(name: &str) -> String {
+    format!("every:{name}")
+}
+
+/// Moves a waiting timer to `after` from now, unless it is due before that.
+async fn sooner(conn: &mut Conn, name: &str, after: Duration) -> Result<()> {
+    exec!(
+        conn,
+        "UPDATE timers SET due_at = LEAST(due_at, ring_now() + $2) WHERE name = $1 AND claim IS NULL",
+        name,
+        after.as_millis() as i64
+    )?;
     Ok(())
 }
 
@@ -381,11 +410,12 @@ async fn perform(app: &AppState, job: Job, attempts: i64) -> ApiResult<Option<Du
         }
         Job::DeleteRoom { ringid } => return engine::delete_room(app, &ringid, attempts).await,
         Job::TranscriptBatch { ringid } => crate::transcript::send_batch(app, &ringid).await?,
+        Job::Recording { ringid } => return engine::finish_recording(app, &ringid).await,
         Job::Deletions => return crate::deletion::run_due(app).await.map(Some),
         Job::Files => return crate::deletion::delete_files(app).await.map(Some),
         Job::Restores => return crate::recordings::check_restores(app).await.map(Some),
         Job::Compress => return crate::recordings::compress_next(app).await.map(Some),
-        Job::DeadCalls => return engine::end_dead_calls(app).await.map(Some),
+        Job::Rooms => return engine::check_rooms(app).await.map(Some),
         Job::Cleanup => return crate::cleanup::run(app).await.map(Some),
     }
     Ok(None)
@@ -416,16 +446,22 @@ mod tests {
             },
             Job::DeleteRoom { ringid: ringid() },
             Job::TranscriptBatch { ringid: ringid() },
+            Job::Recording { ringid: ringid() },
             Job::Deletions,
             Job::Files,
             Job::Restores,
             Job::Compress,
-            Job::DeadCalls,
+            Job::Rooms,
             Job::Cleanup,
         ];
         let kinds: Vec<String> = jobs
             .iter()
-            .map(|job| serde_json::to_value(job).unwrap()["kind"].as_str().unwrap().to_string())
+            .map(|job| {
+                serde_json::to_value(job).unwrap()["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
             .collect();
         assert_eq!(kinds, KINDS);
     }

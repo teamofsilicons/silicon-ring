@@ -185,9 +185,7 @@ fn give(app: &AppState, head: &str, body: &str) {
 
 fn woken(app: &AppState, wake: Wake) {
     match wake {
-        Wake::Timers { in_ms } => app
-            .timers
-            .wake(Duration::from_millis(in_ms.max(0) as u64)),
+        Wake::Timers { in_ms } => app.timers.wake(Duration::from_millis(in_ms.max(0) as u64)),
         Wake::Ting => app.ting.wake(),
         Wake::Media { worker_id } => app.media.wake(&worker_id),
         Wake::Converted { to_key, made } => app.conversions.finish(&to_key, made),

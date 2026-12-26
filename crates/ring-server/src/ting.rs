@@ -159,8 +159,7 @@ pub async fn enqueue(
     } else {
         key.to_string()
     };
-    let body =
-        json!({"type": ty, "for": recipient.uuid, "key": key, "data": data, "metadata": {}});
+    let body = json!({"type": ty, "for": recipient.uuid, "key": key, "data": data, "metadata": {}});
     exec!(
         conn,
         "WITH queued AS (
