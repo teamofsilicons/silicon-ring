@@ -9,10 +9,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pod-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
 
@@ -21,6 +17,11 @@ jobs:
     name: Server and move-data
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    concurrency:
+      group: pod-server-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      compiled: ${{ steps.build.outcome }}
     services:
       postgres:
         image: postgres:18-alpine
@@ -81,9 +82,15 @@ jobs:
         run: cargo test --locked -p silicon-ring-move-data
 
   media:
-    name: Media worker
+    name: Media worker and image
+    needs: server
+    if: ${{ !cancelled() && needs.server.outputs.compiled == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
+    # Takes long, so a newer commit waits for it to end.
+    concurrency:
+      group: pod-media-${{ github.ref }}
+      cancel-in-progress: false
     services:
       s3:
         image: adobe/s3mock
@@ -163,12 +170,11 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          build-args: SERVER=
           tags: ring
           load: true
           cache-from: type=gha,scope=image
           cache-to: type=gha,scope=image,mode=max
 
-      - name: Calls on two copies
+      - name: Every backend test
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        run: deploy/pods/two-copies.sh ring ring-pod-call
+        run: CLIENT=ring-pod-call deploy/pods/test.sh ring

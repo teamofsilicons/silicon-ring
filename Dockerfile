@@ -37,9 +37,7 @@ FROM tools AS build
 COPY Cargo.toml Cargo.lock ./
 COPY docs/interface.md docs/
 COPY crates crates
-# Until ring-server's move to Postgres is in, `--build-arg SERVER=` leaves it out.
-ARG SERVER="-p silicon-ring-server"
-RUN cargo build --release --locked -p silicon-ring-media -p silicon-ring-move-data $SERVER \
+RUN cargo build --release --locked -p silicon-ring-media -p silicon-ring-move-data -p silicon-ring-server \
     && install -d /out \
     && find target/release -maxdepth 1 -type f -name 'ring-*' ! -name '*.d' -exec install -t /out {} + \
     && rm -rf target
