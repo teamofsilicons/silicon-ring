@@ -26,6 +26,8 @@ mod router;
 mod s3;
 mod sessions;
 mod settings;
+#[cfg(test)]
+mod tests;
 mod timers;
 mod ting;
 mod transcript;
