@@ -25,7 +25,7 @@ use crate::{
     audio::{Buffering, RECORD_RATE},
     compress::{self, Compressor, Packets},
     preroll, recorder,
-    services::{Services, patiently},
+    services::{PATIENCE, Services, patiently},
 };
 
 /// How long audio stays here before it is compressed, because a pre-roll that arrives late is still
@@ -39,8 +39,6 @@ const OPEN: Duration = Duration::from_secs(
 );
 /// How much audio goes into a piece. With [`OPEN`], a worker that dies loses less than 30 seconds.
 const PIECE: Duration = Duration::from_secs(4);
-/// While the call runs nothing is given up: compressed audio is small enough to wait in memory.
-const PATIENCE: Duration = Duration::from_secs(24 * 3600);
 /// Pieces read at the same time when a recording is put together.
 const READS: usize = 16;
 /// Which pieces a finished file holds: `<run>-<worker>:<how many>`, separated by commas.
@@ -180,7 +178,8 @@ fn parse(name: &str) -> Option<(&str, u32)> {
 }
 
 /// Compresses audio as it is closed and stores it, a piece at a time and in order. What comes while
-/// a piece is on its way goes into the next one.
+/// a piece is on its way goes into the next one; compressed audio is small enough (11 MB an hour) to
+/// wait in memory for as long as S3 refuses it.
 async fn store(
     services: Arc<Services>,
     place: Place,

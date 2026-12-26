@@ -57,12 +57,16 @@ pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Sessi
     }
     let services = &supervisor.services;
     let finished = match services.bucket() {
-        Ok(_) => {
-            patiently(PATIENCE, "finishing the recording", || {
+        Ok(_) => tokio::select! {
+            finished = patiently(PATIENCE, "finishing the recording", || {
                 pieces::finish(services, &key)
-            })
-            .await
-        }
+            }) => finished,
+            // Its pieces are safe. ring-server hears nothing, so it has another worker finish them.
+            _ = supervisor.shutdown.cancelled() => {
+                tracing::warn!(ringid = %params.ringid, "recording left unfinished; its pieces are in S3");
+                return;
+            }
+        },
         Err(e) => Err(e),
     };
     supervisor.reporter.send(match finished {
@@ -77,7 +81,7 @@ pub async fn run(supervisor: Arc<Supervisor>, params: Params, mut session: Sessi
         }
         Ok(_) => failed(&params.ringid, "no audio was recorded".into()),
         Err(e) => {
-            tracing::error!(ringid = %params.ringid, "recording not finished, its pieces stay in S3: {e:#}");
+            tracing::error!(ringid = %params.ringid, "the recording cannot be stored: {e:#}");
             failed(&params.ringid, format!("{e:#}"))
         }
     });
