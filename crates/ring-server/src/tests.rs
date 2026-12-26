@@ -316,6 +316,39 @@ async fn who_left_while_no_server_ran_is_noticed() {
 }
 
 #[tokio::test]
+async fn a_carbon_the_recorder_misses_is_off_the_call_whatever_livekit_says() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let app = &stage.app;
+    let ringid = stage.call().await.call.ringid;
+    stage.accept(&ringid, "dev_2").await.unwrap();
+    let mut conn = app.db.conn().await.unwrap();
+    exec!(conn, "UPDATE participants SET joined_at = 1").unwrap();
+    // LiveKit crashed. The one that runs now still names who was there before.
+    let two = "carbon:two:dev_2";
+    *stage.in_room.lock().unwrap() = Some(vec!["carbon:one:dev_1".into(), two.into()]);
+    engine::check_rooms(app).await.unwrap();
+    engine::media_lost(app, &ringid, "two", two, true)
+        .await
+        .unwrap();
+    assert_eq!(stage.state(&ringid).await, "active");
+
+    // The call is on another device by now.
+    engine::drop_carbon(app, &ringid, "two", "carbon:two:dev_3")
+        .await
+        .unwrap();
+    assert_eq!(stage.state(&ringid).await, "active");
+    engine::drop_carbon(app, &ringid, "two", two).await.unwrap();
+    assert_eq!(stage.state(&ringid).await, "ended");
+    // Said twice, it changes nothing.
+    engine::drop_carbon(app, &ringid, "two", two).await.unwrap();
+    assert_eq!(stage.entries(&ringid, "left").await, 1);
+    drop(conn);
+    stage.end().await;
+}
+
+#[tokio::test]
 async fn a_call_goes_on_with_another_media_worker() {
     let Some(stage) = Stage::new().await else {
         return;

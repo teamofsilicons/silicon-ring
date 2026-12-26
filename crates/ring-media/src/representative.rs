@@ -729,7 +729,7 @@ impl Bridge {
                     self.sight.follow(&event);
                     match room::apply(&mut feeds, event, self.cameras) {
                         // ring-server ends the room with the call; call.closed follows.
-                        Change::Ended => return Ok(()),
+                        Change::Ended | Change::Closed => return Ok(()),
                         Change::Replaced => return Err(Replaced.into()),
                         Change::Disconnected(reason) => bail!("disconnected from the LiveKit room ({reason})"),
                         // Someone's audio may have just arrived: speak to them at once.

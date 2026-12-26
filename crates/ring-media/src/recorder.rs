@@ -2,7 +2,11 @@
 //! to S3 in pieces while the call runs (see [`crate::pieces`]), and streams each carbon's
 //! authoritative track to Deepgram.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use ring_proto::internal::{FromMedia, RosterMember};
@@ -33,6 +37,11 @@ const STT_QUEUE: usize = 500;
 pub const PREROLL_HOLD: Duration = Duration::from_secs(4);
 /// The longest wait before joining the room again after the connection to LiveKit failed.
 const MAX_REJOIN_DELAY: Duration = Duration::from_secs(10);
+/// How often the recorder looks who is in the room.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+/// A carbon that is nowhere in the room for this long is reported. It is longer than any app goes on
+/// trying to come back by itself, which is about two minutes.
+const ABSENT_AFTER: Duration = Duration::from_secs(3 * 60);
 
 /// Why a recorder stopped.
 enum Ended {
@@ -137,7 +146,7 @@ async fn record(
         let ended = match joined {
             Ok((room, events)) => {
                 delay = Duration::from_millis(500);
-                let ended = recorder.run(events, session, &mut recording).await;
+                let ended = recorder.run(&room, events, session, &mut recording).await;
                 let _ = room.close().await;
                 ended
             }
@@ -170,6 +179,40 @@ async fn record(
     ended
 }
 
+/// Since when each carbon on the call is missing from the room. ring-server hears from LiveKit when
+/// somebody leaves, but not when LiveKit itself dies, and the next LiveKit still names whoever was
+/// there before. The recorder is in the room, so it knows.
+#[derive(Default)]
+struct Absences(HashMap<String, Instant>);
+
+impl Absences {
+    /// The carbons that have been away for too long now, with the device each one was on. One that
+    /// stays away is named again after the same time.
+    fn look(&mut self, roster: &Roster, present: &[String], now: Instant) -> Vec<(String, String)> {
+        let away: Vec<&str> = roster
+            .carbons()
+            .map(|m| m.uuid.as_str())
+            .filter(|uuid| {
+                !present
+                    .iter()
+                    .any(|identity| roster::carbon_account(identity) == Some(uuid))
+            })
+            .collect();
+        self.0.retain(|uuid, _| away.contains(&uuid.as_str()));
+        let mut absent = Vec::new();
+        for uuid in away {
+            let since = self.0.entry(uuid.to_owned()).or_insert(now);
+            if now.duration_since(*since) >= ABSENT_AFTER
+                && let Some(identity) = roster.authority(uuid)
+            {
+                *since = now;
+                absent.push((uuid.to_owned(), identity.to_owned()));
+            }
+        }
+        absent
+    }
+}
+
 struct Transcriber {
     audio: mpsc::Sender<stt::Chunk>,
     task: JoinHandle<()>,
@@ -188,6 +231,7 @@ struct Recorder<'a> {
 impl Recorder<'_> {
     async fn run(
         &mut self,
+        room: &livekit::Room,
         mut events: mpsc::UnboundedReceiver<livekit::RoomEvent>,
         session: &mut Session<RecControl>,
         recording: &mut Recording,
@@ -199,6 +243,9 @@ impl Recorder<'_> {
         // Where this timeline starts in the recording, which may continue after a lost connection.
         let base = recording.samples();
         let mut tick = audio::tick_interval();
+        let mut look = tokio::time::interval(LOOK_EVERY);
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut absences = Absences::default();
         let ended = loop {
             tokio::select! {
                 _ = session.stop.cancelled() => break Ended::Over,
@@ -214,6 +261,7 @@ impl Recorder<'_> {
                         self.step(&feeds, &pulled, position_ms, n, recording);
                     }
                 }
+                _ = look.tick() => self.look(room, &mut absences),
                 Some(command) = session.control.recv() => self.command(command),
                 event = events.recv() => {
                     let Some(event) = event else { break Ended::Lost("the room closed".into()) };
@@ -222,6 +270,8 @@ impl Recorder<'_> {
                             tracing::info!(ringid = %self.ringid, "the room ended");
                             break Ended::Over;
                         }
+                        // Only ring-server knows whether the call is over. A carbon may still come back.
+                        Change::Closed => break Ended::Lost("LiveKit closed the room".into()),
                         Change::Replaced => break Ended::HandedOver,
                         Change::Disconnected(reason) => break Ended::Lost(reason),
                         Change::None | Change::Left(_) => {}
@@ -235,6 +285,28 @@ impl Recorder<'_> {
             self.step(&feeds, &tail, clock.position_ms(), n, recording);
         }
         ended
+    }
+
+    /// Tells ring-server about carbons that are not in the room, whoever says they are.
+    fn look(&self, room: &livekit::Room, absences: &mut Absences) {
+        if room.connection_state() != livekit::ConnectionState::Connected {
+            // It cannot see the room now, so nobody counts as missing.
+            *absences = Absences::default();
+            return;
+        }
+        let present: Vec<String> = room
+            .remote_participants()
+            .into_keys()
+            .map(|identity| identity.to_string())
+            .collect();
+        for (account_uuid, identity) in absences.look(&self.roster, &present, Instant::now()) {
+            tracing::warn!(ringid = %self.ringid, "a carbon on this call has not been in its room for minutes");
+            self.supervisor.reporter.send(FromMedia::CarbonAbsent {
+                ringid: self.ringid.clone(),
+                account_uuid,
+                identity,
+            });
+        }
     }
 
     fn command(&mut self, command: RecControl) {
@@ -412,5 +484,58 @@ impl Recorder<'_> {
         {
             tracing::warn!(ringid = %self.ringid, "speech-to-text did not finish in time");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring_proto::AccountKind;
+
+    fn member(uuid: &str, kind: AccountKind, identity: &str) -> RosterMember {
+        RosterMember {
+            uuid: uuid.into(),
+            id: format!("c:{uuid}"),
+            display_name: None,
+            kind,
+            identity: Some(identity.into()),
+        }
+    }
+
+    #[test]
+    fn a_carbon_that_stays_away_is_named_and_nobody_else() {
+        let mut roster = Roster::new(vec![
+            member("one", AccountKind::Carbon, "carbon:one:dev_1"),
+            member("two", AccountKind::Carbon, "carbon:two:dev_2"),
+            member("bot", AccountKind::Silicon, "rep:bot"),
+        ]);
+        let mut absences = Absences::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let both = ["carbon:one:dev_1".to_owned(), "carbon:two:dev_2".to_owned()];
+        let one = &both[..1];
+        let two_is_away = vec![("two".to_owned(), "carbon:two:dev_2".to_owned())];
+
+        assert!(absences.look(&roster, &both, at(0)).is_empty());
+        assert!(absences.look(&roster, one, at(10)).is_empty());
+        assert!(absences.look(&roster, one, at(180)).is_empty());
+        // Back just in time, so it counts from the start again.
+        assert!(absences.look(&roster, &both, at(185)).is_empty());
+        assert!(absences.look(&roster, one, at(190)).is_empty());
+        assert!(absences.look(&roster, one, at(360)).is_empty());
+        assert_eq!(absences.look(&roster, one, at(370)), two_is_away);
+        // Said once, and again when nothing has changed after the same time.
+        assert!(absences.look(&roster, one, at(380)).is_empty());
+        assert_eq!(absences.look(&roster, one, at(550)), two_is_away);
+
+        // Another device of the same person is that person.
+        let moved = [both[0].clone(), "carbon:two:dev_9".to_owned()];
+        assert!(absences.look(&roster, &moved, at(560)).is_empty());
+        assert!(absences.look(&roster, &moved, at(900)).is_empty());
+
+        // Somebody who left the call is not missed.
+        roster.replace(vec![member("one", AccountKind::Carbon, "carbon:one:dev_1")]);
+        assert!(absences.look(&roster, one, at(910)).is_empty());
+        assert!(absences.look(&roster, one, at(2000)).is_empty());
     }
 }

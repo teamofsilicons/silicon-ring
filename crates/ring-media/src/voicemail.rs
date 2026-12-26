@@ -232,7 +232,7 @@ impl Player<'_> {
         };
         match event.map(|e| room::apply(&mut self.feeds, e, room::Cameras::Refused)) {
             Some(Change::Left(who)) if who == self.caller => Some(Interrupt::HungUp),
-            Some(Change::Ended) => Some(Interrupt::HungUp),
+            Some(Change::Ended | Change::Closed) => Some(Interrupt::HungUp),
             Some(Change::Replaced) => Some(Interrupt::Replaced),
             Some(Change::Disconnected(reason)) => Some(Interrupt::RoomGone(reason)),
             None => Some(Interrupt::RoomGone("closed".into())),

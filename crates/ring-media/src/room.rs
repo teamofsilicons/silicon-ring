@@ -92,8 +92,10 @@ pub enum Change {
     None,
     /// A participant left the room.
     Left(String),
-    /// The call's room was ended by the server (deleted, closed, or this participant removed).
+    /// ring-server ended the call's room or removed this participant.
     Ended,
+    /// LiveKit closed the room because it saw no carbon there.
+    Closed,
     /// Another worker joined under the same identity: the call is its now.
     Replaced,
     /// The connection to the room failed for good.
@@ -147,9 +149,9 @@ pub fn apply(feeds: &mut Feeds, event: RoomEvent, cameras: Cameras) -> Change {
         }
         RoomEvent::Disconnected { reason } => match reason {
             livekit::DisconnectReason::RoomDeleted
-            | livekit::DisconnectReason::RoomClosed
             | livekit::DisconnectReason::ParticipantRemoved
             | livekit::DisconnectReason::ClientInitiated => Change::Ended,
+            livekit::DisconnectReason::RoomClosed => Change::Closed,
             livekit::DisconnectReason::DuplicateIdentity => Change::Replaced,
             reason => Change::Disconnected(format!("{reason:?}")),
         },

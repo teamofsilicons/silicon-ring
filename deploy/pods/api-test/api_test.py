@@ -318,6 +318,39 @@ def one_key_one_call():
     check("then nobody can answer", ring("POST", "/v1/calls/{ringid}/accept", W.bob, {}, ringid=calls[0]["ringid"]).status in (404, 409, 410))
 
 
+def left_alone():
+    """LiveKit died during a call and Ada with it. Nobody says that she left, and the next LiveKit, like this stand-in, still names her."""
+    made = ring("POST", "/v1/calls", W.ada, {"to": W.helper.id})
+    status("a carbon calls a silicon", made, 201)
+    call = made.json["call"]["ringid"]
+    status("the silicon answers", ring("POST", "/v1/calls/{ringid}/accept", W.helper, {"start": "Hello."}, ringid=call), 200)
+    joins(call, W.ada.sound)
+
+    def answered_with():
+        """How it goes for Bob, who calls the silicon now."""
+        asked = ring("POST", "/v1/calls", W.bob, {"to": W.helper.id}).json["call"]
+        ring("POST", "/v1/calls/{ringid}/leave", W.bob, {}, ringid=asked["ringid"])
+        return asked["invitations"][0]["state"]
+
+    check("the silicon is busy for others", answered_with() == "busy")
+    recorders = until(lambda: [m for m in W.media if m.count("recorder.start", lambda x: x["ringid"] == call)])
+    if not check("one worker records the call", len(recorders or []) == 1, recorders):
+        return
+    here, there = recorders[0], next(m for m in W.media if m is not recorders[0])
+    state = lambda: ring("GET", "/v1/calls/{ringid}", W.helper, ringid=call).json["state"]  # noqa: E731
+    absent = {"type": "carbon.absent", "ringid": call, "account_uuid": W.ada.uuid, "identity": W.ada.sound}
+    there.send(absent)
+    here.send({**absent, "identity": W.ada.sound + "x"})
+    time.sleep(1)
+    check("a worker without this call, or one that means another device, changes nothing", state() == "active", state())
+    here.send(absent)
+    check("the call ends when its recorder misses her", until(lambda: state() == "ended"), state())
+    check("its worker stops the silicon's voice", here.wait("call.closed", lambda m: m["ringid"] == call))
+    check("the silicon is free for others", answered_with() == "ringing")
+    recording = until(lambda: ring("GET", "/v1/calls/{ringid}/recording", W.ada, headers=OPUS, ringid=call).json.get("url"))
+    check("the recording is there", recording)
+
+
 def silicon_calls():
     a = W.ada.listen(1)
     refused = ring("POST", "/v1/calls", W.scout, {"to": "c:ada", "context": "Ask about the roses."})
@@ -595,7 +628,7 @@ def main():
     check("two media workers connect", all(m.status == 101 for m in W.media))
     for part in (
         health, sign_in, website_sign_in, me_and_devices, people, preferences, two_people_call, one_key_one_call,
-        nobody_answers, silicon_calls, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
+        nobody_answers, left_alone, silicon_calls, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
         nobody_answered, too_many,
     ):  # fmt: skip
         print(f"- {part.__name__.replace('_', ' ').replace('<lambda>', 'without sign in')}", flush=True)

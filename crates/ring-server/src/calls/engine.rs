@@ -712,7 +712,8 @@ async fn make(app: &AppState, auth: &Auth, new: NewCall) -> ApiResult<CreatedCal
     } = new;
     let caller = &auth.account;
     let silicon = auth.is_silicon();
-    if let Err(error) = app.livekit.create_room(&ringid).await {
+    let silicons_only = silicon && callee.kind == AccountKind::Silicon;
+    if let Err(error) = app.livekit.create_room(&ringid, silicons_only).await {
         tracing::error!(%error, "could not create the LiveKit room");
         return Err(ApiError::dependency("Ring media"));
     }
@@ -1705,6 +1706,16 @@ pub async fn media_lost(
         None if only_if_absent => return Ok(()),
         _ => {}
     }
+    drop_carbon(app, ringid, uuid, identity).await
+}
+
+/// Takes a carbon off the call, unless it is over or another device carries it by now.
+pub async fn drop_carbon(
+    app: &AppState,
+    ringid: &str,
+    uuid: &str,
+    identity: &str,
+) -> ApiResult<()> {
     let mut tx = app.db.begin().await?;
     let Some(data) = lock(&mut tx, ringid).await? else {
         return Ok(());

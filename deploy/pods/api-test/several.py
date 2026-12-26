@@ -233,7 +233,8 @@ class Phone(threading.Thread):
 
 
 class Writer(threading.Thread):
-    """Sends message after message to the copies in turn, and asks for the call in between."""
+    """Asks the copies in turn for the call, and sends a message every third time: Ring takes 120 a minute from an account,
+    and an update may take longer than that lasts at full speed."""
 
     going = True
 
@@ -248,15 +249,18 @@ class Writer(threading.Thread):
             number += 1
             text = f"update {self.name}-{number}."
             try:
-                answer = say(W.robin, W.talk, text, None, headers={"Idempotency-Key": f"update-{self.name}-{number:05}"})
                 seen = ring("GET", "/v1/calls/{ringid}", W.rita, ringid=W.talk)
+                if seen.status != 200:
+                    self.failed.append((number, seen))
+                if number % 3 == 1:
+                    answer = say(W.robin, W.talk, text, None, headers={"Idempotency-Key": f"update-{self.name}-{number:05}"})
+                    if answer.status == 201:
+                        self.confirmed.append(text)
+                    else:
+                        self.failed.append((text, answer))
             except (OSError, HTTPException) as error:
                 self.failed.append((text, repr(error)))
                 continue
-            if answer.status == 201:
-                self.confirmed.append(text)
-            if answer.status != 201 or seen.status != 200:
-                self.failed.append((text, answer, seen))
             time.sleep(0.3)
 
 
@@ -331,7 +335,7 @@ def the_old_ones_stop():
         writer.join(40)
     failed = [one for writer in W.writers for one in writer.failed]
     confirmed = [text for writer in W.writers for text in writer.confirmed]
-    check("no request failed during the whole update", not failed and len(confirmed) > 20, failed[:3])
+    check("no request failed during the whole update", not failed and len(confirmed) > 10, failed[:3])
     said = [entry.get("text") for entry in transcript(W.robin, W.talk, copy=2)]
     wrong = [text for text in confirmed if said.count(text) != 1]
     check("every message is there once", not wrong, wrong[:5])

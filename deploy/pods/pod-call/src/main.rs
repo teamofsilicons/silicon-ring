@@ -550,7 +550,12 @@ async fn listen(url: &str, tones: &[&str]) -> Result<()> {
         let hz: f64 = tone.parse()?;
         let mut hearing = Hearing::default();
         for window in samples.chunks(RATE as usize / 10) {
-            hearing.note(share(window, hz) > HEARD);
+            // Is this person there at all? The recording's codec is made for voices. After a long
+            // silence it leaves holes of 20 ms in a steady tone, but none in speech.
+            let there = window
+                .chunks(RATE as usize / 50)
+                .any(|part| share(part, hz) > HEARD);
+            hearing.note(there);
         }
         println!("{tone} Hz: {}", hearing.summary());
     }
