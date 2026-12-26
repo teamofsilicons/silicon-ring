@@ -452,7 +452,7 @@ async fn media(
 }
 
 async fn worker(server: Server, mut socket: WebSocket) {
-    let (commands, mut outgoing) = mpsc::unbounded_channel();
+    let (commands, mut outgoing) = mpsc::unbounded_channel::<Value>();
     let mut id = String::new();
     loop {
         tokio::select! {

@@ -79,10 +79,11 @@ impl Stage {
             exec!(
                 conn,
                 "INSERT INTO sessions (device_id, token_hash, account_uuid, platform, created_at, last_seen_at, expires_at, signed_in_at)
-                 VALUES ($1, $2, $3, 'ios', 1, 1, $4, 1)",
+                 VALUES ($1, $2, $3, 'ios', 1, $4, $5, 1)",
                 device,
                 sha256_hex(token(device).as_bytes()),
                 uuid,
+                now_ms(),
                 i64::MAX
             )
             .unwrap();
