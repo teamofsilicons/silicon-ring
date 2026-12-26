@@ -33,6 +33,25 @@ holds nothing Ring needs once no call is running.
   expires, a device that did not come back) is a row with a due time that any copy picks up.
 - **Refresh tokens** are used by one copy at a time. Two copies using the same one would sign the
   person out.
+- **A start with nothing in memory** goes on where the last server stopped: due timers run late but
+  once, and ring-media connects again and repeats what nobody confirmed. After about 20 seconds the
+  running calls are compared with who LiveKit says is in their rooms, because whoever left meanwhile
+  was reported to nobody. Somebody who is missing gets 30 more seconds and is asked for once more.
+  When LiveKit does not answer, nothing happens.
+- **Postgres is reached directly.** `LISTEN` and the limits a connection starts with do not work
+  through a pooler that shares connections between transactions, RDS Proxy included.
+
+### Not proven for several copies yet
+
+ring-server is written for several copies at once, but it runs as one, and only these parts were
+tested with two copies on one database: refreshing the same sign-in, and timers and calls that two
+requests change at the same time. Before it runs as several copies, test with two real ones:
+
+- events that reach a socket on the other copy, also those above 8000 bytes (`event_frames`)
+- a lost listening connection: the copy's sockets close with 1013
+- who is online after a copy was killed (at most about 20 seconds too long)
+- commands for a ring-media worker whose socket is on the other copy
+- an update with an old and a new version side by side
 
 ## ring-media
 
