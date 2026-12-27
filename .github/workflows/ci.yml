@@ -8,6 +8,7 @@ on:
     branches: [main, rebuild-v1]
   # A draft is not checked yet; it is when it becomes ready for review.
   pull_request:
+    branches: [staging]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
