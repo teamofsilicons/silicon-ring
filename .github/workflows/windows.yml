@@ -7,7 +7,7 @@ name: Windows app
 on:
   workflow_dispatch:
   push:
-    branches: [rebuild-v1, main]
+    branches: [rebuild-v1, staging]
     paths:
       - "windows/**"
       - "crates/**"

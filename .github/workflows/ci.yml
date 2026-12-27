@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main, rebuild-v1]
+    branches: [staging, rebuild-v1]
   # A draft is not checked yet; it is when it becomes ready for review.
   pull_request:
     branches: [staging]

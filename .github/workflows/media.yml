@@ -7,7 +7,7 @@ name: Server binaries
 on:
   workflow_dispatch:
   push:
-    branches: [main, rebuild-v1]
+    branches: [staging, rebuild-v1]
     paths:
       - "crates/ring-proto/**"
       - "crates/ring-server/**"
