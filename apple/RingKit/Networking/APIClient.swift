@@ -58,56 +58,56 @@ struct APIClient: Sendable {
     // MARK: Meta and sessions
 
     func meta() async throws -> Meta {
-        try await send("GET", "/v1/meta", authenticated: false)
+        try await send("GET", "/meta", authenticated: false)
     }
 
     func signInCarbon(_ login: CarbonLogin) async throws -> SessionGrant {
-        try await send("POST", "/v1/auth/carbon", body: login, authenticated: false)
+        try await send("POST", "/auth/carbon", body: login, authenticated: false)
     }
 
     func me() async throws -> Me {
-        try await send("GET", "/v1/me")
+        try await send("GET", "/me")
     }
 
     func signOut() async throws {
-        let _: EmptyResponse = try await send("DELETE", "/v1/session")
+        let _: EmptyResponse = try await send("DELETE", "/session")
     }
 
     /// Deletes this Ring account and signs out all its devices. The Silicon Account stays.
     func deleteAccount() async throws {
-        let _: EmptyResponse = try await send("DELETE", "/v1/me", body: DeleteAccountRequest())
+        let _: EmptyResponse = try await send("DELETE", "/me", body: DeleteAccountRequest())
     }
 
     // MARK: Devices
 
     @discardableResult
     func updateCurrentDevice(_ update: DeviceUpdate) async throws -> Device {
-        try await send("PUT", "/v1/devices/current", body: update)
+        try await send("PUT", "/devices/current", body: update)
     }
 
     func devices() async throws -> [Device] {
-        let items: Items<Device> = try await send("GET", "/v1/devices")
+        let items: Items<Device> = try await send("GET", "/devices")
         return items.items
     }
 
     func patchDevice(_ id: String, _ patch: DevicePatch) async throws -> Device {
-        try await send("PATCH", "/v1/devices/\(escape(id))", body: patch)
+        try await send("PATCH", "/devices/\(escape(id))", body: patch)
     }
 
     func deleteDevice(_ id: String) async throws {
-        let _: EmptyResponse = try await send("DELETE", "/v1/devices/\(escape(id))")
+        let _: EmptyResponse = try await send("DELETE", "/devices/\(escape(id))")
     }
 
     // MARK: People
 
     func lookup(_ ref: String) async throws -> AccountLookup {
-        try await send("GET", "/v1/accounts/\(escape(ref))")
+        try await send("GET", "/accounts/\(escape(ref))")
     }
 
     func recentPeople(query: String = "", limit: Int = 20) async throws -> [RecentPerson] {
         var items = [URLQueryItem(name: "limit", value: String(limit))]
         if !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
-        let page: Items<RecentPerson> = try await send("GET", "/v1/people/recent", query: items)
+        let page: Items<RecentPerson> = try await send("GET", "/people/recent", query: items)
         return page.items
     }
 
@@ -115,82 +115,82 @@ struct APIClient: Sendable {
 
     /// The accounts this account has blocked.
     func blocks() async throws -> [Account] {
-        let items: Items<Account> = try await send("GET", "/v1/blocks")
+        let items: Items<Account> = try await send("GET", "/blocks")
         return items.items
     }
 
     /// Blocks `ref` (`c:handle`, `si:handle` or a uuid). Blocking again is fine.
     func block(_ ref: String) async throws {
-        let _: EmptyResponse = try await send("PUT", "/v1/blocks/\(escape(ref))")
+        let _: EmptyResponse = try await send("PUT", "/blocks/\(escape(ref))")
     }
 
     func unblock(_ ref: String) async throws {
-        let _: EmptyResponse = try await send("DELETE", "/v1/blocks/\(escape(ref))")
+        let _: EmptyResponse = try await send("DELETE", "/blocks/\(escape(ref))")
     }
 
     // MARK: Calls
 
     func createCall(to ref: String, video: Bool = false, idempotencyKey: String = UUID().uuidString) async throws -> CreatedCall {
-        try await send("POST", "/v1/calls", body: CreateCall(to: ref, video: video), idempotencyKey: idempotencyKey)
+        try await send("POST", "/calls", body: CreateCall(to: ref, video: video), idempotencyKey: idempotencyKey)
     }
 
     func calls(states: [CallState] = [], limit: Int = 50, cursor: String? = nil) async throws -> Page<Call> {
         var items = [URLQueryItem(name: "limit", value: String(limit))]
         if !states.isEmpty { items.append(URLQueryItem(name: "state", value: states.map(\.rawValue).joined(separator: ","))) }
         if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
-        return try await send("GET", "/v1/calls", query: items)
+        return try await send("GET", "/calls", query: items)
     }
 
     func call(_ ringid: String) async throws -> Call {
-        try await send("GET", "/v1/calls/\(escape(ringid))")
+        try await send("GET", "/calls/\(escape(ringid))")
     }
 
     func accept(_ ringid: String, invitationID: String?) async throws -> CallWithMedia {
-        try await send("POST", "/v1/calls/\(escape(ringid))/accept", body: AcceptCall(invitationID: invitationID))
+        try await send("POST", "/calls/\(escape(ringid))/accept", body: AcceptCall(invitationID: invitationID))
     }
 
     @discardableResult
     func decline(_ ringid: String, invitationID: String?, reason: String?) async throws -> Call {
         let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = DeclineCall(invitationID: invitationID, reason: reason?.isEmpty == false ? reason : nil, giveNoReason: false)
-        let envelope: CallEnvelope = try await send("POST", "/v1/calls/\(escape(ringid))/decline", body: body)
+        let envelope: CallEnvelope = try await send("POST", "/calls/\(escape(ringid))/decline", body: body)
         return envelope.call
     }
 
     @discardableResult
     func silence(_ ringid: String, invitationID: String?) async throws -> Call {
-        let envelope: CallEnvelope = try await send("POST", "/v1/calls/\(escape(ringid))/silence", body: SilenceCall(invitationID: invitationID))
+        let envelope: CallEnvelope = try await send("POST", "/calls/\(escape(ringid))/silence", body: SilenceCall(invitationID: invitationID))
         return envelope.call
     }
 
     @discardableResult
     func leave(_ ringid: String) async throws -> Call {
-        let envelope: CallEnvelope = try await send("POST", "/v1/calls/\(escape(ringid))/leave", body: EmptyBody())
+        let envelope: CallEnvelope = try await send("POST", "/calls/\(escape(ringid))/leave", body: EmptyBody())
         return envelope.call
     }
 
     func invite(_ ringid: String, to ref: String, idempotencyKey: String = UUID().uuidString) async throws -> InvitedCall {
-        try await send("POST", "/v1/calls/\(escape(ringid))/invite", body: InviteToCall(to: ref), idempotencyKey: idempotencyKey)
+        try await send("POST", "/calls/\(escape(ringid))/invite", body: InviteToCall(to: ref), idempotencyKey: idempotencyKey)
     }
 
     func media(_ ringid: String) async throws -> CallWithMedia {
-        try await send("POST", "/v1/calls/\(escape(ringid))/media", body: EmptyBody())
+        try await send("POST", "/calls/\(escape(ringid))/media", body: EmptyBody())
     }
 
     /// Asks another of this account's devices to take the call.
     func offerHandoff(_ ringid: String, to deviceID: String) async throws -> OfferedHandoff {
-        try await send("POST", "/v1/calls/\(escape(ringid))/handoff", body: OfferHandoff(deviceID: deviceID))
+        try await send("POST", "/calls/\(escape(ringid))/handoff", body: OfferHandoff(deviceID: deviceID))
     }
 
     /// Takes this account's offer on the call back, or turns it down.
     @discardableResult
     func withdrawHandoff(_ ringid: String) async throws -> Call {
-        let envelope: CallEnvelope = try await send("DELETE", "/v1/calls/\(escape(ringid))/handoff")
+        let envelope: CallEnvelope = try await send("DELETE", "/calls/\(escape(ringid))/handoff")
         return envelope.call
     }
 
     func transcript(_ ringid: String, afterSeq: Int = 0, limit: Int = 200) async throws -> TranscriptPage {
-        try await send("GET", "/v1/calls/\(escape(ringid))/transcript", query: [
+        try await send("GET", "/calls/\(escape(ringid))/transcript", query: [
             URLQueryItem(name: "after_seq", value: String(afterSeq)),
             URLQueryItem(name: "limit", value: String(limit)),
         ])
@@ -209,12 +209,12 @@ struct APIClient: Sendable {
     }
 
     func recording(_ ringid: String) async throws -> Recording {
-        try await send("GET", "/v1/calls/\(escape(ringid))/recording")
+        try await send("GET", "/calls/\(escape(ringid))/recording")
     }
 
     /// Asks for an archived recording back. It takes hours; `recording.restored` says when it is there.
     func restoreRecording(_ ringid: String) async throws -> Recording {
-        try await send("POST", "/v1/calls/\(escape(ringid))/recording/restore")
+        try await send("POST", "/calls/\(escape(ringid))/recording/restore")
     }
 
     // MARK: Voicemail
@@ -222,33 +222,33 @@ struct APIClient: Sendable {
     func voicemails(limit: Int = 50, cursor: String? = nil) async throws -> Page<Voicemail> {
         var items = [URLQueryItem(name: "limit", value: String(limit))]
         if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
-        return try await send("GET", "/v1/voicemails", query: items)
+        return try await send("GET", "/voicemails", query: items)
     }
 
     func voicemail(_ id: String) async throws -> Voicemail {
-        try await send("GET", "/v1/voicemails/\(escape(id))")
+        try await send("GET", "/voicemails/\(escape(id))")
     }
 
     func markVoicemailRead(_ id: String) async throws -> Voicemail {
-        try await send("PATCH", "/v1/voicemails/\(escape(id))", body: VoicemailReadPatch(read: true))
+        try await send("PATCH", "/voicemails/\(escape(id))", body: VoicemailReadPatch(read: true))
     }
 
     func deleteVoicemail(_ id: String) async throws {
-        let _: EmptyResponse = try await send("DELETE", "/v1/voicemails/\(escape(id))")
+        let _: EmptyResponse = try await send("DELETE", "/voicemails/\(escape(id))")
     }
 
     // MARK: Settings
 
     func settings() async throws -> Settings {
-        try await send("GET", "/v1/settings")
+        try await send("GET", "/settings")
     }
 
     func patchSettings(_ patch: JSONValue) async throws -> Settings {
-        try await send("PATCH", "/v1/settings", body: patch)
+        try await send("PATCH", "/settings", body: patch)
     }
 
     func voices() async throws -> VoiceList {
-        try await send("GET", "/v1/voices")
+        try await send("GET", "/voices")
     }
 
     // MARK: Transport

@@ -1175,7 +1175,7 @@ impl App {
         });
     }
 
-    /// `PATCH /v1/settings`, then show what the server stored.
+    /// `PATCH /settings`, then show what the server stored.
     pub fn update_settings(&self, patch: SettingsPatch, done: &'static str) {
         let client = self.client();
         let app = self.clone();
@@ -1818,7 +1818,7 @@ impl App {
     }
 
     /// Rejoins a call the server says this device carries although the app has no session for
-    /// it (`POST /v1/calls/{ringid}/media`), as after a restart mid-call.
+    /// it (`POST /calls/{ringid}/media`), as after a restart mid-call.
     fn restore_call(&self, ringid: String) {
         if self.has_active_call() || self.0.restoring.replace(true) {
             return;

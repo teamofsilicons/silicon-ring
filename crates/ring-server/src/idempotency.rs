@@ -225,9 +225,9 @@ mod tests {
 
     #[test]
     fn a_long_path_fits_the_index_and_keeps_its_account() {
-        let short = scope("a", "POST", "/v1/calls", "key-0001");
-        assert_eq!(short, "a:POST:/v1/calls:key-0001");
-        let path = format!("/v1/calls/{}/invite", "x".repeat(5000));
+        let short = scope("a", "POST", "/calls", "key-0001");
+        assert_eq!(short, "a:POST:/calls:key-0001");
+        let path = format!("/calls/{}/invite", "x".repeat(5000));
         let long = scope("a", "POST", &path, "key-0001");
         assert!(long.len() < 100 && long.starts_with("a:"));
         assert_ne!(long, scope("a", "POST", &path, "key-0002"));

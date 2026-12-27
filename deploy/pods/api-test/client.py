@@ -299,4 +299,4 @@ def accounts_event(kind, data, event_id=None, secret=ACCOUNTS_WEBHOOK_SECRET, co
     now = str(int(time.time()))
     signature = hmac.new(secret.encode(), now.encode() + b"." + body, hashlib.sha256).hexdigest()
     headers = {"X-Accounts-Timestamp": now, "X-Accounts-Signature": f"v1={signature}"}
-    return ring("POST", "/v1/accounts/webhook", body=body, headers=headers, copy=copy)
+    return ring("POST", "/accounts/webhook", body=body, headers=headers, copy=copy)

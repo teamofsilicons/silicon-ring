@@ -1,7 +1,7 @@
 //! Silicon Ring client SDK.
 //!
 //! - [`Client`]: every HTTP endpoint of `udd/api.md`, typed with [`proto`].
-//! - [`events`]: the realtime WebSocket (`/v1/ws`) with automatic reconnect.
+//! - [`events`]: the realtime WebSocket (`/ws`) with automatic reconnect.
 //! - [`auth`]: PKCE and a loopback redirect receiver for desktop carbon sign-in.
 //! - [`media`] (feature `media`): join a call's LiveKit room with platform audio (mic + speaker,
 //!   echo cancellation), mute, pick devices, observe speakers.

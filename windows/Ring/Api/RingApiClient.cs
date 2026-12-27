@@ -32,7 +32,7 @@ public sealed class ApiException : Exception
     public string UserMessage => string.IsNullOrWhiteSpace(Hint) ? Message : $"{Message} {Hint}";
 }
 
-/// <summary>Filters for <c>GET /v1/calls</c>.</summary>
+/// <summary>Filters for <c>GET /calls</c>.</summary>
 public sealed record CallQuery(string? States = null, string? Direction = null, string? With = null, int? Limit = null, string? Cursor = null);
 
 /// <summary>Every HTTP endpoint of udd/api.md that a carbon's desktop app uses.</summary>
@@ -67,39 +67,39 @@ public sealed class RingApiClient : IDisposable
 
     // ---- public ---------------------------------------------------------------------------------
 
-    public Task<Meta> GetMetaAsync(CancellationToken ct = default) => SendAsync<Meta>(HttpMethod.Get, "v1/meta", ct: ct);
+    public Task<Meta> GetMetaAsync(CancellationToken ct = default) => SendAsync<Meta>(HttpMethod.Get, "meta", ct: ct);
 
     // ---- auth -----------------------------------------------------------------------------------
 
     public Task<SessionGrant> SignInCarbonAsync(CarbonLoginRequest request, CancellationToken ct = default) =>
-        SendAsync<SessionGrant>(HttpMethod.Post, "v1/auth/carbon", request, ct: ct);
+        SendAsync<SessionGrant>(HttpMethod.Post, "auth/carbon", request, ct: ct);
 
-    public Task<MeResponse> GetMeAsync(CancellationToken ct = default) => SendAsync<MeResponse>(HttpMethod.Get, "v1/me", ct: ct);
+    public Task<MeResponse> GetMeAsync(CancellationToken ct = default) => SendAsync<MeResponse>(HttpMethod.Get, "me", ct: ct);
 
-    public Task SignOutAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Delete, "v1/session", ct: ct);
+    public Task SignOutAsync(CancellationToken ct = default) => SendAsync(HttpMethod.Delete, "session", ct: ct);
 
     // ---- devices --------------------------------------------------------------------------------
 
     public Task<Device> UpdateCurrentDeviceAsync(DeviceUpdate update, CancellationToken ct = default) =>
-        SendAsync<Device>(HttpMethod.Put, "v1/devices/current", update, ct: ct);
+        SendAsync<Device>(HttpMethod.Put, "devices/current", update, ct: ct);
 
     public async Task<List<Device>> GetDevicesAsync(CancellationToken ct = default) =>
-        (await SendAsync<ItemsResponse<Device>>(HttpMethod.Get, "v1/devices", ct: ct)).Items;
+        (await SendAsync<ItemsResponse<Device>>(HttpMethod.Get, "devices", ct: ct)).Items;
 
     public Task<Device> PatchDeviceAsync(string deviceId, DevicePatch patch, CancellationToken ct = default) =>
-        SendAsync<Device>(HttpMethod.Patch, $"v1/devices/{Seg(deviceId)}", patch, ct: ct);
+        SendAsync<Device>(HttpMethod.Patch, $"devices/{Seg(deviceId)}", patch, ct: ct);
 
     public Task RevokeDeviceAsync(string deviceId, CancellationToken ct = default) =>
-        SendAsync(HttpMethod.Delete, $"v1/devices/{Seg(deviceId)}", ct: ct);
+        SendAsync(HttpMethod.Delete, $"devices/{Seg(deviceId)}", ct: ct);
 
     // ---- people ---------------------------------------------------------------------------------
 
     public Task<AccountLookup> LookupAccountAsync(string reference, CancellationToken ct = default) =>
-        SendAsync<AccountLookup>(HttpMethod.Get, $"v1/accounts/{Seg(reference)}", ct: ct);
+        SendAsync<AccountLookup>(HttpMethod.Get, $"accounts/{Seg(reference)}", ct: ct);
 
     public async Task<List<RecentPerson>> GetRecentPeopleAsync(string? query = null, int limit = 20, CancellationToken ct = default)
     {
-        var path = $"v1/people/recent?limit={limit}";
+        var path = $"people/recent?limit={limit}";
         if (!string.IsNullOrWhiteSpace(query))
         {
             path += $"&q={Uri.EscapeDataString(query)}";
@@ -110,7 +110,7 @@ public sealed class RingApiClient : IDisposable
     // ---- calls ----------------------------------------------------------------------------------
 
     public Task<CreatedCall> CreateCallAsync(string to, bool video = false, CancellationToken ct = default) =>
-        SendAsync<CreatedCall>(HttpMethod.Post, "v1/calls", new CreateCallRequest { To = to, Video = video ? true : null }, NewIdempotencyKey(), ct);
+        SendAsync<CreatedCall>(HttpMethod.Post, "calls", new CreateCallRequest { To = to, Video = video ? true : null }, NewIdempotencyKey(), ct);
 
     public Task<ApiPage<Call>> ListCallsAsync(CallQuery query, CancellationToken ct = default)
     {
@@ -120,85 +120,85 @@ public sealed class RingApiClient : IDisposable
         if (query.With is not null) parts.Add($"with={Uri.EscapeDataString(query.With)}");
         if (query.Limit is int limit) parts.Add($"limit={limit}");
         if (query.Cursor is not null) parts.Add($"cursor={Uri.EscapeDataString(query.Cursor)}");
-        var path = parts.Count == 0 ? "v1/calls" : "v1/calls?" + string.Join('&', parts);
+        var path = parts.Count == 0 ? "calls" : "calls?" + string.Join('&', parts);
         return SendAsync<ApiPage<Call>>(HttpMethod.Get, path, ct: ct);
     }
 
     public Task<Call> GetCallAsync(string ringid, CancellationToken ct = default) =>
-        SendAsync<Call>(HttpMethod.Get, $"v1/calls/{Seg(ringid)}", ct: ct);
+        SendAsync<Call>(HttpMethod.Get, $"calls/{Seg(ringid)}", ct: ct);
 
     public Task<CallWithMedia> AcceptAsync(string ringid, string? invitationId, CancellationToken ct = default) =>
-        SendAsync<CallWithMedia>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/accept", new AcceptRequest { InvitationId = invitationId }, ct: ct);
+        SendAsync<CallWithMedia>(HttpMethod.Post, $"calls/{Seg(ringid)}/accept", new AcceptRequest { InvitationId = invitationId }, ct: ct);
 
     public async Task<Call> DeclineAsync(string ringid, string? invitationId, string? reason, CancellationToken ct = default)
     {
         var body = new DeclineRequest { InvitationId = invitationId, Reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim() };
-        return (await SendAsync<CallEnvelope>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/decline", body, ct: ct)).Call;
+        return (await SendAsync<CallEnvelope>(HttpMethod.Post, $"calls/{Seg(ringid)}/decline", body, ct: ct)).Call;
     }
 
     public async Task<Call> SilenceAsync(string ringid, string? invitationId, CancellationToken ct = default) =>
-        (await SendAsync<CallEnvelope>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/silence", new SilenceRequest { InvitationId = invitationId }, ct: ct)).Call;
+        (await SendAsync<CallEnvelope>(HttpMethod.Post, $"calls/{Seg(ringid)}/silence", new SilenceRequest { InvitationId = invitationId }, ct: ct)).Call;
 
     public async Task<Call> LeaveAsync(string ringid, CancellationToken ct = default) =>
-        (await SendAsync<CallEnvelope>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/leave", new JsonObject(), ct: ct)).Call;
+        (await SendAsync<CallEnvelope>(HttpMethod.Post, $"calls/{Seg(ringid)}/leave", new JsonObject(), ct: ct)).Call;
 
     public Task<InvitedCall> InviteAsync(string ringid, string to, CancellationToken ct = default) =>
-        SendAsync<InvitedCall>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/invite", new InviteRequest { To = to }, NewIdempotencyKey(), ct);
+        SendAsync<InvitedCall>(HttpMethod.Post, $"calls/{Seg(ringid)}/invite", new InviteRequest { To = to }, NewIdempotencyKey(), ct);
 
     /// <summary>A media grant for this device: rejoin, or hand the call off to this device.</summary>
     public Task<CallWithMedia> ClaimMediaAsync(string ringid, CancellationToken ct = default) =>
-        SendAsync<CallWithMedia>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/media", new JsonObject(), ct: ct);
+        SendAsync<CallWithMedia>(HttpMethod.Post, $"calls/{Seg(ringid)}/media", new JsonObject(), ct: ct);
 
     /// <summary>Asks another of this account's devices to take the call over; an earlier ask for it is replaced.</summary>
     public Task<OfferedHandoff> OfferHandoffAsync(string ringid, string deviceId, CancellationToken ct = default) =>
-        SendAsync<OfferedHandoff>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/handoff", new HandoffRequest { DeviceId = deviceId }, ct: ct);
+        SendAsync<OfferedHandoff>(HttpMethod.Post, $"calls/{Seg(ringid)}/handoff", new HandoffRequest { DeviceId = deviceId }, ct: ct);
 
     /// <summary>Takes the ask back, or turns one made to this device down.</summary>
     public Task WithdrawHandoffAsync(string ringid, CancellationToken ct = default) =>
-        SendAsync(HttpMethod.Delete, $"v1/calls/{Seg(ringid)}/handoff", ct: ct);
+        SendAsync(HttpMethod.Delete, $"calls/{Seg(ringid)}/handoff", ct: ct);
 
     public Task<TranscriptPage> GetTranscriptAsync(string ringid, long afterSeq = 0, int limit = 200, CancellationToken ct = default) =>
-        SendAsync<TranscriptPage>(HttpMethod.Get, $"v1/calls/{Seg(ringid)}/transcript?after_seq={afterSeq}&limit={limit}", ct: ct);
+        SendAsync<TranscriptPage>(HttpMethod.Get, $"calls/{Seg(ringid)}/transcript?after_seq={afterSeq}&limit={limit}", ct: ct);
 
     public Task<Recording> GetRecordingAsync(string ringid, CancellationToken ct = default) =>
-        SendAsync<Recording>(HttpMethod.Get, $"v1/calls/{Seg(ringid)}/recording", ct: ct);
+        SendAsync<Recording>(HttpMethod.Get, $"calls/{Seg(ringid)}/recording", ct: ct);
 
     /// <summary>
     /// Asks for an archived recording back. It takes hours; <see cref="EventTypes.RecordingRestored"/>
     /// says when it is there.
     /// </summary>
     public Task<Recording> RestoreRecordingAsync(string ringid, CancellationToken ct = default) =>
-        SendAsync<Recording>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/recording/restore", ct: ct);
+        SendAsync<Recording>(HttpMethod.Post, $"calls/{Seg(ringid)}/recording/restore", ct: ct);
 
     // ---- voicemail ------------------------------------------------------------------------------
 
     public Task<ApiPage<Voicemail>> ListVoicemailsAsync(bool unreadOnly = false, int limit = 50, string? cursor = null, CancellationToken ct = default)
     {
-        var path = $"v1/voicemails?limit={limit}";
+        var path = $"voicemails?limit={limit}";
         if (unreadOnly) path += "&unread=true";
         if (cursor is not null) path += $"&cursor={Uri.EscapeDataString(cursor)}";
         return SendAsync<ApiPage<Voicemail>>(HttpMethod.Get, path, ct: ct);
     }
 
     public Task<Voicemail> GetVoicemailAsync(string id, CancellationToken ct = default) =>
-        SendAsync<Voicemail>(HttpMethod.Get, $"v1/voicemails/{Seg(id)}", ct: ct);
+        SendAsync<Voicemail>(HttpMethod.Get, $"voicemails/{Seg(id)}", ct: ct);
 
     public Task<Voicemail> SetVoicemailReadAsync(string id, bool read, CancellationToken ct = default) =>
-        SendAsync<Voicemail>(HttpMethod.Patch, $"v1/voicemails/{Seg(id)}", new VoicemailReadPatch { Read = read }, ct: ct);
+        SendAsync<Voicemail>(HttpMethod.Patch, $"voicemails/{Seg(id)}", new VoicemailReadPatch { Read = read }, ct: ct);
 
     public Task DeleteVoicemailAsync(string id, CancellationToken ct = default) =>
-        SendAsync(HttpMethod.Delete, $"v1/voicemails/{Seg(id)}", ct: ct);
+        SendAsync(HttpMethod.Delete, $"voicemails/{Seg(id)}", ct: ct);
 
     // ---- settings -------------------------------------------------------------------------------
 
     public Task<RingSettings> GetSettingsAsync(CancellationToken ct = default) =>
-        SendAsync<RingSettings>(HttpMethod.Get, "v1/settings", ct: ct);
+        SendAsync<RingSettings>(HttpMethod.Get, "settings", ct: ct);
 
     public Task<RingSettings> PatchSettingsAsync(JsonObject patch, CancellationToken ct = default) =>
-        SendAsync<RingSettings>(HttpMethod.Patch, "v1/settings", patch, ct: ct);
+        SendAsync<RingSettings>(HttpMethod.Patch, "settings", patch, ct: ct);
 
     public Task<VoiceList> GetVoicesAsync(CancellationToken ct = default) =>
-        SendAsync<VoiceList>(HttpMethod.Get, "v1/voices", ct: ct);
+        SendAsync<VoiceList>(HttpMethod.Get, "voices", ct: ct);
 
     // ---- plumbing -------------------------------------------------------------------------------
 

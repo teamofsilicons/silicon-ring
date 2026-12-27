@@ -133,7 +133,7 @@ cd web && npm run dev               # http://localhost:1420, calling http://loca
 ```
 
 The server needs a Silicon Accounts app secret for an app whose redirect URIs include your local
-callback (`http://localhost:8765/v1/auth/web/callback`), plus OpenAI and Deepgram keys for representatives and transcription. `.env.example`
+callback (`http://localhost:8765/auth/web/callback`), plus OpenAI and Deepgram keys for representatives and transcription. `.env.example`
 lists every variable.
 
 ### Addresses

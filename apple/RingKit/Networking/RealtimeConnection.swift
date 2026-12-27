@@ -1,7 +1,7 @@
 import Foundation
 import Network
 
-/// The realtime WebSocket (`/v1/ws`): keepalive pings, reconnect with backoff, and a liveness check.
+/// The realtime WebSocket (`/ws`): keepalive pings, reconnect with backoff, and a liveness check.
 /// Callers reconcile with the REST API whenever `ready` arrives.
 @MainActor
 final class RealtimeConnection {

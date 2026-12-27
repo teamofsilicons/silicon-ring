@@ -677,7 +677,7 @@ async fn a_page_of_calls_takes_a_fixed_number_of_queries() {
         let counting = tracing_subscriber::registry()
             .with(Queries(queries.clone()))
             .set_default();
-        let request = Request::get(format!("/v1/calls?limit={limit}"))
+        let request = Request::get(format!("/calls?limit={limit}"))
             .header("authorization", format!("Bearer {}", token("dev_1")))
             .body(axum::body::Body::empty())
             .unwrap();

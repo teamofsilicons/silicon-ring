@@ -189,7 +189,7 @@ impl CallData {
             .collect()
     }
 
-    /// A direct call has exactly one invitation: the callee of `POST /v1/calls`.
+    /// A direct call has exactly one invitation: the callee of `POST /calls`.
     pub fn is_direct(&self) -> bool {
         self.invitations.len() == 1
     }

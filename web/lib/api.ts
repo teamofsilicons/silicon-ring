@@ -113,7 +113,7 @@ async function request<T>(method: Method, path: string, { body, idempotencyKey, 
 const enc = encodeURIComponent;
 
 /** Starts a web sign-in. The browser comes back to `next` on this site. */
-export const signInUrl = (next: string) => `${addresses().ringBackend}/v1/auth/web/start?next=${enc(next)}`;
+export const signInUrl = (next: string) => `${addresses().ringBackend}/auth/web/start?next=${enc(next)}`;
 
 function query(params: Record<string, string | number | boolean | null | undefined>) {
   const search = new URLSearchParams();
@@ -123,57 +123,57 @@ function query(params: Record<string, string | number | boolean | null | undefin
 }
 
 export const api = {
-  meta: () => request<Meta>('GET', '/v1/meta'),
-  me: () => request<Me>('GET', '/v1/me'),
-  signOut: () => request<void>('DELETE', '/v1/session'),
-  deleteAccount: () => request<void>('DELETE', '/v1/me', { body: { confirm: 'delete' } }),
+  meta: () => request<Meta>('GET', '/meta'),
+  me: () => request<Me>('GET', '/me'),
+  signOut: () => request<void>('DELETE', '/session'),
+  deleteAccount: () => request<void>('DELETE', '/me', { body: { confirm: 'delete' } }),
 
-  updateCurrentDevice: (update: DeviceUpdate) => request<Device>('PUT', '/v1/devices/current', { body: update }),
-  devices: () => request<{ items: Device[] }>('GET', '/v1/devices'),
-  patchDevice: (deviceId: string, patch: { name?: string; ring_enabled?: boolean }) => request<Device>('PATCH', `/v1/devices/${enc(deviceId)}`, { body: patch }),
-  revokeDevice: (deviceId: string) => request<void>('DELETE', `/v1/devices/${enc(deviceId)}`),
+  updateCurrentDevice: (update: DeviceUpdate) => request<Device>('PUT', '/devices/current', { body: update }),
+  devices: () => request<{ items: Device[] }>('GET', '/devices'),
+  patchDevice: (deviceId: string, patch: { name?: string; ring_enabled?: boolean }) => request<Device>('PATCH', `/devices/${enc(deviceId)}`, { body: patch }),
+  revokeDevice: (deviceId: string) => request<void>('DELETE', `/devices/${enc(deviceId)}`),
 
-  lookup: (ref: string, signal?: AbortSignal) => request<AccountLookup>('GET', `/v1/accounts/${enc(ref)}`, { signal }),
-  recentPeople: (q = '', limit = 20, signal?: AbortSignal) => request<{ items: RecentPerson[] }>('GET', `/v1/people/recent${query({ q, limit })}`, { signal }),
+  lookup: (ref: string, signal?: AbortSignal) => request<AccountLookup>('GET', `/accounts/${enc(ref)}`, { signal }),
+  recentPeople: (q = '', limit = 20, signal?: AbortSignal) => request<{ items: RecentPerson[] }>('GET', `/people/recent${query({ q, limit })}`, { signal }),
 
   /** The accounts you blocked. Their calls and invitations to you end unanswered without ringing any of your devices. */
-  blocks: () => request<{ items: Account[] }>('GET', '/v1/blocks'),
+  blocks: () => request<{ items: Account[] }>('GET', '/blocks'),
   /** `ref` is a c:/si: id or a uuid. Both are idempotent. */
-  block: (ref: string) => request<void>('PUT', `/v1/blocks/${enc(ref)}`),
-  unblock: (ref: string) => request<void>('DELETE', `/v1/blocks/${enc(ref)}`),
+  block: (ref: string) => request<void>('PUT', `/blocks/${enc(ref)}`),
+  unblock: (ref: string) => request<void>('DELETE', `/blocks/${enc(ref)}`),
 
   calls: (params: { state?: string; direction?: string; with?: string; limit?: number; cursor?: string | null } = {}) =>
-    request<Page<Call>>('GET', `/v1/calls${query(params)}`),
-  call: (ringid: string) => request<Call>('GET', `/v1/calls/${enc(ringid)}`),
+    request<Page<Call>>('GET', `/calls${query(params)}`),
+  call: (ringid: string) => request<Call>('GET', `/calls/${enc(ringid)}`),
   /** `video` rings as a video call; older servers don't know the field, so it is sent only when true. */
   createCall: (to: string, video = false, idempotencyKey = newIdempotencyKey()) =>
-    request<CreatedCall>('POST', '/v1/calls', { body: { to, video: video || undefined }, idempotencyKey }),
-  accept: (ringid: string, invitationId?: string) => request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/accept`, { body: { invitation_id: invitationId } }),
+    request<CreatedCall>('POST', '/calls', { body: { to, video: video || undefined }, idempotencyKey }),
+  accept: (ringid: string, invitationId?: string) => request<CallWithMedia>('POST', `/calls/${enc(ringid)}/accept`, { body: { invitation_id: invitationId } }),
   decline: (ringid: string, invitationId: string | undefined, reason?: string) =>
-    request<{ call: Call }>('POST', `/v1/calls/${enc(ringid)}/decline`, { body: { invitation_id: invitationId, reason: reason || undefined } }),
-  silence: (ringid: string, invitationId?: string) => request<{ call: Call }>('POST', `/v1/calls/${enc(ringid)}/silence`, { body: { invitation_id: invitationId } }),
-  leave: (ringid: string) => request<{ call: Call }>('POST', `/v1/calls/${enc(ringid)}/leave`, { body: {} }),
+    request<{ call: Call }>('POST', `/calls/${enc(ringid)}/decline`, { body: { invitation_id: invitationId, reason: reason || undefined } }),
+  silence: (ringid: string, invitationId?: string) => request<{ call: Call }>('POST', `/calls/${enc(ringid)}/silence`, { body: { invitation_id: invitationId } }),
+  leave: (ringid: string) => request<{ call: Call }>('POST', `/calls/${enc(ringid)}/leave`, { body: {} }),
   invite: (ringid: string, to: string, idempotencyKey = newIdempotencyKey()) =>
-    request<{ call: Call; invitation: Invitation }>('POST', `/v1/calls/${enc(ringid)}/invite`, { body: { to }, idempotencyKey }),
-  media: (ringid: string) => request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/media`, { body: {} }),
+    request<{ call: Call; invitation: Invitation }>('POST', `/calls/${enc(ringid)}/invite`, { body: { to }, idempotencyKey }),
+  media: (ringid: string) => request<CallWithMedia>('POST', `/calls/${enc(ringid)}/media`, { body: {} }),
   /** Asks another of your devices to take the call. Nothing moves until it does. */
   offerHandoff: (ringid: string, deviceId: string) =>
-    request<{ call: Call; offer: HandoffOffer }>('POST', `/v1/calls/${enc(ringid)}/handoff`, { body: { device_id: deviceId } }),
+    request<{ call: Call; offer: HandoffOffer }>('POST', `/calls/${enc(ringid)}/handoff`, { body: { device_id: deviceId } }),
   /** Takes the offer back, or turns it down on the device that was asked. */
-  withdrawHandoff: (ringid: string) => request<{ call: Call }>('DELETE', `/v1/calls/${enc(ringid)}/handoff`),
-  transcript: (ringid: string, afterSeq = 0, limit = 200) => request<TranscriptPage>('GET', `/v1/calls/${enc(ringid)}/transcript${query({ after_seq: afterSeq, limit })}`),
-  recording: (ringid: string) => request<Recording>('GET', `/v1/calls/${enc(ringid)}/recording`),
+  withdrawHandoff: (ringid: string) => request<{ call: Call }>('DELETE', `/calls/${enc(ringid)}/handoff`),
+  transcript: (ringid: string, afterSeq = 0, limit = 200) => request<TranscriptPage>('GET', `/calls/${enc(ringid)}/transcript${query({ after_seq: afterSeq, limit })}`),
+  recording: (ringid: string) => request<Recording>('GET', `/calls/${enc(ringid)}/recording`),
   /** Asks for an archived recording back. It takes hours; `recording.restored` says when it is there. */
-  restoreRecording: (ringid: string) => request<Recording>('POST', `/v1/calls/${enc(ringid)}/recording/restore`),
+  restoreRecording: (ringid: string) => request<Recording>('POST', `/calls/${enc(ringid)}/recording/restore`),
 
   voicemails: (params: { unread?: boolean; limit?: number; cursor?: string | null } = {}) =>
-    request<Page<Voicemail>>('GET', `/v1/voicemails${query({ unread: params.unread ? true : undefined, limit: params.limit, cursor: params.cursor })}`),
-  voicemail: (id: string) => request<Voicemail>('GET', `/v1/voicemails/${enc(id)}`),
-  markVoicemail: (id: string, read: boolean) => request<Voicemail>('PATCH', `/v1/voicemails/${enc(id)}`, { body: { read } }),
-  deleteVoicemail: (id: string) => request<void>('DELETE', `/v1/voicemails/${enc(id)}`),
+    request<Page<Voicemail>>('GET', `/voicemails${query({ unread: params.unread ? true : undefined, limit: params.limit, cursor: params.cursor })}`),
+  voicemail: (id: string) => request<Voicemail>('GET', `/voicemails/${enc(id)}`),
+  markVoicemail: (id: string, read: boolean) => request<Voicemail>('PATCH', `/voicemails/${enc(id)}`, { body: { read } }),
+  deleteVoicemail: (id: string) => request<void>('DELETE', `/voicemails/${enc(id)}`),
 
-  settings: () => request<Settings>('GET', '/v1/settings'),
-  patchSettings: (patch: SettingsPatch) => request<Settings>('PATCH', '/v1/settings', { body: patch }),
+  settings: () => request<Settings>('GET', '/settings'),
+  patchSettings: (patch: SettingsPatch) => request<Settings>('PATCH', '/settings', { body: patch }),
 };
 
 /** Reads every transcript page after `afterSeq`. */

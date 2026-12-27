@@ -4,7 +4,7 @@ namespace Ring.Services;
 /// Every teamofsilicons.com address the app uses. Nothing else in <c>windows/</c> spells one out.
 ///
 /// <c>backend.ring.teamofsilicons.com</c> is Ring's server, which the app calls. The others are
-/// pages a person opens; the server names them in <c>/v1/meta</c>, so a copy of Ring run by another
+/// pages a person opens; the server names them in <c>/meta</c>, so a copy of Ring run by another
 /// company only needs its server's address, and these are for until it has answered.
 /// </summary>
 public static class Endpoints

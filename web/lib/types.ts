@@ -247,7 +247,7 @@ export interface SettingsPatch {
 
 export type RingingStoppedReason = 'accepted_elsewhere' | 'declined' | 'silenced' | 'cancelled' | 'missed';
 
-/** A server frame on /v1/ws. `at` is the server's clock when it sent the frame. */
+/** A server frame on /ws. `at` is the server's clock when it sent the frame. */
 export type RealtimeEvent = { at?: string } & (
   | { type: 'ready'; data: { account: Account; device_id: string } }
   | { type: 'call.incoming'; data: { call: Call; invitation: Invitation } }

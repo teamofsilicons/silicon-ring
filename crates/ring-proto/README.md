@@ -34,4 +34,4 @@ crate stores nothing.
 - An optional field that the contract shows as `null` is sent as `null`, never left out.
 - Installed apps are older than the server. Add fields and feature names; do not rename or remove them. A
   field an older program will not send needs `#[serde(default)]`.
-- A client says what it can do in the `X-Ring-Supports` header, and the server says so in `/v1/meta` `features`.
+- A client says what it can do in the `X-Ring-Supports` header, and the server says so in `/meta` `features`.

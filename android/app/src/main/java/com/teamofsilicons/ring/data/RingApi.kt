@@ -56,47 +56,47 @@ class RingApi(
     // Public
 
     suspend fun meta(apiUrl: String = prefs.apiUrl.value): Meta =
-        send(Request.Builder().url(url(apiUrl, "v1/meta")).get(), Meta.serializer(), authenticated = false)
+        send(Request.Builder().url(url(apiUrl, "meta")).get(), Meta.serializer(), authenticated = false)
 
     suspend fun signInCarbon(apiUrl: String, body: CarbonLogin): Session =
         send(
-            Request.Builder().url(url(apiUrl, "v1/auth/carbon")).post(encode(CarbonLogin.serializer(), body)),
+            Request.Builder().url(url(apiUrl, "auth/carbon")).post(encode(CarbonLogin.serializer(), body)),
             Session.serializer(),
             authenticated = false,
         )
 
     // Session and devices
 
-    suspend fun me(): Me = get("v1/me", Me.serializer())
+    suspend fun me(): Me = get("me", Me.serializer())
 
-    suspend fun signOut() = delete("v1/session")
+    suspend fun signOut() = delete("session")
 
     /** Revokes [session] on its own server, for when it is no longer the current one. */
     suspend fun signOut(session: StoredSession) {
         val request = Request.Builder()
-            .url(url(session.apiUrl, "v1/session"))
+            .url(url(session.apiUrl, "session"))
             .delete()
             .header("Authorization", "Bearer ${session.token}")
         send(request, Unit.serializer(), authenticated = false)
     }
 
     suspend fun updateCurrentDevice(update: DeviceUpdate): Device =
-        put("v1/devices/current", DeviceUpdate.serializer(), update, Device.serializer())
+        put("devices/current", DeviceUpdate.serializer(), update, Device.serializer())
 
-    suspend fun devices(): List<Device> = get("v1/devices", Items.serializer(Device.serializer())).items
+    suspend fun devices(): List<Device> = get("devices", Items.serializer(Device.serializer())).items
 
     suspend fun patchDevice(deviceId: String, patch: DevicePatch): Device =
-        patch("v1/devices/${seg(deviceId)}", DevicePatch.serializer(), patch, Device.serializer())
+        patch("devices/${seg(deviceId)}", DevicePatch.serializer(), patch, Device.serializer())
 
-    suspend fun deleteDevice(deviceId: String) = delete("v1/devices/${seg(deviceId)}")
+    suspend fun deleteDevice(deviceId: String) = delete("devices/${seg(deviceId)}")
 
     // People
 
-    suspend fun lookup(ref: String): AccountLookup = get("v1/accounts/${seg(ref)}", AccountLookup.serializer())
+    suspend fun lookup(ref: String): AccountLookup = get("accounts/${seg(ref)}", AccountLookup.serializer())
 
     suspend fun recentPeople(query: String?, limit: Int = 20): List<RecentPerson> =
         get(
-            "v1/people/recent",
+            "people/recent",
             Items.serializer(RecentPerson.serializer()),
             "q" to query?.takeIf { it.isNotBlank() },
             "limit" to limit.toString(),
@@ -105,46 +105,46 @@ class RingApi(
     // Calls
 
     suspend fun calls(states: String? = null, limit: Int = 50, cursor: String? = null): Page<Call> =
-        get("v1/calls", Page.serializer(Call.serializer()), "state" to states, "limit" to limit.toString(), "cursor" to cursor)
+        get("calls", Page.serializer(Call.serializer()), "state" to states, "limit" to limit.toString(), "cursor" to cursor)
 
-    suspend fun call(ringid: String): Call = get("v1/calls/${seg(ringid)}", Call.serializer())
+    suspend fun call(ringid: String): Call = get("calls/${seg(ringid)}", Call.serializer())
 
     suspend fun createCall(to: String, video: Boolean = false, idempotencyKey: String = UUID.randomUUID().toString()): CreatedCall =
-        post("v1/calls", CreateCall.serializer(), CreateCall(to, video = if (video) true else null), CreatedCall.serializer(), idempotencyKey)
+        post("calls", CreateCall.serializer(), CreateCall(to, video = if (video) true else null), CreatedCall.serializer(), idempotencyKey)
 
     suspend fun accept(ringid: String, invitationId: String?): CallWithMedia =
-        post("v1/calls/${seg(ringid)}/accept", AcceptCall.serializer(), AcceptCall(invitationId), CallWithMedia.serializer())
+        post("calls/${seg(ringid)}/accept", AcceptCall.serializer(), AcceptCall(invitationId), CallWithMedia.serializer())
 
     suspend fun decline(ringid: String, invitationId: String?, reason: String?): CallEnvelope =
         post(
-            "v1/calls/${seg(ringid)}/decline",
+            "calls/${seg(ringid)}/decline",
             DeclineCall.serializer(),
             DeclineCall(invitationId, reason?.takeIf { it.isNotBlank() }, giveNoReason = reason.isNullOrBlank()),
             CallEnvelope.serializer(),
         )
 
     suspend fun silence(ringid: String, invitationId: String?): CallEnvelope =
-        post("v1/calls/${seg(ringid)}/silence", SilenceCall.serializer(), SilenceCall(invitationId), CallEnvelope.serializer())
+        post("calls/${seg(ringid)}/silence", SilenceCall.serializer(), SilenceCall(invitationId), CallEnvelope.serializer())
 
     suspend fun leave(ringid: String): CallEnvelope =
-        post("v1/calls/${seg(ringid)}/leave", JsonObject.serializer(), JsonObject(emptyMap()), CallEnvelope.serializer())
+        post("calls/${seg(ringid)}/leave", JsonObject.serializer(), JsonObject(emptyMap()), CallEnvelope.serializer())
 
     suspend fun invite(ringid: String, to: String, idempotencyKey: String = UUID.randomUUID().toString()): InvitedCall =
-        post("v1/calls/${seg(ringid)}/invite", InviteToCall.serializer(), InviteToCall(to), InvitedCall.serializer(), idempotencyKey)
+        post("calls/${seg(ringid)}/invite", InviteToCall.serializer(), InviteToCall(to), InvitedCall.serializer(), idempotencyKey)
 
     suspend fun media(ringid: String): CallWithMedia =
-        post("v1/calls/${seg(ringid)}/media", JsonObject.serializer(), JsonObject(emptyMap()), CallWithMedia.serializer())
+        post("calls/${seg(ringid)}/media", JsonObject.serializer(), JsonObject(emptyMap()), CallWithMedia.serializer())
 
     /** Asks another of this account's devices to take the call. */
     suspend fun offerHandoff(ringid: String, deviceId: String): OfferedHandoff =
-        post("v1/calls/${seg(ringid)}/handoff", OfferHandoff.serializer(), OfferHandoff(deviceId), OfferedHandoff.serializer())
+        post("calls/${seg(ringid)}/handoff", OfferHandoff.serializer(), OfferHandoff(deviceId), OfferedHandoff.serializer())
 
     /** Takes back an offer made from here, or turns down one made to this device. */
-    suspend fun withdrawHandoff(ringid: String) = delete("v1/calls/${seg(ringid)}/handoff")
+    suspend fun withdrawHandoff(ringid: String) = delete("calls/${seg(ringid)}/handoff")
 
     suspend fun transcript(ringid: String, afterSeq: Long = 0, limit: Int = 200): TranscriptPage =
         get(
-            "v1/calls/${seg(ringid)}/transcript",
+            "calls/${seg(ringid)}/transcript",
             TranscriptPage.serializer(),
             "after_seq" to afterSeq.toString(),
             "limit" to limit.toString(),
@@ -162,31 +162,31 @@ class RingApi(
         }
     }
 
-    suspend fun recording(ringid: String): Recording = get("v1/calls/${seg(ringid)}/recording", Recording.serializer())
+    suspend fun recording(ringid: String): Recording = get("calls/${seg(ringid)}/recording", Recording.serializer())
 
     /** Asks for an archived recording back. It takes hours; `recording.restored` says when it is there. */
     suspend fun restoreRecording(ringid: String): Recording =
-        post("v1/calls/${seg(ringid)}/recording/restore", JsonObject.serializer(), JsonObject(emptyMap()), Recording.serializer())
+        post("calls/${seg(ringid)}/recording/restore", JsonObject.serializer(), JsonObject(emptyMap()), Recording.serializer())
 
     // Voicemail
 
     suspend fun voicemails(limit: Int = 50, cursor: String? = null): Page<Voicemail> =
-        get("v1/voicemails", Page.serializer(Voicemail.serializer()), "limit" to limit.toString(), "cursor" to cursor)
+        get("voicemails", Page.serializer(Voicemail.serializer()), "limit" to limit.toString(), "cursor" to cursor)
 
-    suspend fun voicemail(id: String): Voicemail = get("v1/voicemails/${seg(id)}", Voicemail.serializer())
+    suspend fun voicemail(id: String): Voicemail = get("voicemails/${seg(id)}", Voicemail.serializer())
 
     suspend fun markVoicemail(id: String, read: Boolean): Voicemail =
-        patch("v1/voicemails/${seg(id)}", VoicemailPatch.serializer(), VoicemailPatch(read), Voicemail.serializer())
+        patch("voicemails/${seg(id)}", VoicemailPatch.serializer(), VoicemailPatch(read), Voicemail.serializer())
 
-    suspend fun deleteVoicemail(id: String) = delete("v1/voicemails/${seg(id)}")
+    suspend fun deleteVoicemail(id: String) = delete("voicemails/${seg(id)}")
 
     // Settings
 
-    suspend fun settings(): Settings = get("v1/settings", Settings.serializer())
+    suspend fun settings(): Settings = get("settings", Settings.serializer())
 
-    /** `PATCH /v1/settings` with a raw body, because a greeting reset needs an explicit JSON null. */
+    /** `PATCH /settings` with a raw body, because a greeting reset needs an explicit JSON null. */
     suspend fun patchSettings(body: JsonObject): Settings =
-        patch("v1/settings", JsonObject.serializer(), body, Settings.serializer())
+        patch("settings", JsonObject.serializer(), body, Settings.serializer())
 
     // Plumbing
 

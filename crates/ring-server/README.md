@@ -34,16 +34,16 @@ Main groups of addresses:
 
 | Address | What it does | File |
 |---|---|---|
-| `/healthz`, `/v1/meta`, `/v1/interface.md` | health, what this server supports, the guide for Interfaces | `router.rs` |
-| `/v1/auth/…`, `/v1/me`, `/v1/session`, `/v1/devices…` | sign-in, sign-out, devices, deleting a Ring account | `sessions.rs`, `deletion.rs` |
-| `/v1/calls…`, `/v1/people/recent` | place, answer, decline, leave, invite, move, list calls | `calls/` |
-| `/v1/calls/{id}/transcript`, `/messages`, `/delegations` | what was said, and talking to a representative | `transcript.rs` |
-| `/v1/calls/{id}/recording…` | listen to a recording, ask for it back from the archive | `recordings.rs` |
-| `/v1/voicemails…` | voicemail | `voicemail.rs` |
-| `/v1/settings`, `/v1/voices`, `/v1/context/…` | settings, voices, the silicon's default context | `settings.rs` |
-| `/v1/accounts/{ref}`, `/v1/blocks…`, `/v1/notifications` | look somebody up, block, Ting on or off | `accounts.rs`, `blocks.rs`, `ting.rs` |
-| `/v1/ws` | live events | `realtime.rs` |
-| `/v1/accounts/webhook` | signed events from Silicon Accounts | `hooks.rs` |
+| `/healthz`, `/meta`, `/interface.md` | health, what this server supports, the guide for Interfaces | `router.rs` |
+| `/auth/…`, `/me`, `/session`, `/devices…` | sign-in, sign-out, devices, deleting a Ring account | `sessions.rs`, `deletion.rs` |
+| `/calls…`, `/people/recent` | place, answer, decline, leave, invite, move, list calls | `calls/` |
+| `/calls/{id}/transcript`, `/messages`, `/delegations` | what was said, and talking to a representative | `transcript.rs` |
+| `/calls/{id}/recording…` | listen to a recording, ask for it back from the archive | `recordings.rs` |
+| `/voicemails…` | voicemail | `voicemail.rs` |
+| `/settings`, `/voices`, `/context/…` | settings, voices, the silicon's default context | `settings.rs` |
+| `/accounts/{ref}`, `/blocks…`, `/notifications` | look somebody up, block, Ting on or off | `accounts.rs`, `blocks.rs`, `ting.rs` |
+| `/ws` | live events | `realtime.rs` |
+| `/accounts/webhook` | signed events from Silicon Accounts | `hooks.rs` |
 | `/internal/…` | ring-media and LiveKit, on this host only; Caddy never forwards it | `media.rs`, `hooks.rs` |
 
 Workers that run all the time: the Ting outbox and transcript batches, unfinished account deletions, restores

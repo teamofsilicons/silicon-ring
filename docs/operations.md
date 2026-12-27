@@ -93,7 +93,7 @@ output. On the host the installer:
 6. restarts in dependency order: LiveKit (only when its binary or configuration changed, because a
    restart drops calls in progress), ring-server (until `/healthz` answers), ring-media (until it
    stays up without restarting), then Caddy (reloaded when only the Caddyfile changed);
-7. checks `/healthz` and `/v1/meta` on `https://backend.ring.teamofsilicons.com` against 127.0.0.1. A fresh host gets its certificates here, which can take a minute.
+7. checks `/healthz` and `/meta` on `https://backend.ring.teamofsilicons.com` against 127.0.0.1. A fresh host gets its certificates here, which can take a minute.
 
 If any step fails, the installer puts back the previous release, configuration and database
 snapshot, restarts the services and exits non-zero; `deploy.py` prints the host's output and exits 1.
@@ -144,7 +144,7 @@ ring-media receives a camera only while a silicon is on the call, and only from 
 said it tells its user (`X-Ring-Supports: silicon_video`). It puts those cameras into one picture,
 twice a second, and sends that to GPT-Live over WebRTC.
 
-- GPT-Live takes video from `gpt-live-1.2` on. `/v1/meta` lists `silicon_video` when ring-media can
+- GPT-Live takes video from `gpt-live-1.2` on. `/meta` lists `silicon_video` when ring-media can
   show it video: the model takes it, and libwebrtc can encode H.264 on the host.
 - If WebRTC to OpenAI fails, the silicon still talks, over a WebSocket, and says it can't see. The
   log then has `no video connection to GPT-Live, using sound only`.
@@ -234,7 +234,7 @@ person when their transcription ends.
 
 ## Account deletion
 
-`DELETE /v1/me` and Accounts' `account.deleted` delete an account's Ring data (`udd/api.md`). A
+`DELETE /me` and Accounts' `account.deleted` delete an account's Ring data (`udd/api.md`). A
 deletion is queued in `pending_deletions` and S3 audio to delete in `pending_files`; ring-server
 retries both at startup and every minute, backing off to once an hour, until they complete. To see
 what is waiting (on the host, as root):
@@ -299,12 +299,12 @@ re-renders the configuration and restarts what changed.
 ## Silicon Accounts webhook
 
 Ring keeps names, photos and ids current, and ends sessions, from the Accounts webhook at
-`https://backend.ring.teamofsilicons.com/v1/accounts/webhook` (HMAC-signed; ring-server verifies it
+`https://backend.ring.teamofsilicons.com/accounts/webhook` (HMAC-signed; ring-server verifies it
 with `RING_ACCOUNTS_WEBHOOK_SECRET`).
 
 ```sh
 umask 077
-silicon-apps webhook ring set https://backend.ring.teamofsilicons.com/v1/accounts/webhook \
+silicon-apps webhook ring set https://backend.ring.teamofsilicons.com/accounts/webhook \
   --idempotency-key "$(cat secrets/platform/webhook-set-key.txt 2>/dev/null || uuidgen | tee secrets/platform/webhook-set-key.txt)" \
   --json > secrets/platform/accounts-webhook.private.json   # the whsec_ secret is shown once
 deploy/secrets.py --apply && deploy/deploy.py release
@@ -434,7 +434,7 @@ The pre-1.0 host is an x86_64 t3.small with a different secret and layout. In or
 7. Smoke test:
    ```sh
    curl -fsS https://backend.ring.teamofsilicons.com/healthz
-   curl -fsS https://backend.ring.teamofsilicons.com/v1/meta
+   curl -fsS https://backend.ring.teamofsilicons.com/meta
    silicon-accounts login --app ring -q | ring login --slt-stdin
    ring login status --json && ring call init c:<you> --start "Hello from Ring 1.0."
    ```

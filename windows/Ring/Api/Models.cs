@@ -55,7 +55,7 @@ public static class EndReasons
     public const string ServerRestart = "server_restart";
 }
 
-/// <summary>Optional server features named by <c>GET /v1/meta</c>.</summary>
+/// <summary>Optional server features named by <c>GET /meta</c>.</summary>
 public static class Features
 {
     public const string Video = "video";
@@ -546,7 +546,7 @@ public sealed class VoicemailReadPatch
     public bool Read { get; init; }
 }
 
-/// <summary>Builds the partial body for <c>PATCH /v1/settings</c>.</summary>
+/// <summary>Builds the partial body for <c>PATCH /settings</c>.</summary>
 public static class SettingsPatch
 {
     public static JsonObject VoicemailEnabled(bool enabled) =>
@@ -561,7 +561,7 @@ public static class SettingsPatch
 
 // ---- realtime ---------------------------------------------------------------------------------
 
-/// <summary>One server frame on <c>/v1/ws</c>: <c>{"type","at","data"}</c>.</summary>
+/// <summary>One server frame on <c>/ws</c>: <c>{"type","at","data"}</c>.</summary>
 public sealed class RealtimeEvent
 {
     public string Type { get; init; } = "";

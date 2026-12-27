@@ -232,7 +232,7 @@ public sealed class AppServices
         StartRealtime();
     }
 
-    /// <summary>Reads /v1/me and tells the server what this device is.</summary>
+    /// <summary>Reads /me and tells the server what this device is.</summary>
     public async Task RefreshProfileAsync(bool registerDevice)
     {
         if (_session is null)

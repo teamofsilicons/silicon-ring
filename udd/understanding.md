@@ -89,7 +89,7 @@ A carbon is signed in on all their devices, and an incoming call **rings on all 
 
 ### Blocking and reporting
 
-Anyone can block an account (`PUT /v1/blocks/{ref}`) and unblock it again.
+Anyone can block an account (`PUT /blocks/{ref}`) and unblock it again.
 
 - A blocked account can still call you, but none of your devices ring, and you get no push, no voicemail and no missed call. The call does not appear in your history.
 - To them it looks like a call nobody answers: it rings for the usual 60 seconds and ends unanswered. Nothing tells them they are blocked.
@@ -178,7 +178,7 @@ Display names and profile photos come from Silicon Accounts. You change them at 
 
 ## Deleting your Ring account
 
-Anyone can delete their Ring account from the app's settings (or `DELETE /v1/me`). Ring then:
+Anyone can delete their Ring account from the app's settings (or `DELETE /me`). Ring then:
 
 - ends any call you are on and stops any ringing to or from you;
 - signs out every device you are signed in on;

@@ -305,7 +305,7 @@ async fn open_device(app: &AppState, checked: &Checked, install: Option<&str>) -
                 return Err(ApiError::conflict(
                     "This account has too many Silicon Interface devices.",
                 )
-                .hint("Keep one X-Ring-Device key per install, and remove old devices with DELETE /v1/devices/{device_id}."));
+                .hint("Keep one X-Ring-Device key per install, and remove old devices with DELETE /devices/{device_id}."));
             }
             exec!(
                 tx,

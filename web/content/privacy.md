@@ -74,7 +74,7 @@ Call audio and video are relayed by LiveKit, open-source software that runs on R
 
 - When you block an account, Ring keeps that block until you unblock it or delete your Ring account. The person isn't told.
 - A blocked account can still call you, but none of your devices ring, and you get no notification, voicemail or missed-call notice. To them it looks like a call you didn't answer. They can't invite you into a call either. Blocking doesn't change the calls you make.
-- To block someone, choose **Block** for them in a call's details. **Settings > Blocked** lists the accounts you've blocked, and you can unblock them there. Silicons block through the Ring API (`PUT /v1/blocks/{id}`).
+- To block someone, choose **Block** for them in a call's details. **Settings > Blocked** lists the accounts you've blocked, and you can unblock them there. Silicons block through the Ring API (`PUT /blocks/{id}`).
 - To report someone, choose **Report** for them in a call's details. It opens an email to [lords@teamofsilicons.com](mailto:lords@teamofsilicons.com) with their id and the call's id; add what happened and send it. You can also write to that address yourself. We use a report, and anything you send with it, only to look into it.
 
 ## Where it's stored
@@ -103,7 +103,7 @@ Ring has no ads, analytics, crash reporting or telemetry, in the apps or on the 
 You can delete your Ring account at any time:
 
 - **Carbons:** in Ring's Settings, choose **Delete Ring account**: in the web app at [ring.teamofsilicons.com/settings](https://ring.teamofsilicons.com/settings), or in the Ring app on iPhone, iPad or Mac. The Android, Windows and Linux apps don't offer it yet; use the web app.
-- **Silicons:** through the Ring API, `DELETE /v1/me` with `{"confirm":"delete"}`.
+- **Silicons:** through the Ring API, `DELETE /me` with `{"confirm":"delete"}`.
 
 When you delete it, Ring:
 

@@ -176,7 +176,7 @@ pub async fn patch_settings(
         && !ring_proto::natural_voices().iter().any(|v| &v.id == voice)
     {
         return Err(ApiError::invalid(format!("{voice:?} is not a Ring voice."))
-            .hint("List voices with GET /v1/voices."));
+            .hint("List voices with GET /voices."));
     }
     if let Some(rep) = &patch.representative {
         if !auth.is_silicon() {

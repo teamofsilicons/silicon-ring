@@ -441,7 +441,7 @@ impl Config {
 
     /// The web sign-in callback, on this server: the sign-in and session cookies belong to it.
     pub fn web_callback_uri(&self) -> String {
-        format!("{}/v1/auth/web/callback", self.public_url)
+        format!("{}/auth/web/callback", self.public_url)
     }
 
     pub fn s3_key(&self, kind: &str, id: &str, ext: &str) -> String {

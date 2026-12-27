@@ -40,7 +40,7 @@ async fn outside(told: Arc<Outside>, request: Request) -> Response {
         .lock()
         .unwrap()
         .push(format!("{path} {}", String::from_utf8_lossy(&body)));
-    if path != "/v1/oauth/introspect" {
+    if path != "/oauth/introspect" {
         // LiveKit's empty answer.
         return ([("content-type", "application/protobuf")], Vec::new()).into_response();
     }
@@ -122,7 +122,7 @@ impl Stage {
         })
         .to_string();
         let signature = silicon_accounts_client::sign_webhook("whsec_test", at, body.as_bytes());
-        let request = Request::post("/v1/accounts/webhook")
+        let request = Request::post("/accounts/webhook")
             .header(silicon_accounts_client::TIMESTAMP_HEADER, at)
             .header(silicon_accounts_client::SIGNATURE_HEADER, signature)
             .body(axum::body::Body::from(body))
@@ -135,7 +135,7 @@ impl Stage {
     async fn me(&self, device: &str) -> [u16; 2] {
         let mut seen = [0; 2];
         for (copy, seen) in self.copies.iter().zip(&mut seen) {
-            let request = Request::get("/v1/me")
+            let request = Request::get("/me")
                 .header(header::AUTHORIZATION, format!("Bearer {}", token(device)))
                 .body(axum::body::Body::empty())
                 .unwrap();

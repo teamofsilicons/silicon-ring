@@ -29,7 +29,7 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
-/** A server frame from `GET /v1/ws`. */
+/** A server frame from `GET /ws`. */
 sealed interface RingEvent {
     data class Ready(val account: Account, val deviceId: String) : RingEvent
     data class CallIncoming(val call: Call, val invitation: Invitation) : RingEvent
@@ -173,7 +173,7 @@ class Realtime(
                     awaitWake(Long.MAX_VALUE)
                     continue
                 }
-                val url = session.apiUrl.trimEnd('/').replaceFirst(Regex("^http"), "ws") + "/v1/ws"
+                val url = session.apiUrl.trimEnd('/').replaceFirst(Regex("^http"), "ws") + "/ws"
                 val request = runCatching {
                     Request.Builder()
                         .url(url)

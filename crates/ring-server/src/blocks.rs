@@ -1,4 +1,4 @@
-//! Blocking: `GET /v1/blocks`, `PUT /v1/blocks/{ref}`, `DELETE /v1/blocks/{ref}`.
+//! Blocking: `GET /blocks`, `PUT /blocks/{ref}`, `DELETE /blocks/{ref}`.
 //!
 //! A blocked account can still call the blocker, but the call rings none of the blocker's devices
 //! (no push, no Ting, no voicemail, no missed-call notice) and ends unanswered when it times out;

@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace Ring.Api;
 
 /// <summary>
-/// The realtime socket (<c>GET /v1/ws</c>), kept open for as long as the app runs: it sends
+/// The realtime socket (<c>GET /ws</c>), kept open for as long as the app runs: it sends
 /// <c>{"type":"ping"}</c> every 25 s, treats 70 s of silence as a dead connection, and reconnects
 /// with jittered backoff (1 s up to 30 s). Events are raised on a background thread.
 /// </summary>
@@ -32,7 +32,7 @@ public sealed class RealtimeConnection : IAsyncDisposable
 
     public RealtimeConnection(Uri apiBase, string sessionToken)
     {
-        var builder = new UriBuilder(new Uri(apiBase, "v1/ws"))
+        var builder = new UriBuilder(new Uri(apiBase, "ws"))
         {
             Scheme = apiBase.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
         };

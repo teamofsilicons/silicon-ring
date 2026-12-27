@@ -180,7 +180,7 @@ media_stable() {
 
 https_ok() {
   http_ok --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/healthz" &&
-    http_ok --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/v1/meta"
+    http_ok --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/meta"
 }
 
 file_sum() { if [[ -e "$1" ]]; then sha256sum "$(readlink -f "$1")" | cut -d' ' -f1; fi; }

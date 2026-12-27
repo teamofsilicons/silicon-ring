@@ -199,8 +199,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/.well-known/openid-configuration":
             return self.answer(200, {
                 "issuer": ISSUER, "authorization_endpoint": f"{ISSUER}/authorize",
-                "token_endpoint": f"{ISSUER}/v1/oauth/token", "jwks_uri": f"{ISSUER}/.well-known/jwks.json",
-                "userinfo_endpoint": f"{ISSUER}/v1/userinfo", "response_types_supported": ["code"],
+                "token_endpoint": f"{ISSUER}/oauth/token", "jwks_uri": f"{ISSUER}/.well-known/jwks.json",
+                "userinfo_endpoint": f"{ISSUER}/userinfo", "response_types_supported": ["code"],
                 "subject_types_supported": ["public"], "id_token_signing_alg_values_supported": ["EdDSA"],
             })  # fmt: skip
         if path.endswith("jwks.json") or path.endswith("/jwks"):
@@ -208,9 +208,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, {"keys": [{
                 "kty": "OKP", "crv": "Ed25519", "use": "sig", "alg": "EdDSA", "kid": "test-key", "x": key,
             }]})  # fmt: skip
-        if path == "/v1/oauth/token":
+        if path == "/oauth/token":
             return self.token({k: v[0] for k, v in parse_qs(body.decode()).items()})
-        if path in ("/v1/oauth/introspect", "/v1/oauth/revoke"):
+        if path in ("/oauth/introspect", "/oauth/revoke"):
             token = parse_qs(body.decode()).get("token", [""])[0]
             family = S.families.get(family_of(token) or "")
             if path.endswith("revoke"):
@@ -227,17 +227,17 @@ class Handler(BaseHTTPRequestHandler):
                 "token_type": "refresh_token" if refresh else "access_token", "iat": now, "exp": now + 900,
                 "id": S.accounts[family["uuid"]], "kind": account_json(family["uuid"])["kind"],
             })  # fmt: skip
-        if path.startswith("/v1/accounts/by-id/"):
+        if path.startswith("/accounts/by-id/"):
             wanted = path.rsplit("/", 1)[1].lower()
             found = uuid_of(wanted)
             known = found in S.accounts and S.accounts[found] == wanted
             return self.answer(200, account_json(found)) if known else self.refuse(404, "account_not_found")
-        if path.startswith("/v1/accounts/") or path.startswith(f"/v1/apps/{APP}/users/"):
+        if path.startswith("/accounts/") or path.startswith(f"/apps/{APP}/users/"):
             found = path.rsplit("/", 1)[1]
             if found not in S.accounts:
                 return self.refuse(404, "account_not_found")
             return self.answer(200, {**account_json(found), "source": "test", "granted_scopes": []})
-        if path.startswith("/v1/proofs/"):
+        if path.startswith("/proofs/"):
             return self.answer(200, {
                 "proof_id": f"prf_{time.time_ns()}", "proof_token": f"proof-{time.time_ns()}",
                 "expires_at": stamp(time.time() + 300), "scopes": [],
@@ -282,14 +282,14 @@ class Handler(BaseHTTPRequestHandler):
         if not (self.headers.get("Authorization") or "").startswith("Bearer proof-"):
             return self.refuse(401, "unauthenticated")
         data = json.loads(body or b"{}")
-        if path == "/v1/tings":
+        if path == "/tings":
             S.tings.append(data)
             return self.answer(201, {"id": f"ting_{len(S.tings)}"})
-        if path == "/v1/subscriptions":
+        if path == "/subscriptions":
             number = f"sub_{len(S.subscriptions) + 1}"
             S.subscriptions[number] = data.get("for")
             return self.answer(201, {"id": number})
-        if path == "/v1/subscriptions/revoke":
+        if path == "/subscriptions/revoke":
             S.subscriptions.pop(data.get("id"), None)
             return self.answer(200, {})
         self.refuse(404, "not_found")

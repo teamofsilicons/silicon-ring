@@ -1,4 +1,4 @@
-//! Realtime events over `GET /v1/ws`.
+//! Realtime events over `GET /ws`.
 
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ const SESSION_REVOKED_CLOSE: u16 = 4401;
 #[allow(clippy::large_enum_variant)] // events dominate the stream, so boxing them buys nothing
 pub enum Update {
     /// Connected (or reconnected). Callers should reconcile state via REST
-    /// (`GET /v1/calls?state=ringing,active,voicemail`), since events may have been missed.
+    /// (`GET /calls?state=ringing,active,voicemail`), since events may have been missed.
     Connected,
     /// A server event.
     Event(Event),
@@ -61,7 +61,7 @@ impl Subscription {
 }
 
 impl Client {
-    /// Opens `/v1/ws` with this client's session and keeps it open: sends `{"type":"ping"}`
+    /// Opens `/ws` with this client's session and keeps it open: sends `{"type":"ping"}`
     /// every 25 s, reconnects with backoff (1 s → 30 s, jittered) and yields [`Update`]s.
     /// Must be called inside a Tokio runtime.
     ///
@@ -74,7 +74,7 @@ impl Client {
         url.set_scheme(scheme).map_err(|_| {
             Error::Input("The API URL cannot be turned into a WebSocket URL.".into())
         })?;
-        url.set_path("/v1/ws");
+        url.set_path("/ws");
         let target = Target {
             url: url.to_string(),
             token,

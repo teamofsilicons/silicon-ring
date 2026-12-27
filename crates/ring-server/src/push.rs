@@ -339,7 +339,7 @@ impl Push {
         let response = match self
             .http
             .post(format!(
-                "{}/v1/projects/{}/messages:send",
+                "{}/projects/{}/messages:send",
                 fcm.url, fcm.project
             ))
             .bearer_auth(access)

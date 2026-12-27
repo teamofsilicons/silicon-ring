@@ -7,7 +7,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * Every teamofsilicons.com address the app uses. Nothing else in `android/` spells one out.
  *
  * `backend.ring.teamofsilicons.com` is Ring's server, which the app calls. The others are pages a
- * person opens; the server names them in `/v1/meta`, so a copy of Ring run by another company only
+ * person opens; the server names them in `/meta`, so a copy of Ring run by another company only
  * needs its server's address (Settings > About > Server), and these are for until it has answered.
  */
 object Endpoints {

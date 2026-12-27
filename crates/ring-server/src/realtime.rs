@@ -1,4 +1,4 @@
-//! The `/v1/ws` socket, and the sockets this copy holds. Events come from `events`, which hears them
+//! The `/ws` socket, and the sockets this copy holds. Events come from `events`, which hears them
 //! from every copy.
 
 use std::collections::HashMap;

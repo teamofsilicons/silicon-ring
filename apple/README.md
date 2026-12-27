@@ -14,7 +14,7 @@ Native SwiftUI apps for carbons. One xcodegen project builds two targets from sh
 | Folder | Contents |
 |---|---|
 | `RingKit/Models` | Codable mirrors of the wire types, realtime frames and push payloads |
-| `RingKit/Networking` | `APIClient` (async/await, Bearer token, error bodies) and `RealtimeConnection` (`/v1/ws` with ping, backoff, network and wake reconnects) |
+| `RingKit/Networking` | `APIClient` (async/await, Bearer token, error bodies) and `RealtimeConnection` (`/ws` with ping, backoff, network and wake reconnects) |
 | `RingKit/Auth` | PKCE sign-in through `WebAuthenticationSession`, Keychain session storage |
 | `RingKit/Calls` | `CallMedia` (LiveKit 2.17.0; the microphone is published with platform voice processing, Opus 32 kbps, RED on, DTX off; the camera as VP8 with simulcast, up to 1280x720 at 30 fps, with adaptive stream and dynacast), `CallSession`, the `CallSystem` protocol the platforms implement |
 | `RingKit/App` | `AppModel`: session, history, rings, call flows, the camera (`AppModel+Video`), moving a call between devices (`AppModel+Offers`), reconciliation |
@@ -46,7 +46,7 @@ xcrun devicectl device process launch --device <udid> com.teamofsilicons.ring
 
 ## Video and moving calls
 
-- Video and Move call show only on a server whose `/v1/meta` lists `video` and `handoff` in `features`; without them the apps are voice only, as before.
+- Video and Move call show only on a server whose `/meta` lists `video` and `handoff` in `features`; without them the apps are voice only, as before.
 - Camera access is asked for when a call first wants the camera, after the microphone and never in the way of the sound. On iOS the camera starts only while the app is on screen, pauses in the background and comes back with the app. Voicemail turns it off.
 - A device asked to take a call shows a prompt over the app, and a notification (category `RING_HANDOFF`: Take call, Not now) when the app is not in front: the server's `call.handoff` push on iOS, one the app posts itself on a Mac that is running.
 - `com.teamofsilicons.ring:/call/<ringid>` opens a call: it is taken at once when it stands offered to this device, and otherwise its details open, with the banner to switch while another device carries it.
@@ -70,7 +70,7 @@ Companies that run their own Ring change the server in Settings → About → Se
 ## Signing and push
 
 - Team `LTBSK59BJ2`, bundle id `com.teamofsilicons.ring` on both platforms, automatic signing.
-- iOS reads the APNs environment from `embedded.mobileprovision` and registers both its VoIP and alert tokens with `PUT /v1/devices/current`.
+- iOS reads the APNs environment from `embedded.mobileprovision` and registers both its VoIP and alert tokens with `PUT /devices/current`.
 - Mac Debug builds use `macOS/Ring-Debug.entitlements` (no push, no time-sensitive), so they sign without a provisioning profile: this Mac is not registered in the developer account, and registering it (`xcodebuild … -allowProvisioningDeviceRegistration`) is a change to the account that is left to its owner. Release builds use `macOS/Ring.entitlements` and need a Developer ID (or Mac development) profile with `aps-environment`; the Mac only gets APNs alert pushes with such a profile. While Ring runs, the Mac rings through its WebSocket, so push is only the fallback for when it is not running.
 
 Ring sends no telemetry.

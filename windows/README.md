@@ -101,25 +101,25 @@ session belongs to the server that issued it, so choosing another one means sign
 
 ## How it works
 
-- **Sign-in.** `GET /v1/meta` gives the Accounts URL. Ring opens the hosted sign-in page in the
+- **Sign-in.** `GET /meta` gives the Accounts URL. Ring opens the hosted sign-in page in the
   default browser with PKCE (S256) and a random `state`, listens on
   `http://127.0.0.1:<free port>/auth/callback` with `HttpListener`, then posts the code to
-  `POST /v1/auth/carbon`. The `rst_…` token is encrypted with DPAPI for the current user in
+  `POST /auth/carbon`. The `rst_…` token is encrypted with DPAPI for the current user in
   `%LOCALAPPDATA%\Ring\session.dat`.
 - **Always listening.** Ring registers itself under `HKCU\…\Run` (`Ring.exe --background`) the
-  first time you sign in, keeps a WebSocket to `/v1/ws` open from the tray, pings every 25 s,
-  reconnects with backoff and reconciles with `GET /v1/calls?state=ringing,active,voicemail` after
+  first time you sign in, keeps a WebSocket to `/ws` open from the tray, pings every 25 s,
+  reconnects with backoff and reconciles with `GET /calls?state=ringing,active,voicemail` after
   every reconnect. Closing the window keeps it running while "Keep running in the tray" is on.
 - **Ringing.** `call.incoming` opens an always-on-top ringing window (bottom right, without stealing
   focus), shows an `IncomingCall` notification with Answer and Decline, and plays the Ring
   ringtone. Answering or silencing anywhere stops it everywhere (`call.ringing_stopped`).
-- **Calls.** The media grant from `POST /v1/calls`, `/accept` or `/media` goes to
+- **Calls.** The media grant from `POST /calls`, `/accept` or `/media` goes to
   `ring_media_connect`. Events (state, active speakers, levels) come back as JSON on a native
   thread and are marshalled to the UI thread. If audio drops, or Ring restarts while the server
-  says this PC still carries a call, Ring reclaims it with `POST /v1/calls/{ringid}/media` within
+  says this PC still carries a call, Ring reclaims it with `POST /calls/{ringid}/media` within
   the server's 30 s grace period. Interim transcript lines are replaced by the final entry with
   the same `segment_id`.
-- **Video.** Shown where `GET /v1/meta` lists `video`. "Video call" next to Call places the call
+- **Video.** Shown where `GET /meta` lists `video`. "Video call" next to Call places the call
   with `"video": true`; answering such a call turns the camera on, "Answer without video" doesn't,
   and any carbon can turn a camera on in any call. The camera is opened with
   `Windows.Media.Capture` only then, in the format nearest 1280 by 720 at 30 pictures a second, and
@@ -134,8 +134,8 @@ session belongs to the server that issued it, so choosing another one means sign
 - **Handoff.** When the call is active on another of your devices, a banner offers
   "On a call with … on <device> · Switch to this PC"; when another device takes it, this one
   disconnects on `call.handoff` and shows "Moved to <device>" (the device's name, else a word
-  for its platform). Where `GET /v1/meta` lists `handoff`, **Move** on the call screen asks another
-  device to take the call (`POST /v1/calls/{ringid}/handoff`), and a call that another device
+  for its platform). Where `GET /meta` lists `handoff`, **Move** on the call screen asks another
+  device to take the call (`POST /calls/{ringid}/handoff`), and a call that another device
   offers this PC asks "Continue your call with … here?" in the window and, when that is not in
   front, in a notification. The microphone and the camera go on as they were.
 - **Links.** `com.teamofsilicons.ring:/call/<ringid>` opens Ring at that call, and takes it at once
