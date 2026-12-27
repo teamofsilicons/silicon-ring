@@ -1,6 +1,13 @@
 //! What the parts of one running copy share. Whatever other copies must know too is in Postgres.
 
-use std::{collections::HashMap, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 
 use serde_json::{Value, json};
 
@@ -82,11 +89,18 @@ impl HealthMetrics {
             .and_then(|text| text.lines().last().map(str::to_owned))
             .and_then(|line| {
                 let fields: Vec<_> = line.split_whitespace().collect();
-                Some((fields.get(2)?.parse::<u64>().ok()? * 1024, fields.get(1)?.parse::<u64>().ok()? * 1024))
+                Some((
+                    fields.get(2)?.parse::<u64>().ok()? * 1024,
+                    fields.get(1)?.parse::<u64>().ok()? * 1024,
+                ))
             })
             .map(|(used, total)| (Some(used), Some(total)))
             .unwrap_or((None, None));
-        let requests_by_endpoint = self.requests_by_endpoint.lock().map(|counts| counts.clone()).unwrap_or_default();
+        let requests_by_endpoint = self
+            .requests_by_endpoint
+            .lock()
+            .map(|counts| counts.clone())
+            .unwrap_or_default();
         json!({
             "status": "ok",
             "service": "silicon-ring",
@@ -101,16 +115,25 @@ impl HealthMetrics {
 }
 
 impl Default for HealthMetrics {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-fn proc_kb(key: &str) -> Option<u64> { proc_kb_from("/proc/self/status", key) }
+fn proc_kb(key: &str) -> Option<u64> {
+    proc_kb_from("/proc/self/status", key)
+}
 
 fn proc_kb_from(path: &str, key: &str) -> Option<u64> {
-    std::fs::read_to_string(path).ok()?.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        (name == key).then(|| value.split_whitespace().next()?.parse::<u64>().ok()).flatten()
-    })
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            (name == key)
+                .then(|| value.split_whitespace().next()?.parse::<u64>().ok())
+                .flatten()
+        })
 }
 
 #[cfg(test)]
