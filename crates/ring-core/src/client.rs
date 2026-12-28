@@ -35,7 +35,7 @@ impl std::fmt::Debug for Client {
     }
 }
 
-/// Filters for `GET /calls`.
+/// Filters for `GET /v1/calls`.
 #[derive(Clone, Debug, Default)]
 pub struct CallFilter {
     pub states: Vec<CallState>,
@@ -47,7 +47,7 @@ pub struct CallFilter {
     pub cursor: Option<String>,
 }
 
-/// Filters for `GET /voicemails`.
+/// Filters for `GET /v1/voicemails`.
 #[derive(Clone, Debug, Default)]
 pub struct VoicemailFilter {
     pub unread_only: bool,
@@ -229,13 +229,13 @@ impl Client {
 
     // ---- auth -------------------------------------------------------------------------------
 
-    /// `POST /auth/silicon` with an `Idempotency-Key`.
+    /// `POST /v1/auth/silicon` with an `Idempotency-Key`.
     pub async fn login_silicon(&self, slt: &str, label: Option<&str>) -> Result<Session> {
         self.login_silicon_with_key(slt, label, &crate::new_idempotency_key())
             .await
     }
 
-    /// `POST /auth/silicon` with a caller-chosen `Idempotency-Key`, so a retry of the same
+    /// `POST /v1/auth/silicon` with a caller-chosen `Idempotency-Key`, so a retry of the same
     /// exchange after an uncertain failure carries the same key.
     pub async fn login_silicon_with_key(
         &self,
@@ -255,7 +255,7 @@ impl Client {
         .await
     }
 
-    /// `POST /auth/carbon`.
+    /// `POST /v1/auth/carbon`.
     pub async fn login_carbon(&self, login: &CarbonLogin) -> Result<Session> {
         self.request(
             Method::POST,
@@ -270,7 +270,7 @@ impl Client {
             .await
     }
 
-    /// `DELETE /session`.
+    /// `DELETE /v1/session`.
     pub async fn logout(&self) -> Result<()> {
         self.request_empty(Method::DELETE, &["session"], Req::default())
             .await
@@ -314,7 +314,7 @@ impl Client {
 
     // ---- people -----------------------------------------------------------------------------
 
-    /// `GET /accounts/{ref}`; `reference` is `c:x`, `si:x`, `@c:x` or a uuid.
+    /// `GET /v1/accounts/{ref}`; `reference` is `c:x`, `si:x`, `@c:x` or a uuid.
     pub async fn account(&self, reference: &str) -> Result<AccountLookup> {
         self.request(Method::GET, &["accounts", reference], Req::default())
             .await
@@ -340,7 +340,7 @@ impl Client {
 
     // ---- calls ------------------------------------------------------------------------------
 
-    /// `POST /calls`. `idempotency_key` is sent as `Idempotency-Key` (generate one if `None`).
+    /// `POST /v1/calls`. `idempotency_key` is sent as `Idempotency-Key` (generate one if `None`).
     pub async fn create_call(
         &self,
         req: &CreateCall,
@@ -419,7 +419,7 @@ impl Client {
         Ok(envelope.call)
     }
 
-    /// `POST /calls/{ringid}/leave`: hang up, or cancel an unanswered outgoing call.
+    /// `POST /v1/calls/{ringid}/leave`: hang up, or cancel an unanswered outgoing call.
     pub async fn leave(&self, ringid: &str) -> Result<Call> {
         let envelope: CallEnvelope = self
             .request(
@@ -447,7 +447,7 @@ impl Client {
         .await
     }
 
-    /// `POST /calls/{ringid}/media`: (re)join, or hand the call off to this device.
+    /// `POST /v1/calls/{ringid}/media`: (re)join, or hand the call off to this device.
     pub async fn media(&self, ringid: &str) -> Result<CallWithMedia> {
         self.request(
             Method::POST,
@@ -457,7 +457,7 @@ impl Client {
         .await
     }
 
-    /// `POST /calls/{ringid}/handoff`: ask another of this account's devices to take the call.
+    /// `POST /v1/calls/{ringid}/handoff`: ask another of this account's devices to take the call.
     pub async fn offer_handoff(&self, ringid: &str, device_id: &str) -> Result<OfferedHandoff> {
         let body = OfferHandoff {
             device_id: device_id.to_owned(),
@@ -470,7 +470,7 @@ impl Client {
         .await
     }
 
-    /// `DELETE /calls/{ringid}/handoff`: take back an offer, or turn one down.
+    /// `DELETE /v1/calls/{ringid}/handoff`: take back an offer, or turn one down.
     pub async fn withdraw_handoff(&self, ringid: &str) -> Result<Call> {
         let envelope: CallEnvelope = self
             .request(
@@ -612,7 +612,7 @@ impl Client {
         .await
     }
 
-    /// `POST /calls/{ringid}/voicemail` (silicon caller).
+    /// `POST /v1/calls/{ringid}/voicemail` (silicon caller).
     pub async fn leave_voicemail(
         &self,
         ringid: &str,

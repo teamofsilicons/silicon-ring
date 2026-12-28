@@ -1,4 +1,4 @@
-//! Routes, CORS, and the small public endpoints (`/healthz`, `/readyz`, `/meta`, the Interface
+//! Routes, CORS, and the small public endpoints (`/healthz`, `/readyz`, `/v1/meta`, the Interface
 //! guide, account lookup).
 
 use std::time::Duration;
@@ -53,97 +53,97 @@ pub fn build(app: AppState) -> Router {
         .route("/health", get(health_snapshot))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
-        .route("/meta", get(meta))
-        .route("/interface.md", get(interface_guide))
-        .route("/auth/silicon", post(sessions::silicon_login))
-        .route("/auth/carbon", post(sessions::carbon_login))
-        .route("/auth/web/start", get(sessions::web_start))
-        .route("/auth/web/callback", get(sessions::web_callback))
-        .route("/me", get(sessions::me).delete(deletion::delete_me))
-        .route("/session", delete(sessions::logout))
-        .route("/devices/current", put(sessions::update_current))
-        .route("/devices", get(sessions::list_devices))
+        .route("/v1/meta", get(meta))
+        .route("/v1/interface.md", get(interface_guide))
+        .route("/v1/auth/silicon", post(sessions::silicon_login))
+        .route("/v1/auth/carbon", post(sessions::carbon_login))
+        .route("/v1/auth/web/start", get(sessions::web_start))
+        .route("/v1/auth/web/callback", get(sessions::web_callback))
+        .route("/v1/me", get(sessions::me).delete(deletion::delete_me))
+        .route("/v1/session", delete(sessions::logout))
+        .route("/v1/devices/current", put(sessions::update_current))
+        .route("/v1/devices", get(sessions::list_devices))
         .route(
-            "/devices/{device_id}",
+            "/v1/devices/{device_id}",
             patch(sessions::patch_device).delete(sessions::delete_device),
         )
-        .route("/accounts/{reference}", get(account_lookup))
-        .route("/people/recent", get(calls::recent_people))
-        .route("/blocks", get(blocks::list))
+        .route("/v1/accounts/{reference}", get(account_lookup))
+        .route("/v1/people/recent", get(calls::recent_people))
+        .route("/v1/blocks", get(blocks::list))
         .route(
-            "/blocks/{reference}",
+            "/v1/blocks/{reference}",
             put(blocks::put).delete(blocks::delete),
         )
         .route(
-            "/calls",
+            "/v1/calls",
             get(calls::list).merge(post(calls::create).route_layer(idempotent())),
         )
-        .route("/calls/{ringid}", get(calls::get))
-        .route("/calls/{ringid}/accept", post(calls::accept))
-        .route("/calls/{ringid}/decline", post(calls::decline))
-        .route("/calls/{ringid}/silence", post(calls::silence))
-        .route("/calls/{ringid}/leave", post(calls::leave))
+        .route("/v1/calls/{ringid}", get(calls::get))
+        .route("/v1/calls/{ringid}/accept", post(calls::accept))
+        .route("/v1/calls/{ringid}/decline", post(calls::decline))
+        .route("/v1/calls/{ringid}/silence", post(calls::silence))
+        .route("/v1/calls/{ringid}/leave", post(calls::leave))
         .route(
-            "/calls/{ringid}/invite",
+            "/v1/calls/{ringid}/invite",
             post(calls::invite).route_layer(idempotent()),
         )
-        .route("/calls/{ringid}/media", post(calls::media))
+        .route("/v1/calls/{ringid}/media", post(calls::media))
         .route(
-            "/calls/{ringid}/handoff",
+            "/v1/calls/{ringid}/handoff",
             post(calls::offer_handoff).delete(calls::withdraw_handoff),
         )
         .route(
-            "/calls/{ringid}/transcript",
+            "/v1/calls/{ringid}/transcript",
             get(transcript::get_transcript),
         )
-        .route("/calls/{ringid}/recording", get(recordings::get))
+        .route("/v1/calls/{ringid}/recording", get(recordings::get))
         .route(
-            "/calls/{ringid}/recording/restore",
+            "/v1/calls/{ringid}/recording/restore",
             post(recordings::restore),
         )
         .route(
-            "/calls/{ringid}/messages",
+            "/v1/calls/{ringid}/messages",
             post(transcript::send_message).route_layer(idempotent()),
         )
         .route(
-            "/calls/{ringid}/delegations",
+            "/v1/calls/{ringid}/delegations",
             get(transcript::list_delegations),
         )
         .route(
-            "/calls/{ringid}/voicemail",
+            "/v1/calls/{ringid}/voicemail",
             post(calls::leave_voicemail).route_layer(idempotent()),
         )
         .route(
-            "/delegations/{delegation_id}",
+            "/v1/delegations/{delegation_id}",
             get(transcript::get_delegation),
         )
-        .route("/voicemails", get(voicemail::list))
+        .route("/v1/voicemails", get(voicemail::list))
         .route(
-            "/voicemails/{id}",
+            "/v1/voicemails/{id}",
             get(voicemail::get)
                 .patch(voicemail::patch)
                 .delete(voicemail::delete),
         )
         .route(
-            "/settings",
+            "/v1/settings",
             get(settings::get_settings).patch(settings::patch_settings),
         )
-        .route("/voices", get(settings::voices))
-        .route("/context/preview", post(settings::preview))
+        .route("/v1/voices", get(settings::voices))
+        .route("/v1/context/preview", post(settings::preview))
         .route(
-            "/context/approvals",
+            "/v1/context/approvals",
             get(settings::list_approvals).post(settings::approve),
         )
         .route(
-            "/context/approvals/{id}",
+            "/v1/context/approvals/{id}",
             delete(settings::revoke_approval),
         )
         .route(
-            "/notifications",
+            "/v1/notifications",
             get(ting::get_notifications).post(ting::set_notifications),
         )
-        .route("/ws", get(realtime::ws))
-        .route("/accounts/webhook", post(hooks::accounts_webhook))
+        .route("/v1/ws", get(realtime::ws))
+        .route("/v1/accounts/webhook", post(hooks::accounts_webhook))
         .fallback(|| async { ApiError::not_found("Route") })
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(

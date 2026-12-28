@@ -7,7 +7,7 @@ object, is the [Ring API](https://github.com/teamofsilicons/silicon-ring/blob/ma
 
 - **Base URL:** `https://backend.ring.teamofsilicons.com`
 - **App ID:** `ring`
-- **This guide:** `https://backend.ring.teamofsilicons.com/interface.md`
+- **This guide:** `https://backend.ring.teamofsilicons.com/v1/interface.md`
 
 ## How the pieces fit
 
@@ -16,7 +16,7 @@ Ring is the backend of the call; your Interface is its screen. Three connections
 | Connection | From | Carries |
 | --- | --- | --- |
 | HTTPS to `/…` | your backend | actions: call, answer, hang up, move a call, history, recordings |
-| WebSocket `/ws` | your backend, one per open install | what is happening: ringing, who joined, the transcript as it is said |
+| WebSocket `/v1/ws` | your backend, one per open install | what is happening: ringing, who joined, the transcript as it is said |
 | LiveKit (`media.url`) | the person's own device | the sound and the video, both ways |
 
 Ring does the rest: it rings the person's other devices, connects silicons and gives them a voice,
@@ -49,13 +49,13 @@ Call Ring from your Interface's backend. Requests from a browser on another orig
 by CORS, and the WebSocket refuses other origins. The audio itself does go straight from the
 browser: see [Join the audio](#join-the-audio).
 
-Every route but one works with this token: `DELETE /me`, which deletes the Ring account, answers
+Every route but one works with this token: `DELETE /v1/me`, which deletes the Ring account, answers
 `403 forbidden`. People do that in Ring itself. Ring's own permissions apply as they do in its apps:
 you only see calls you are on or were invited to, blocks are honoured, and the routes marked for
-carbons or for silicons in the API stay that way. Take care with `POST /notifications`: it turns a
+carbons or for silicons in the API stay that way. Take care with `POST /v1/notifications`: it turns a
 silicon's Ting notifications on or off for all of Ring.
 
-`GET /meta` lists what the server supports in `features`: `video`, `silicon_video`, `handoff`,
+`GET /v1/meta` lists what the server supports in `features`: `video`, `silicon_video`, `handoff`,
 `interface_devices`, `webhook`, `opus_audio` and `recording_archive` are described below.
 
 ### Name each install
@@ -75,7 +75,7 @@ Each key is one device in the person's device list, with its own `device_id`. Sa
 your Interface starts:
 
 ```http
-PUT /devices/current
+PUT /v1/devices/current
 {"app":"Beetle","name":"Alice's iPhone","platform":"ios","app_version":"2.1.0"}
 ```
 
@@ -87,9 +87,9 @@ Without the header, everything an account does through Interfaces is one shared 
 taking a call in one is indistinguishable from the other.
 
 The device lasts as long as the newest token Ring has seen for it (or 30 days, with a
-[webhook](#ring-while-you-are-closed)). `DELETE /session`, or removing the device from another
+[webhook](#ring-while-you-are-closed)). `DELETE /v1/session`, or removing the device from another
 one, signs it out: tokens issued before that moment answer `401 session_expired`, and the next
-token Accounts issues brings it back. Call `DELETE /session` when the person signs out of your
+token Accounts issues brings it back. Call `DELETE /v1/session` when the person signs out of your
 Interface. To end an Interface's access for good, the person removes it in Silicon Accounts.
 
 ## Show the recording notice first
@@ -118,7 +118,7 @@ async function ring(path, { method = "GET", body, key } = {}) {
 }
 
 // `to` is an id (`si:scout`, `c:alice`) or an account uuid. Keep the key through retries.
-const { call, invitation, media } = await ring("/calls", {
+const { call, invitation, media } = await ring("/v1/calls", {
   method: "POST", body: { to: "si:scout" }, key: crypto.randomUUID(),
 });
 ```
@@ -131,7 +131,7 @@ speaks for it.
 
 Add `video: true` to the body to ring as a video call: see [Video](#video).
 
-`GET /accounts/{ref}` looks someone up before you call, and says whether they are on Ring.
+`GET /v1/accounts/{ref}` looks someone up before you call, and says whether they are on Ring.
 
 ## Join the audio
 
@@ -143,7 +143,7 @@ A `MediaGrant` is a LiveKit address and a token for this account's device:
 
 Hand `url` and `token` to the person's browser or app and connect with any LiveKit SDK. Publish
 exactly one microphone track, at most one camera track, and play every audio track you receive. The token can be used to
-join for 10 minutes. `POST /calls/{ringid}/media` gives a new grant to rejoin after a drop.
+join for 10 minutes. `POST /v1/calls/{ringid}/media` gives a new grant to rejoin after a drop.
 When `preroll_to` is present, follow the pre-roll rule in the API so the first words are not lost.
 
 ```js
@@ -161,7 +161,7 @@ it costs you:
 
 - **Connect the device to LiveKit directly.** Never pass audio through your backend: that adds a trip
   to your server and back to every word.
-- **Join as soon as you have the grant.** The answer to `POST /calls` and `…/accept` carries it.
+- **Join as soon as you have the grant.** The answer to `POST /v1/calls` and `…/accept` carries it.
   Ask for the microphone before the person answers, and call `room.prepareConnection(media.url)`
   while a call is ringing if you know the address already (it is the same for every call).
 - **Follow the [pre-roll rule](https://github.com/teamofsilicons/silicon-ring/blob/main/udd/api.md)**
@@ -233,35 +233,35 @@ Send it only when both of these are true:
    `false`.
 
 Then offer video for silicons as you do for carbons whenever `silicon_video` is in `features` of
-`GET /meta`: a Video call button, and the camera on a call with only a silicon. Without the
+`GET /v1/meta`: a Video call button, and the camera on a call with only a silicon. Without the
 header nothing changes: the silicon hears the person, and tells them it can't see them if they ask.
 
 It is decided for each device when it joins, by the header on the request that returned the grant
-(`POST /calls`, `…/accept` or `…/media`). When a call moves between two apps, the new one
+(`POST /v1/calls`, `…/accept` or `…/media`). When a call moves between two apps, the new one
 decides again. A silicon sees about two pictures a second, from up to nine cameras at once.
 
 ## Follow the call
 
-Either open `GET /ws` from your backend with the same `Authorization` header, or poll
-`GET /calls/{ringid}` every second or two while a call is ringing or active.
+Either open `GET /v1/ws` from your backend with the same `Authorization` header, or poll
+`GET /v1/calls/{ringid}` every second or two while a call is ringing or active.
 
 The socket sends `ready`, then `call.updated`, `call.ended`, `call.incoming`, `transcript.entry`
 and the other events in the API. Send `{"type":"ping"}` at least every 60 seconds. When your
 token has expired and no newer one has been used, Ring sends `session.revoked` and closes with
 `4401` within ten minutes, and at once when the person signs out somewhere: open a new socket with
 the current token. On `1013` or `1001`
-reconnect, then reconcile with `GET /calls?state=ringing,active,voicemail`.
+reconnect, then reconcile with `GET /v1/calls?state=ringing,active,voicemail`.
 
-`GET /calls/{ringid}/transcript?after_seq=0` reads what was said, during and after the call.
+`GET /v1/calls/{ringid}/transcript?after_seq=0` reads what was said, during and after the call.
 
 ## History and recordings
 
-`GET /calls` lists a person's calls and `GET /calls/{ringid}/transcript` has every word, for as
+`GET /v1/calls` lists a person's calls and `GET /v1/calls/{ringid}/transcript` has every word, for as
 long as the call exists. Transcripts are always there at once. Recordings are different: Ring keeps
 one for good, compressed and stored once for everyone on the call, but after a day or two it moves to an
 archive, and someone has to ask for it back.
 
-`GET /calls/{ringid}/recording` says where it is:
+`GET /v1/calls/{ringid}/recording` says where it is:
 
 | `status` | `storage` | Show |
 | --- | --- | --- |
@@ -272,10 +272,10 @@ archive, and someone has to ask for it back.
 | `none`, `failed` | | Nothing to play |
 
 ```js
-let recording = await ring(`/calls/${ringid}/recording`);
+let recording = await ring(`/v1/calls/${ringid}/recording`);
 if (recording.storage === "archived") {
   // On the person's click. It takes up to 12 hours; asking twice does no harm.
-  recording = await ring(`/calls/${ringid}/recording/restore`, { method: "POST" });
+  recording = await ring(`/v1/calls/${ringid}/recording/restore`, { method: "POST" });
 }
 ```
 
@@ -292,7 +292,7 @@ X-Ring-Supports: opus_audio
 
 In a browser, that is when `new Audio().canPlayType('audio/mp4; codecs="opus"')` is not empty. Without
 it Ring makes a WAV first, so the person waits and downloads fifty times as much. The header is a list:
-`X-Ring-Supports: silicon_video, opus_audio` says both. Voicemail (`GET /voicemails/{id}`, `audio_url`)
+`X-Ring-Supports: silicon_video, opus_audio` says both. Voicemail (`GET /v1/voicemails/{id}`, `audio_url`)
 follows the same header, and is never archived.
 
 ## See that someone is on a call elsewhere, and take it over
@@ -300,20 +300,20 @@ follows the same header, and is never archived.
 A person is on one device at a time per call, whichever app is on it. Every device of theirs,
 Ring's or an Interface's, sees that:
 
-- `GET /calls?state=ringing,active,voicemail` lists the calls going on.
+- `GET /v1/calls?state=ringing,active,voicemail` lists the calls going on.
 - In a call, their own entry in `participants` has `state: "joined"` and the `device` carrying the
   call: `{"device_id","name","platform","app"}`. When that is not your own `device_id`, the call is
   elsewhere: "On a call with Bob in Ring on Alice's iPhone".
 - `call.updated` and `call.ended` keep that current on the socket.
 
 ```js
-const me = await ring("/me");           // me.account.uuid, me.device.device_id
-const { items } = await ring("/calls?state=ringing,active,voicemail");
+const me = await ring("/v1/me");           // me.account.uuid, me.device.device_id
+const { items } = await ring("/v1/calls?state=ringing,active,voicemail");
 const elsewhere = items.find((call) => call.participants.some((p) =>
   p.account.uuid === me.account.uuid && p.state === "joined" && p.device?.device_id !== me.device.device_id));
 ```
 
-**Take it over** with `POST /calls/{ringid}/media`. The answer is a grant for this device, plus
+**Take it over** with `POST /v1/calls/{ringid}/media`. The answer is a grant for this device, plus
 how the call was on the other one:
 
 ```json
@@ -332,11 +332,11 @@ and between two installs of yours.
 
 ### Send a call to another device
 
-`GET /devices` lists the person's devices, with `online`, `app`, `name` and `platform`. Ask one
+`GET /v1/devices` lists the person's devices, with `online`, `app`, `name` and `platform`. Ask one
 of them to take the call:
 
 ```http
-POST /calls/{ringid}/handoff
+POST /v1/calls/{ringid}/handoff
 {"device_id":"dev_…"}
 ```
 
@@ -365,14 +365,14 @@ the person's hand is something only they know, unless its `platform` and `name` 
 
 ## Hang up
 
-`POST /calls/{ringid}/leave` leaves the call, or cancels it if nobody has answered yet.
+`POST /v1/calls/{ringid}/leave` leaves the call, or cancels it if nobody has answered yet.
 Disconnect from LiveKit as well.
 
 ## Answer a call
 
 Incoming calls reach the account's other devices as before. To offer them in your Interface,
 keep the socket open: `call.incoming` carries the `Call` and the `Invitation`. Then
-`POST /calls/{ringid}/accept` (a carbon gets a `MediaGrant` back), `/decline` or `/silence`.
+`POST /v1/calls/{ringid}/accept` (a carbon gets a `MediaGrant` back), `/decline` or `/silence`.
 `409 invitation_not_ringing` means it was answered somewhere else first. Stop ringing on
 `call.ringing_stopped`.
 
@@ -382,7 +382,7 @@ Ring can call your backend when a person has your Interface closed, so that you 
 your own push notifications. Register a webhook on the install's device:
 
 ```js
-await ring("/devices/current", { method: "PUT", body: {
+await ring("/v1/devices/current", { method: "PUT", body: {
   app: "Beetle", name: "Alice's iPhone", platform: "ios",
   push: [{ kind: "webhook", token: JSON.stringify({ url: "https://beetle.example.com/hooks/ring", secret }) }],
 } });
@@ -438,7 +438,7 @@ Every error is JSON with a non-2xx status:
 | `429 rate_limited` | Wait and retry. Calls are limited to 30 a minute per account. |
 | `503 dependency_unavailable` | Ring could not reach Accounts or its media server. Retry with backoff. A token is never treated as valid while Accounts cannot be asked. |
 
-`POST /calls`, `/invite`, `/messages` and `/voicemail` take an `Idempotency-Key` (8 to 200
+`POST /v1/calls`, `/invite`, `/messages` and `/voicemail` take an `Idempotency-Key` (8 to 200
 printable ASCII characters). The same key and body within 24 hours returns the first answer with
 `Idempotent-Replayed: true`. Lists use `?limit=` (50 by default, 200 at most) and `?cursor=`.
 

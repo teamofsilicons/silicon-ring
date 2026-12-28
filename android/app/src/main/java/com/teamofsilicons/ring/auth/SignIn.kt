@@ -18,7 +18,7 @@ import android.util.Base64
 
 /**
  * Hosted Silicon Accounts sign-in for carbons (udd/accounts.md): PKCE S256 in a Custom Tab, the
- * `com.teamofsilicons.ring:/auth/callback` redirect, then `POST /auth/carbon`.
+ * `com.teamofsilicons.ring:/auth/callback` redirect, then `POST /v1/auth/carbon`.
  */
 class SignIn(private val api: RingApi, private val prefs: AppPrefs) {
 

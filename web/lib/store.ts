@@ -235,7 +235,7 @@ export class RingStore {
   private notice: (notice: Notice) => void = () => undefined;
   private started = false;
   /**
-   * While `DELETE /me` runs. The server signs out every device of the account, this browser included, often before
+   * While `DELETE /v1/me` runs. The server signs out every device of the account, this browser included, often before
    * it answers, so a sign-out seen meanwhile is part of the deletion rather than a reason to stop.
    */
   private deleting = false;
@@ -502,7 +502,7 @@ export class RingStore {
       ]);
       const firstMeta = !this.state.meta && meta;
       this.set({ me, meta });
-      // Without /meta at startup there was no VAPID key to subscribe with.
+      // Without /v1/meta at startup there was no VAPID key to subscribe with.
       if (firstMeta) void this.syncDevice();
       const seen = new Set(live.items.map(call => call.ringid));
       for (const call of live.items) this.upsertCall(call);
@@ -1164,7 +1164,7 @@ export class RingStore {
   }
 
   /**
-   * Deletes the Ring account on every device (`DELETE /me`), then shows the sign-in screen with a notice. Throws when
+   * Deletes the Ring account on every device (`DELETE /v1/me`), then shows the sign-in screen with a notice. Throws when
    * the account was not deleted.
    */
   async deleteAccount() {

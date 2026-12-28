@@ -339,7 +339,7 @@ async fn send(app: &AppState, body: &[u8], fresh_proof: bool) -> Outcome {
     let response = app
         .ting
         .http
-        .post(format!("{}/tings", app.ting.url))
+        .post(format!("{}/v1/tings", app.ting.url))
         .bearer_auth(proof)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body.to_vec())
@@ -421,7 +421,7 @@ async fn register(app: &App, uuid: &str, access_token: &str) -> Result<String, S
     let response = app
         .ting
         .http
-        .post(format!("{}/subscriptions", app.ting.url))
+        .post(format!("{}/v1/subscriptions", app.ting.url))
         .bearer_auth(proof.proof_token.expose())
         .json(&json!({"app_id": app.accounts.app_id(), "for": uuid}))
         .send()
@@ -457,7 +457,7 @@ pub fn spawn_register(app: &AppState, uuid: String, access_token: String) {
 }
 
 /// Registers the subscription and records the outcome; notifications stay enabled either way so
-/// a later sign-in or `POST /notifications` can retry.
+/// a later sign-in or `POST /v1/notifications` can retry.
 async fn enable(app: &App, uuid: &str, access_token: &str) -> db::Result<()> {
     match register(app, uuid, access_token).await {
         Ok(id) => {
@@ -515,7 +515,7 @@ async fn revoke(app: &App, subscription_id: &str) -> Result<(), String> {
     let response = app
         .ting
         .http
-        .post(format!("{}/subscriptions/revoke", app.ting.url))
+        .post(format!("{}/v1/subscriptions/revoke", app.ting.url))
         .bearer_auth(proof)
         .json(&json!({"app_id": app.accounts.app_id(), "id": subscription_id}))
         .send()

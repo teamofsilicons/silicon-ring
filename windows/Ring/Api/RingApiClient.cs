@@ -32,7 +32,7 @@ public sealed class ApiException : Exception
     public string UserMessage => string.IsNullOrWhiteSpace(Hint) ? Message : $"{Message} {Hint}";
 }
 
-/// <summary>Filters for <c>GET /calls</c>.</summary>
+/// <summary>Filters for <c>GET /v1/calls</c>.</summary>
 public sealed record CallQuery(string? States = null, string? Direction = null, string? With = null, int? Limit = null, string? Cursor = null);
 
 /// <summary>Every HTTP endpoint of udd/api.md that a carbon's desktop app uses.</summary>

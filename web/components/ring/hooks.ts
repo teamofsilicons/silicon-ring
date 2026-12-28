@@ -39,7 +39,7 @@ export function useOfferedAway(ringid: string) {
   return useRing(state => offeredAway(state, ringid));
 }
 
-/** Whether the server has a feature that came after the first v1 (`features` in /meta). Older servers have none. */
+/** Whether the server has a feature that came after the first v1 (`features` in /v1/meta). Older servers have none. */
 export function useFeature(name: 'video' | 'handoff' | typeof SILICON_VIDEO) {
   return useRing(state => state.meta?.features?.includes(name) ?? false);
 }
@@ -143,7 +143,7 @@ export function useCameras(active: boolean) {
 }
 
 /**
- * The accounts you blocked (`GET /blocks`), with block and unblock that keep the list current. Until the list loads,
+ * The accounts you blocked (`GET /v1/blocks`), with block and unblock that keep the list current. Until the list loads,
  * or when it can't, it is empty and `loaded` is false.
  */
 export function useBlocks() {

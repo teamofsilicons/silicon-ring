@@ -1,4 +1,4 @@
-//! HTTP handlers for `/calls…` and `/people/recent`.
+//! HTTP handlers for `/v1/calls…` and `/v1/people/recent`.
 
 use axum::Json;
 use axum::extract::{Path, State};

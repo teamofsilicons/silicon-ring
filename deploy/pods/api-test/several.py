@@ -36,7 +36,7 @@ def ready(copy):
 
 
 def socket_status(who, copy):
-    socket = client.Socket(COPIES[copy].replace("http", "ws") + "/ws", who.token)
+    socket = client.Socket(COPIES[copy].replace("http", "ws") + "/v1/ws", who.token)
     socket.close()
     return socket.status
 
@@ -50,17 +50,17 @@ def away(copy):
 
 
 def read(who, ringid, copy=None):
-    return ring("GET", "/calls/{ringid}", who, copy=copy, ringid=ringid).json
+    return ring("GET", "/v1/calls/{ringid}", who, copy=copy, ringid=ringid).json
 
 
 def device(who, of, copy):
     """The device `of` as `who`, who has the same account, sees it on a copy."""
-    items = ring("GET", "/devices", who, copy=copy).json["items"]
+    items = ring("GET", "/v1/devices", who, copy=copy).json["items"]
     return next(one for one in items if one["device_id"] == of.device)
 
 
 def say(who, ringid, text, copy, **more):
-    return ring("POST", "/calls/{ringid}/messages", who, {"kind": "commentary", "text": text}, copy=copy, ringid=ringid, **more)
+    return ring("POST", "/v1/calls/{ringid}/messages", who, {"kind": "commentary", "text": text}, copy=copy, ringid=ringid, **more)
 
 
 def speak(who, ringid, text):
@@ -74,7 +74,7 @@ def speak(who, ringid, text):
 
 
 def transcript(who, ringid, copy=None):
-    return ring("GET", "/calls/{ringid}/transcript", who, query="?limit=1000", copy=copy, ringid=ringid).json["items"]
+    return ring("GET", "/v1/calls/{ringid}/transcript", who, query="?limit=1000", copy=copy, ringid=ringid).json["items"]
 
 
 def heard(socket, text):
@@ -97,14 +97,14 @@ def a_silicon_calls():
     W.worker = Media(0, "media-1")
     W.phone, W.laptop = W.rita.listen(0), W.rita2.listen(1)
     ask = {"to": "c:rita", "context": "Ask about the roses."}
-    preview = ring("POST", "/context/preview", W.robin, {"action": "init", **ask}, copy=1)
-    approved = ring("POST", "/context/approvals", W.robin, {"preparation_id": preview.json["preparation_id"], "valid_for_seconds": 3600}, copy=1)
-    made = ring("POST", "/calls", W.robin, {**ask, "approval_id": approved.json["approval_id"]}, copy=1)
+    preview = ring("POST", "/v1/context/preview", W.robin, {"action": "init", **ask}, copy=1)
+    approved = ring("POST", "/v1/context/approvals", W.robin, {"preparation_id": preview.json["preparation_id"], "valid_for_seconds": 3600}, copy=1)
+    made = ring("POST", "/v1/calls", W.robin, {**ask, "approval_id": approved.json["approval_id"]}, copy=1)
     status("robin calls rita on copy 2", made, 201)
     W.talk = made.json["call"]["ringid"]
     for name, socket in (("phone, on copy 1", W.phone), ("laptop, on copy 2", W.laptop)):
         check(f"it rings on her {name}", socket.wait("call.incoming", lambda m: W.talk in str(m)))
-    status("she answers on copy 2", ring("POST", "/calls/{ringid}/accept", W.rita, {}, copy=1, ringid=W.talk), 200)
+    status("she answers on copy 2", ring("POST", "/v1/calls/{ringid}/accept", W.rita, {}, copy=1, ringid=W.talk), 200)
     joins(W.talk, W.rita.sound)
     started = lambda: W.worker.count("representative.start", lambda m: m["ringid"] == W.talk)  # noqa: E731
     check("the worker on copy 1 gets the command of copy 2, once", until(started) == 1 and not time.sleep(1) and started() == 1, started())
@@ -147,7 +147,7 @@ def a_deaf_copy():
 def nobody_answers():
     """Its minute ends after one of the copies was killed."""
     W.gina, W.finn = Person("c:gina", "phone", "ios"), Person("c:finn", "phone", "ios")
-    made = ring("POST", "/calls", W.gina, {"to": "c:finn"}, copy=1)
+    made = ring("POST", "/v1/calls", W.gina, {"to": "c:finn"}, copy=1)
     status("a call nobody answers starts", made, 201)
     W.missed, W.missed_at = made.json["call"]["ringid"], time.monotonic()
     joins(W.missed, W.gina.sound)
@@ -180,7 +180,7 @@ def nobody_answered():
     check("its minute ends all the same", until(lambda: read(W.gina, W.missed, 0)["state"] == "voicemail", 75 - (time.monotonic() - W.missed_at)), read(W.gina, W.missed, 0))
     lines = transcript(W.gina, W.missed, copy=0)
     check("once", [e["kind"] for e in lines].count("missed") == 1, [e["kind"] for e in lines])
-    ring("POST", "/calls/{ringid}/leave", W.gina, {}, copy=0, ringid=W.missed)
+    ring("POST", "/v1/calls/{ringid}/leave", W.gina, {}, copy=0, ringid=W.missed)
 
 
 def a_worker_that_moves():
@@ -216,7 +216,7 @@ class Phone(threading.Thread):
         while self.going:
             turn += 1
             try:
-                socket = client.Socket(COPIES[client.IN_TURN[turn % len(client.IN_TURN)]].replace("http", "ws") + "/ws", self.who.token)
+                socket = client.Socket(COPIES[client.IN_TURN[turn % len(client.IN_TURN)]].replace("http", "ws") + "/v1/ws", self.who.token)
             except OSError:
                 time.sleep(0.2)
                 continue
@@ -249,7 +249,7 @@ class Writer(threading.Thread):
             number += 1
             text = f"update {self.name}-{number}."
             try:
-                seen = ring("GET", "/calls/{ringid}", W.rita, ringid=W.talk)
+                seen = ring("GET", "/v1/calls/{ringid}", W.rita, ringid=W.talk)
                 if seen.status != 200:
                     self.failed.append((number, seen))
                 if number % 3 == 1:
@@ -302,16 +302,16 @@ def side_by_side():
         until(lambda socket=socket: len(order(socket, words)) >= len(words))
         check(f"{name} copy passes on what all four take in", order(socket, words) == words, [text[:12] for text in order(socket, words)])
     for name, copy, answer in (("an old", 0, 3), ("a new", 3, 0)):
-        made = ring("POST", "/calls", W.gina, {"to": "c:finn"}, copy=copy)
+        made = ring("POST", "/v1/calls", W.gina, {"to": "c:finn"}, copy=copy)
         status(f"a call starts on {name} copy", made, 201)
         call = made.json["call"]["ringid"]
         joins(call, W.gina.sound)
-        status("and is answered on the other version", ring("POST", "/calls/{ringid}/accept", W.finn, {}, copy=answer, ringid=call), 200)
+        status("and is answered on the other version", ring("POST", "/v1/calls/{ringid}/accept", W.finn, {}, copy=answer, ringid=call), 200)
         joins(call, W.finn.sound)
         states = {tuple(sorted(p["state"] for p in read(W.gina, call, c)["participants"])) for c in (*OLD, *NEW)}
         check("all four copies say the same about it", states == {("joined", "joined")}, states)
         livekit_event("participant_left", call, W.finn.sound, copy=answer)
-        ring("POST", "/calls/{ringid}/leave", W.gina, {}, copy=answer, ringid=call)
+        ring("POST", "/v1/calls/{ringid}/leave", W.gina, {}, copy=answer, ringid=call)
         check("it ends for both", until(lambda c=call, copy=copy: read(W.finn, c, copy)["state"] == "ended"), read(W.finn, call, copy))
     old.close()
     new.close()

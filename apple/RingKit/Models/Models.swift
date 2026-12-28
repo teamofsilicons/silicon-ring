@@ -163,7 +163,7 @@ struct Device: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// `PUT /devices/current`. Absent fields are left unchanged.
+/// `PUT /v1/devices/current`. Absent fields are left unchanged.
 struct DeviceUpdate: Encodable, Sendable {
     var name: String?
     var platform: Platform?
@@ -187,7 +187,7 @@ struct DeviceUpdate: Encodable, Sendable {
     }
 }
 
-/// `PATCH /devices/{device_id}`.
+/// `PATCH /v1/devices/{device_id}`.
 struct DevicePatch: Encodable, Sendable {
     var name: String?
     var ringEnabled: Bool?
@@ -223,7 +223,7 @@ struct Me: Codable, Sendable {
     var device: Device
 }
 
-/// `POST /auth/carbon`.
+/// `POST /v1/auth/carbon`.
 struct CarbonLogin: Encodable, Sendable {
     var code: String
     var codeVerifier: String
@@ -237,7 +237,7 @@ struct CarbonLogin: Encodable, Sendable {
     }
 }
 
-/// `DELETE /me`.
+/// `DELETE /v1/me`.
 struct DeleteAccountRequest: Encodable, Sendable {
     var confirm = "delete"
 }
@@ -532,7 +532,7 @@ struct MediaGrant: Codable, Sendable, Hashable {
     }
 }
 
-/// `POST /calls`. Carbons send only `to`, and `video` for a call that rings as a video call.
+/// `POST /v1/calls`. Carbons send only `to`, and `video` for a call that rings as a video call.
 struct CreateCall: Encodable, Sendable {
     var to: String
     var video = false
@@ -554,7 +554,7 @@ struct CreatedCall: Decodable, Sendable {
     var media: MediaGrant?
 }
 
-/// `POST /calls/{ringid}/accept`.
+/// `POST /v1/calls/{ringid}/accept`.
 struct AcceptCall: Encodable, Sendable {
     var invitationID: String?
 
@@ -593,7 +593,7 @@ struct HandedOff: Decodable, Sendable, Hashable {
     }
 }
 
-/// `POST /calls/{ringid}/handoff`: asks another of this account's devices to take the call.
+/// `POST /v1/calls/{ringid}/handoff`: asks another of this account's devices to take the call.
 struct OfferHandoff: Encodable, Sendable {
     var deviceID: String
 
@@ -623,7 +623,7 @@ struct OfferedHandoff: Decodable, Sendable {
     var offer: HandoffOffer
 }
 
-/// `POST /calls/{ringid}/decline`.
+/// `POST /v1/calls/{ringid}/decline`.
 struct DeclineCall: Encodable, Sendable {
     var invitationID: String?
     var reason: String?
@@ -643,7 +643,7 @@ struct DeclineCall: Encodable, Sendable {
     }
 }
 
-/// `POST /calls/{ringid}/silence`.
+/// `POST /v1/calls/{ringid}/silence`.
 struct SilenceCall: Encodable, Sendable {
     var invitationID: String?
 
@@ -875,7 +875,7 @@ struct Settings: Codable, Sendable, Hashable {
     var revision: Int
 }
 
-/// Builders for `PATCH /settings`, which takes any subset; a greeting sent as `null` resets it.
+/// Builders for `PATCH /v1/settings`, which takes any subset; a greeting sent as `null` resets it.
 enum SettingsPatch {
     static func voice(_ id: String) -> JSONValue {
         .object(["voice": .string(id)])

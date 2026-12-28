@@ -184,7 +184,7 @@ class RingApi(
 
     suspend fun settings(): Settings = get("settings", Settings.serializer())
 
-    /** `PATCH /settings` with a raw body, because a greeting reset needs an explicit JSON null. */
+    /** `PATCH /v1/settings` with a raw body, because a greeting reset needs an explicit JSON null. */
     suspend fun patchSettings(body: JsonObject): Settings =
         patch("settings", JsonObject.serializer(), body, Settings.serializer())
 

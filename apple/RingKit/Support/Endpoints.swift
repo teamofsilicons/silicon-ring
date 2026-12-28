@@ -3,7 +3,7 @@ import Foundation
 /// Every teamofsilicons.com address the app uses. Nothing else in `apple/` spells one out.
 ///
 /// `backend.ring.teamofsilicons.com` is Ring's server, which the app calls. The others are pages a
-/// person opens; the server names them in `/meta`, so a copy of Ring run by another company
+/// person opens; the server names them in `/v1/meta`, so a copy of Ring run by another company
 /// only needs its server's address here, and these are for until it has answered.
 enum Endpoints {
     static let ringBackend = URL(string: "https://backend.ring.teamofsilicons.com")!
@@ -76,7 +76,7 @@ enum ServerConfig {
     static func webSocketURL(for base: URL) -> URL? {
         guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
         components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.path = "/ws"
+        components.path = "/v1/ws"
         return components.url
     }
 }

@@ -6,7 +6,7 @@ enum RingingStoppedReason: String, LenientStringEnum {
     static let unknownCase = RingingStoppedReason.unknown
 }
 
-/// A server frame on `/ws`: `{"type": "...", "at": "...", "data": {...}}`.
+/// A server frame on `/v1/ws`: `{"type": "...", "at": "...", "data": {...}}`.
 enum RealtimeEvent: Sendable {
     case ready(account: Account, deviceID: String)
     case callIncoming(call: Call, invitation: Invitation)

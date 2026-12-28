@@ -10,7 +10,7 @@ use it for the sound and the cameras of a call. The Apple, Android and web clien
 | File | What it does |
 |---|---|
 | `src/client.rs` | `Client`: one method for every address in [`udd/api.md`](../../udd/api.md), with typed answers and errors |
-| `src/events.rs` | the live connection (`/ws`), with pings and reconnecting |
+| `src/events.rs` | the live connection (`/v1/ws`), with pings and reconnecting |
 | `src/auth.rs` | sign-in for desktop apps: PKCE, and a small local listener that the browser returns to |
 | `src/tls.rs` | the shared TLS settings |
 | `src/media.rs` | joining a call: one microphone sent, everybody else played, echo cancellation, choosing devices |
@@ -40,6 +40,6 @@ Nowhere. The caller stores the session token.
 
 - A network error on a change (placing a call, for example) does not say whether the server did it. Retry with
   the same idempotency key.
-- After a reconnect, missed events are not sent again. Ask `GET /calls` for what is live.
+- After a reconnect, missed events are not sent again. Ask `GET /v1/calls` for what is live.
 - The app owns the camera and the drawing; this crate only converts and sends pictures.
 - The desktop apps do not send the first words said before the sound connects, as the phones and the web do.

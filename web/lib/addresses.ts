@@ -10,7 +10,7 @@ export interface Addresses {
   ringBackend: string;
   /** This site. */
   ring: string;
-  /** Silicon Accounts' pages, until /meta names them. */
+  /** Silicon Accounts' pages, until /v1/meta names them. */
   accounts: string;
 }
 
