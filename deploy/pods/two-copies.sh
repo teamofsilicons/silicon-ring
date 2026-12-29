@@ -6,6 +6,12 @@
 #   deploy/pods/two-copies.sh IMAGE [CLIENT]
 #   PARTS="hear update" deploy/pods/two-copies.sh IMAGE    only these parts (see the end of this file)
 #
+#   UDP_PORT=7982 TURN_PORT=3578 deploy/pods/two-copies.sh IMAGE     beside another run on the same machine
+#
+# When a container starts or ends, Docker forgets every UDP connection of the machine to the ports it
+# publishes, whatever their address. So of two runs at the same time each needs ports of its own, or
+# people in one stop hearing each other when the other starts a LiveKit copy.
+#
 # CLIENT is the image of the test client (pod-call). Without it, it is built from this folder first,
 # which takes some minutes the first time. It never becomes part of IMAGE.
 #
@@ -28,6 +34,8 @@ run=ring-pods-$$
 image=${1:?"say which image to test"}
 client=${2:-}
 parts=${PARTS:-hear recording orphaned limit server_away balancer alone update killed emptied restarted server crashed}
+udp=${UDP_PORT:-7882}         # the first of LiveKit's eleven ports for sound and video
+turn=${TURN_PORT:-3478}
 key=test-key
 secret=test-secret-test-secret-test-secret
 checked=0
@@ -44,8 +52,10 @@ clean_up() {
   docker ps -aq --filter "name=^$run-" | xargs docker rm -fv >/dev/null 2>&1 || true
   docker network rm "$run-inside" "$run-outside" >/dev/null 2>&1 || true
   docker volume rm "$run-files" >/dev/null 2>&1 || true
+  rm -rf "$scratch"
   exit "$result"
 }
+scratch=$(mktemp -d)
 trap clean_up EXIT
 
 say() { printf '\n%s == %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -133,8 +143,22 @@ unbalance() {                # number: this copy gets no new ones from now on
   balance
 }
 
+# The image's own settings, with other ports if this run has others.
+livekit_file=$scratch/livekit.yaml
+docker create --name "$run-settings" "$image" >/dev/null
+docker cp -q "$run-settings:/etc/livekit.yaml" "$scratch/image.yaml"
+docker rm "$run-settings" >/dev/null
+sed -e "s/^  udp_port: 7882-7892$/  udp_port: $udp-$((udp + 10))/" -e "s/^  udp_port: 3478$/  udp_port: $turn/" \
+  "$scratch/image.yaml" >"$livekit_file"
+if ! grep -q "^  udp_port: $udp-$((udp + 10))$" "$livekit_file" || ! grep -q "^  udp_port: $turn$" "$livekit_file"; then
+  echo "LiveKit's settings name other ports than 7882-7892 and 3478"
+  exit 1
+fi
+chmod -R a+rX "$scratch"
+
 livekit_pod() { # number, docker-run-options…
   pod "livekit-$1" --network "$run-inside" --network-alias "livekit-$1" \
+    -v "$livekit_file:/etc/livekit.yaml:ro" \
     -e LIVEKIT_KEYS="$key: $secret" -e LIVEKIT_WEBHOOK_API_KEY=$key \
     -e LIVEKIT_REDIS_ADDRESS=valkey:6379 "${@:2}" \
     --entrypoint /livekit-server "$image" --config /etc/livekit.yaml
@@ -143,7 +167,7 @@ livekit() { # number, docker-run-options…: starts a LiveKit copy with a public
   local at=$net.1$1
   livekit_pod "$1" --network-alias livekit -p 127.0.0.1::7880 -e NODE_IP="$at" \
     -e LIVEKIT_RTC_USE_EXTERNAL_IP=false -p "$at:7880:7880" -p "$at:7881:7881" \
-    -p "$at:7882-7892:7882-7892/udp" -p "$at:3478:3478/udp" "${@:2}"
+    -p "$at:$udp-$((udp + 10)):$udp-$((udp + 10))/udp" -p "$at:$turn:$turn/udp" "${@:2}"
   start "livekit-$1"
   wait_for 30 "LiveKit $1 starts" curl -fs "http://127.0.0.1:$(port "livekit-$1" 7880)/"
   balanced="$balanced $1"
@@ -188,7 +212,7 @@ hosted() { # ring, [URL]: "node turn-addresses", asked by somebody outside
 }
 turn_at() { # address, answer of hosted
   case "$2" in
-    *" turn:$1:3478"*) ok "TURN is at that copy's own public address, $1" ;;
+    *" turn:$1:$turn"*) ok "TURN is at that copy's own public address, $1" ;;
     *) bad "TURN is not at $1: $2" ;;
   esac
 }
@@ -234,8 +258,9 @@ listen() { # URL, least seconds, hz…: which tones are in a WAV. With 0 seconds
   local result heard hole
   result=$(docker run --rm --network "$run-inside" "$client" listen "$1" "${@:3}" 2>&1)
   echo "  in the recording:"
-  echo "$result" | sed 's/^/    /'
+  echo "$result" | grep -v '^second ' | sed 's/^/    /'
   [ "$2" -gt 0 ] || return 0
+  local before=$failures
   for hz in "${@:3}"; do
     heard=$(echo "$result" | sed -n "s/^$hz Hz: \([0-9]*\)\..*/\1/p")
     hole=$(echo "$result" | sed -n "s/^$hz Hz: .* longest gap \([0-9]*\)\..*/\1/p")
@@ -245,6 +270,13 @@ listen() { # URL, least seconds, hz…: which tones are in a WAV. With 0 seconds
     else
       bad "$hz Hz should be in it for at least $2 s, without a gap of 3 s"
     fi
+  done
+  [ "$failures" -gt "$before" ] || return 0
+  # What it takes to find out why.
+  echo "$result" | grep '^second ' | sed 's/^/    /'
+  for name in $(docker ps -a --filter "name=^$run-media-" --format '{{.Names}}' | sort); do
+    echo "  the log of ${name#"$run-"}"
+    docker logs "$name" 2>&1 | grep -v 'no live transcription' | tail -60 | cut -c1-600 | sed 's/^/    /'
   done
 }
 converted() { said | grep -q "converted/$1.wav"; }
