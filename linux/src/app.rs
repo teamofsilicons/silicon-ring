@@ -1916,7 +1916,7 @@ impl App {
     // ---- media ------------------------------------------------------------------------------------
 
     fn prepare_standby(&self, ringid: &str, invitation_id: &str) {
-        if self.has_active_call() || !self.config().recording_notice_accepted() {
+        if self.has_active_call() || !self.config().agreed_to_recording() {
             return;
         }
         if let Some(meta) = self.0.meta.borrow().as_ref()
