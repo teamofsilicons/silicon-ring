@@ -72,8 +72,8 @@ android {
         applicationId = "com.teamofsilicons.ring"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1_000_008
-        versionName = "1.3.0"
+        versionCode = 1_000_009
+        versionName = "1.4.0"
         buildConfigField("String", "SOURCE_URL", "\"https://github.com/teamofsilicons/silicon-ring\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
