@@ -1,6 +1,6 @@
 //! Moving a call between one person's devices, whichever app is on them.
 //!
-//! A device takes a call with `POST /calls/{ringid}/media` (`engine::media`). This is the other
+//! A device takes a call with `POST /v1/calls/{ringid}/media` (`engine::media`). This is the other
 //! direction: a device offers the call to another, which then takes it the same way. An offer moves
 //! nothing by itself; the call stays where it is until the other device takes it. Offers are rows, so
 //! the other device may be connected to another copy of this server.
@@ -70,7 +70,7 @@ async fn to_device(conn: &mut Conn, uuid: &str, device_id: &str) -> Result<Vec<H
 
 // ---- HTTP --------------------------------------------------------------------------------------
 
-/// `POST /calls/{ringid}/handoff`
+/// `POST /v1/calls/{ringid}/handoff`
 pub async fn offer(
     app: &AppState,
     auth: &Auth,
@@ -140,7 +140,7 @@ pub async fn offer(
     Ok(OfferedHandoff { call, offer })
 }
 
-/// `DELETE /calls/{ringid}/handoff`: the offering device takes the offer back, or the other
+/// `DELETE /v1/calls/{ringid}/handoff`: the offering device takes the offer back, or the other
 /// one turns it down.
 pub async fn withdraw(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<Call> {
     let uuid = auth.uuid();

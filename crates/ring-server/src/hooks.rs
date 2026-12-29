@@ -153,7 +153,7 @@ async fn accounts_event(
             tx.commit().await?;
         }
         WebhookPayload::AccountDeleted(e) => {
-            // The same deletion as DELETE /me. The event is marked handled in the transaction
+            // The same deletion as DELETE /v1/me. The event is marked handled in the transaction
             // that queues it, so it is never lost; Accounts has already ended the sign-ins.
             let mut tx = app.db.begin().await?;
             if !mark(&mut tx, id).await? {

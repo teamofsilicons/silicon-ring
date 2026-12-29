@@ -1,7 +1,7 @@
 //! Moving a call between this account's devices: asking another device to take the call from
 //! here ("Move call"), being asked, and `com.teamofsilicons.ring:/call/…` links.
 //!
-//! Nothing moves until the device asked takes the call with `POST /calls/{ringid}/media`. An
+//! Nothing moves until the device asked takes the call with `POST /v1/calls/{ringid}/media`. An
 //! offer is over when that happens, when either side drops it, and by itself after a minute.
 
 use super::*;
@@ -407,7 +407,7 @@ mod tests {
         for link in [
             "https://ring.teamofsilicons.com/call/ring_01k8abc",
             "com.teamofsilicons.ring:/call/",
-            "com.teamofsilicons.ring:/call/../session",
+            "com.teamofsilicons.ring:/call/../v1/session",
             "com.teamofsilicons.ring:/call/ring_1/x",
             "com.teamofsilicons.ring:/settings/ring_1",
             "ring_01k8abc",

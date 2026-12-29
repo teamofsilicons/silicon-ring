@@ -90,7 +90,7 @@ class Old:
         """Somebody who signed in to Ring once. Returns their uuid."""
         form = urlencode({"grant_type": "authorization_code", "code": f"ok/{account_id}/before-the-move"}).encode()
         kind = {"Content-Type": "application/x-www-form-urlencoded"}
-        answer = send("POST", f"{ACCOUNTS}/oauth/token", form, kind).json
+        answer = send("POST", f"{ACCOUNTS}/v1/oauth/token", form, kind).json
         uuid = answer["account"]["uuid"]
         self.made["uuid"][account_id] = uuid
         self.accounts[uuid] = {
@@ -177,7 +177,7 @@ class Old:
 def make():
     os.makedirs(f"{FOLDER}/media/recordings", exist_ok=True)
     old = Old(f"{FOLDER}/ring.sqlite3")
-    old_photo = "https://accounts.teamofsilicons.com/photos/ada.png?v=2"
+    old_photo = "https://accounts.teamofsilicons.com/v1/photos/ada.png?v=2"
     ada = old.person("c:ada", "Ada Ö. 🌸", pfp_url=old_photo)
     bob, cara, eve = (old.person(f"c:{name}", name.title()) for name in ("bob", "cara", "eve"))
     scout, idle = old.person("si:scout", "Scout"), old.person("si:idle", None)
@@ -367,34 +367,34 @@ def stored(key):
 
 
 def sign_ins():
-    me = ring("GET", "/me", token("Ada's phone"))
+    me = ring("GET", "/v1/me", token("Ada's phone"))
     status("a sign-in from before the move works", me, 200)
     account = me.json["account"]
     check("with its name", (account["id"], account["display_name"]) == ("c:ada", "Ada Ö. 🌸"), account)
-    check("and its photo, at Accounts' address now", account["pfp_url"] == f"{ACCOUNTS}/photos/ada.png?v=2", account)
+    check("and its photo, at Accounts' address now", account["pfp_url"] == f"{ACCOUNTS}/v1/photos/ada.png?v=2", account)
     for name in ("Ada's laptop", "Bob's phone", "Cara's laptop", "Eve's browser", "Scout's server"):
-        status(f"{name} too", ring("GET", "/me", token(name)), 200)
+        status(f"{name} too", ring("GET", "/v1/me", token(name)), 200)
     for name in ("Ada's old tablet", "Ada's oldest phone", "Gone's phone"):
-        status(f"{name} stays signed out", ring("GET", "/me", token(name)), 401)
-    devices = ring("GET", "/devices", token("Ada's phone")).json["items"]
+        status(f"{name} stays signed out", ring("GET", "/v1/me", token(name)), 401)
+    devices = ring("GET", "/v1/devices", token("Ada's phone")).json["items"]
     seen = {(d["name"], d["app"], d["platform"]) for d in devices}
     wanted = {("Ada's phone", "Ring", "ios"), ("Ada's laptop", "Ring", "macos"), ("Desk", 'A "desk"', None)}
     check("Ada's devices", seen == wanted, seen)
     phone = next((d for d in devices if d["name"] == "Ada's phone"), {})
     check("her phone still gets pushes", sorted(p["kind"] for p in phone.get("push", [])) == ["apns", "apns_voip"], phone)
-    used = ring("POST", "/auth/silicon", body={"slt": "ok/si:scout/used"})
+    used = ring("POST", "/v1/auth/silicon", body={"slt": "ok/si:scout/used"})
     status("a sign-in token used before the move stays used", used, 409)
 
 
 def calls():
-    ada = ring("GET", "/calls", token("Ada's phone"))
+    ada = ring("GET", "/v1/calls", token("Ada's phone"))
     status("Ada's calls", ada, 200)
     wanted = named("missed", "declined", "thrown", "group", "restored", "early", "with gone")
     check("all of them, newest first", ids(ada) == wanted, ids(ada))
-    first = ring("GET", "/calls", token("Ada's phone"), query="?limit=2")
-    second = ring("GET", "/calls", token("Ada's phone"), query=f"?limit=2&cursor={first.json['next_cursor']}")
+    first = ring("GET", "/v1/calls", token("Ada's phone"), query="?limit=2")
+    second = ring("GET", "/v1/calls", token("Ada's phone"), query=f"?limit=2&cursor={first.json['next_cursor']}")
     check("in pages too", ids(first) + ids(second) == ids(ada)[:4], ids(first) + ids(second))
-    group = ring("GET", "/calls/{ringid}", token("Bob's phone"), ringid=M["group"])
+    group = ring("GET", "/v1/calls/{ringid}", token("Bob's phone"), ringid=M["group"])
     status("a call of four", group, 200)
     call = group.json
     check("everybody is on it", everybody(call) == ["c:ada", "c:bob", "c:cara", "si:scout"], everybody(call))
@@ -408,14 +408,14 @@ def calls():
     invited = sorted((i["from"]["id"], i["to"]["id"], i["reason"]) for i in call["invitations"])
     wanted = [("c:ada", "c:bob", None), ("c:ada", "si:scout", "The garden"), ("c:bob", "c:cara", None)]
     check("who invited whom", invited == wanted, invited)
-    status("a stranger can't see it", ring("GET", "/calls/{ringid}", token("Eve's browser"), ringid=M["group"]), 403, 404)
-    recent = ring("GET", "/people/recent", token("Cara's laptop"))
+    status("a stranger can't see it", ring("GET", "/v1/calls/{ringid}", token("Eve's browser"), ringid=M["group"]), 403, 404)
+    recent = ring("GET", "/v1/people/recent", token("Cara's laptop"))
     check("recent people", {"c:ada", "c:bob", "si:scout"} <= {p["account"]["id"] for p in recent.json["items"]}, recent)
 
 
 def words():
     def lines(who):
-        page = ring("GET", "/calls/{ringid}/transcript", token(who), ringid=M["group"])
+        page = ring("GET", "/v1/calls/{ringid}/transcript", token(who), ringid=M["group"])
         status(f"the transcript for {who}", page, 200)
         return page.json["items"]
 
@@ -425,7 +425,7 @@ def words():
     check("in order", [e["seq"] for e in bob] == [1, 2, 3, 4, 5, 6, 7, 10, 11, 12], bob)
     check("with what belongs to a line", bob[1]["data"] == {"after_ms": 4000} and bob[5]["data"] == {"segment_id": "s1"}, bob)
     check("a silicon's thoughts are only its own", [e["seq"] for e in scout] == list(range(1, 13)), scout)
-    asked = ring("GET", "/calls/{ringid}/delegations", token("Scout's server"), ringid=M["group"])
+    asked = ring("GET", "/v1/calls/{ringid}/delegations", token("Scout's server"), ringid=M["group"])
     one = asked.json["items"][0] if ids(asked, "delegation_id") == [M["question"]] else None
     if check("the question that was asked", one, asked):
         check("is answered", (one["status"], [r["text"] for r in one["replies"]]) == ("closed", ["In June."]), one)
@@ -434,48 +434,48 @@ def words():
 
 def sound():
     for name, who in (("group", "Ada's phone"), ("early", "Bob's phone"), ("restored", "Scout's server"), ("liam and cara", "Cara's laptop")):
-        recording = ring("GET", "/calls/{ringid}/recording", token(who), headers=OPUS, ringid=M[name])
+        recording = ring("GET", "/v1/calls/{ringid}/recording", token(who), headers=OPUS, ringid=M[name])
         url = (recording.json or {}).get("url")
         if check(f"the recording of '{name}' is ready", url and recording.json["status"] == "ready", recording):
             check("and plays", fetch(url) == (200, f"the sound of {name}".encode()), url.split("?")[0])
-    failed = ring("GET", "/calls/{ringid}/recording", token("Cara's laptop"), headers=OPUS, ringid=M["failed"])
+    failed = ring("GET", "/v1/calls/{ringid}/recording", token("Cara's laptop"), headers=OPUS, ringid=M["failed"])
     check("a recording that failed stays failed", failed.json.get("status") == "failed", failed)
     kept = stored(f"{PREFIX}kept/recordings/{M['failed']}.wav")
     check("its sound from the old disk is kept", kept == (200, b"RIFF, a sound that was never stored"), kept)
 
 
 def voicemails():
-    inbox = ring("GET", "/voicemails", token("Ada's phone"))
+    inbox = ring("GET", "/v1/voicemails", token("Ada's phone"))
     status("Ada's voicemails", inbox, 200)
     check("without the one she threw away", ids(inbox, "voicemail_id") == named("message", "spoken"), inbox)
-    unread = ring("GET", "/voicemails", token("Ada's phone"), query="?unread=true")
+    unread = ring("GET", "/v1/voicemails", token("Ada's phone"), query="?unread=true")
     check("one is new", ids(unread, "voicemail_id") == named("message"), unread)
     for name, words in (("message", "Call me back."), ("spoken", "The roses bloom.")):
-        one = ring("GET", "/voicemails/{id}", token("Ada's phone"), headers=OPUS, id=M[name])
+        one = ring("GET", "/v1/voicemails/{id}", token("Ada's phone"), headers=OPUS, id=M[name])
         status(f"open the {name} one", one, 200)
         check("its words", one.json.get("transcript") == words, one)
         url = one.json.get("audio_url")
         check("its sound plays", url and fetch(url) == (200, f"the sound of {name}".encode()), one)
-    gone = ring("GET", "/voicemails/{id}", token("Ada's phone"), id=M["thrown away"])
+    gone = ring("GET", "/v1/voicemails/{id}", token("Ada's phone"), id=M["thrown away"])
     status("the one she threw away", gone, 404)
 
 
 def preferences():
-    ada = ring("GET", "/settings", token("Ada's laptop")).json
+    ada = ring("GET", "/v1/settings", token("Ada's laptop")).json
     check("Ada's settings", ada == {
         "voice": "willow", "representative": {"default_context": "", "context_mode": "overwrite", "context_required": False},
         "voicemail": {"enabled": True, "greetings": {"busy": "Busy 🌸", "declined": None, "missed": "Leave a word."}}, "revision": 7,
     }, ada)  # fmt: skip
-    scout = ring("GET", "/settings", token("Scout's server")).json
+    scout = ring("GET", "/v1/settings", token("Scout's server")).json
     wanted = {"default_context": CONTEXT, "context_mode": "append", "context_required": True}
     check("the silicon's context", (scout["representative"], scout["voice"], scout["revision"]) == (wanted, "stone", 4), scout)
-    cara = ring("GET", "/settings", token("Cara's laptop")).json
+    cara = ring("GET", "/v1/settings", token("Cara's laptop")).json
     check("Cara's voicemail stays off", cara["voicemail"]["enabled"] is False, cara)
-    blocked = ring("GET", "/blocks", token("Bob's phone"))
+    blocked = ring("GET", "/v1/blocks", token("Bob's phone"))
     check("Eve is still blocked", ids(blocked, "id") == ["c:eve"], blocked)
-    check("and Bob does not see her call", M["hidden"] not in ids(ring("GET", "/calls", token("Bob's phone"))))
-    check("but she does", ids(ring("GET", "/calls", token("Eve's browser"))) == named("hidden"))
-    same = ring("POST", "/calls", token("Ada's phone"), CHANGE, headers={"Idempotency-Key": "moved-key-0001"})
+    check("and Bob does not see her call", M["hidden"] not in ids(ring("GET", "/v1/calls", token("Bob's phone"))))
+    check("but she does", ids(ring("GET", "/v1/calls", token("Eve's browser"))) == named("hidden"))
+    same = ring("POST", "/v1/calls", token("Ada's phone"), CHANGE, headers={"Idempotency-Key": "moved-key-0001"})
     check("a request from before the move gets its old answer", (same.status, same.json) == (200, CHANGED), same)
     again = accounts_event(
         "account.id_changed", event_id="evt_moved",
@@ -483,24 +483,24 @@ def preferences():
     )  # fmt: skip
     status("an event Accounts sent before the move", again, 200, 204)
     time.sleep(1)
-    check("does not happen again", ring("GET", "/me", token("Cara's laptop")).json["account"]["id"] == "c:cara")
+    check("does not happen again", ring("GET", "/v1/me", token("Cara's laptop")).json["account"]["id"] == "c:cara")
 
 
 def deletions():
-    gone = ring("GET", "/calls/{ringid}", token("Ada's phone"), ringid=M["with gone"])
+    gone = ring("GET", "/v1/calls/{ringid}", token("Ada's phone"), ringid=M["with gone"])
     check("a call with somebody who left Ring", everybody(gone.json) == ["c:ada", "c:gone"], gone)
-    out = until(lambda: ring("GET", "/me", token("Liam's phone")).status == 401, 90)
+    out = until(lambda: ring("GET", "/v1/me", token("Liam's phone")).status == 401, 90)
     check("a deletion that was waiting goes on: Liam is signed out", out)
     own = f"{PREFIX}calls/{M['liam alone']}.m4a", f"{PREFIX}voicemail/{M['message for liam']}.m4a", M["unneeded"]
     for key in own:
         check(f"{key.removeprefix(PREFIX).split('/')[0]}: a file nobody needs is deleted", until(lambda: stored(key)[0] == 404, 90), key)
-    both = ring("GET", "/calls/{ringid}", token("Cara's laptop"), ringid=M["liam and cara"])
+    both = ring("GET", "/v1/calls/{ringid}", token("Cara's laptop"), ringid=M["liam and cara"])
     check("Cara keeps her call with him", everybody(both.json) == ["c:cara", "c:liam"], both)
     check("a file that is to stay for a week stays", stored(M["kept a week"])[0] == 200)
 
 
 def silicon():
-    notifications = ring("GET", "/notifications", token("Scout's server"))
+    notifications = ring("GET", "/v1/notifications", token("Scout's server"))
     check("the silicon is told through Ting", notifications.json["ting"]["enabled"] is True, notifications)
     tings = lambda: control(8091)["tings"]  # noqa: E731
     sent = lambda key: [t for t in tings() if t.get("key") == key]  # noqa: E731
@@ -508,21 +508,21 @@ def silicon():
     check("and what it says", (sent("moved:pending") or [{}])[0].get("data") == OUTBOX, sent("moved:pending"))
     back = lambda: [t for t in tings() if t["type"] == "ring.recordingUpdated" and M["restored"] in str(t)]  # noqa: E731
     check("a recording asked for before the move is reported", until(back, 90), tings())
-    on = ring("POST", "/notifications", token("Scout's server"), {"enabled": True})
+    on = ring("POST", "/v1/notifications", token("Scout's server"), {"enabled": True})
     status("its saved sign-in still opens and is renewed", on, 200)
     accounts = control(8090)
     check("at Accounts, once", accounts["refreshes"] == 1 and accounts["refresh_reuse"] == 0, accounts)
-    listed = ring("GET", "/context/approvals", token("Scout's server"))
+    listed = ring("GET", "/v1/context/approvals", token("Scout's server"))
     check("its approval", ids(listed, "approval_id") == named("approval"), listed)
     ask = {"to": "c:eve", "context": "Ask about June.", "approval_id": M["approval"]}
-    made = ring("POST", "/calls", token("Scout's server"), ask)
+    made = ring("POST", "/v1/calls", token("Scout's server"), ask)
     status("which it can use for a new call", made, 201)
     if made.status == 201:
-        left = ring("POST", "/calls/{ringid}/leave", token("Scout's server"), {}, ringid=made.json["call"]["ringid"])
+        left = ring("POST", "/v1/calls/{ringid}/leave", token("Scout's server"), {}, ringid=made.json["call"]["ringid"])
         status("the new call ends", left, 200)
-    made = ring("POST", "/calls", token("Ada's phone"), {"to": "si:idle"})
+    made = ring("POST", "/v1/calls", token("Ada's phone"), {"to": "si:idle"})
     status("a silicon whose old call was never given back can be called", made, 201)
-    made = ring("POST", "/calls", token("Bob's phone"), {"to": "si:scout"})
+    made = ring("POST", "/v1/calls", token("Bob's phone"), {"to": "si:scout"})
     status("somebody calls the silicon", made, 201)
     rings = lambda: [t for t in tings() if t["type"] == "ring.callIncoming" and made.json["call"]["ringid"] in str(t)]  # noqa: E731
     check("it hears of it", made.status == 201 and until(rings, 30), tings()[-2:])

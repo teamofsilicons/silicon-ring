@@ -5,7 +5,7 @@
  * cancellation, noise suppression and gain control), publishes one microphone track and plays
  * every remote audio track. Cameras are optional: the app captures and draws, this library sends
  * and receives. The Ring API hands out the room URL and token as a MediaGrant
- * (POST /calls, /accept, /media); everything else about the call stays in the app.
+ * (POST /v1/calls, /accept, /media); everything else about the call stays in the app.
  *
  * Threading: every function may be called from any thread. Events are delivered on one
  * library-owned background thread, in order. Do not call ring_media_disconnect for a handle from

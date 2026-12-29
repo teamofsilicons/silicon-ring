@@ -3,7 +3,7 @@ import type { RealtimeEvent } from './types';
 
 export type RealtimeStatus = 'connecting' | 'open' | 'reconnecting' | 'stopped';
 
-const realtimeUrl = () => `${socketOrigin(addresses().ringBackend)}/ws`;
+const realtimeUrl = () => `${socketOrigin(addresses().ringBackend)}/v1/ws`;
 
 const PING_EVERY_MS = 25_000;
 const SILENCE_LIMIT_MS = 65_000;

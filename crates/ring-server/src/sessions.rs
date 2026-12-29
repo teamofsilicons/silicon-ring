@@ -386,7 +386,7 @@ async fn rate_limit_auth(app: &App, headers: &HeaderMap, peer: Peer) -> ApiResul
     ratelimit::check(app, &format!("auth:{ip}"), 30, Duration::from_secs(60)).await
 }
 
-// ---- POST /auth/silicon --------------------------------------------------------------------
+// ---- POST /v1/auth/silicon --------------------------------------------------------------------
 
 pub async fn silicon_login(
     State(app): State<AppState>,
@@ -444,7 +444,7 @@ pub async fn silicon_login(
     Ok(Json(session))
 }
 
-// ---- POST /auth/carbon ---------------------------------------------------------------------
+// ---- POST /v1/auth/carbon ---------------------------------------------------------------------
 
 fn allowed_native_redirect(uri: &str) -> bool {
     if uri == NATIVE_REDIRECT_URI {
@@ -589,7 +589,7 @@ pub async fn web_start(
     let cookie = format!(
         "{LOGIN_COOKIE}={}; {}",
         b64url(&sealed),
-        cookie_attrs(&app, "/auth/web", LOGIN_COOKIE_TTL_MS / 1000)
+        cookie_attrs(&app, "/v1/auth/web", LOGIN_COOKIE_TTL_MS / 1000)
     );
     let mut response = found(&url);
     response.headers_mut().insert(
@@ -614,7 +614,7 @@ pub async fn web_callback(
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<WebCallbackQuery>,
 ) -> Response {
-    let clear_login = format!("{LOGIN_COOKIE}=; {}", cookie_attrs(&app, "/auth/web", 0));
+    let clear_login = format!("{LOGIN_COOKIE}=; {}", cookie_attrs(&app, "/v1/auth/web", 0));
     let result = web_callback_inner(&app, &headers, q).await;
     let (location, session_cookie) = match result {
         Ok((session, next)) => {

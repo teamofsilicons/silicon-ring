@@ -1,4 +1,4 @@
-//! Deleting a Ring account: `DELETE /me`, and Accounts' `account.deleted`. The account leaves
+//! Deleting a Ring account: `DELETE /v1/me`, and Accounts' `account.deleted`. The account leaves
 //! its live calls, every device is signed out, and its own data is deleted. A call it shared with
 //! someone who still uses Ring stays for them unchanged; any other call is deleted entirely. The
 //! Silicon Account itself is never touched.
@@ -47,7 +47,7 @@ const MAX_FAILURES: usize = 5;
 /// sign-ins are revoked (after `account.deleted` Accounts has already ended them).
 #[derive(Clone, Copy, PartialEq)]
 pub enum Initiator {
-    /// The person, with `DELETE /me`.
+    /// The person, with `DELETE /v1/me`.
     User,
     /// Silicon Accounts, which deleted the whole account.
     Accounts,
@@ -76,7 +76,7 @@ impl Initiator {
     }
 }
 
-// ---- DELETE /me ----------------------------------------------------------------------------
+// ---- DELETE /v1/me ----------------------------------------------------------------------------
 
 pub async fn delete_me(
     State(app): State<AppState>,
