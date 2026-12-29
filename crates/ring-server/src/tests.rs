@@ -1,7 +1,7 @@
 //! Calls from the request to the last timer, on a real Postgres (`db::testing`). LiveKit is a
 //! stand-in that says who is in the room, and ring-media is a row that says it is connected.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,7 +29,12 @@ type LkCalls = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// LiveKit's answer to every request, which is protobuf: field 1 is a list of participants, whose
 /// field 2 is their identity. To anything but a question for those it reads as empty.
-async fn livekit(in_room: InRoom, lk_calls: LkCalls, request: Request) -> axum::response::Response {
+async fn livekit(
+    in_room: InRoom,
+    lk_calls: LkCalls,
+    locked: Arc<AtomicBool>,
+    request: Request,
+) -> axum::response::Response {
     let path = request.uri().path().to_owned();
     let req_bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
         .await
@@ -60,6 +65,12 @@ async fn livekit(in_room: InRoom, lk_calls: LkCalls, request: Request) -> axum::
         for identity in identities {
             let mut participant = vec![0x12, identity.len() as u8];
             participant.extend(identity.as_bytes());
+            // Field 11 is what it may do: hear (1), speak (2). Nothing when it is locked.
+            if locked.load(Ordering::Relaxed) {
+                participant.extend([0x5a, 0]);
+            } else {
+                participant.extend([0x5a, 4, 0x08, 1, 0x10, 1]);
+            }
             body.extend([0x0a, participant.len() as u8]);
             body.extend(participant);
         }
@@ -77,6 +88,8 @@ struct Stage {
     app: AppState,
     in_room: InRoom,
     lk_calls: LkCalls,
+    /// Whether LiveKit says that everybody may neither hear nor speak.
+    locked: Arc<AtomicBool>,
 }
 
 impl Stage {
@@ -85,10 +98,18 @@ impl Stage {
         let test = database().await?;
         let in_room: InRoom = Arc::new(Mutex::new(Some(vec![])));
         let lk_calls: LkCalls = Arc::new(Mutex::new(vec![]));
+        let locked = Arc::new(AtomicBool::new(false));
         let state = in_room.clone();
+        let locked_state = locked.clone();
         let calls_state = lk_calls.clone();
-        let router = axum::Router::new()
-            .fallback(move |request: Request| livekit(state.clone(), calls_state.clone(), request));
+        let router = axum::Router::new().fallback(move |request: Request| {
+            livekit(
+                state.clone(),
+                calls_state.clone(),
+                locked_state.clone(),
+                request,
+            )
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -122,6 +143,7 @@ impl Stage {
             app,
             in_room,
             lk_calls,
+            locked,
         })
     }
 
@@ -939,5 +961,93 @@ async fn standby_is_inaudible_until_answer_and_handles_two_devices_decline_hando
     assert_eq!(legacy_claims["video"]["canPublish"], true);
     assert_eq!(legacy_claims["video"]["hidden"], serde_json::Value::Null);
 
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn only_the_device_that_answered_stays_in_the_room() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let app = &stage.app;
+    let ringid = stage.call().await.call.ringid;
+    let timers = async |like: &str| -> i64 {
+        let mut conn = app.db.conn().await.unwrap();
+        value!(conn, "SELECT count(*) FROM timers WHERE name LIKE $1", like).unwrap()
+    };
+    let remove = async |identity: &str| -> bool {
+        stage.lk_calls.lock().unwrap().clear();
+        engine::remove_from_room(app, &ringid, identity)
+            .await
+            .unwrap();
+        let calls = stage.lk_calls.lock().unwrap();
+        calls.iter().any(|(p, _)| p.ends_with("/RemoveParticipant"))
+    };
+
+    // Waiting while it rings is what the device is there for.
+    engine::media_joined(app, &ringid, "carbon:two:dev_2")
+        .await
+        .unwrap();
+    assert_eq!(timers("remove:%").await, 0);
+
+    stage.accept(&ringid, "dev_2").await.unwrap();
+    assert_eq!(timers("grace:%:two").await, 1);
+    // The other device's connection arrives late: it goes, and the one that answered is still watched.
+    engine::media_joined(app, &ringid, "carbon:two:dev_3")
+        .await
+        .unwrap();
+    assert_eq!(timers("grace:%:two").await, 1);
+    assert_eq!(timers("remove:%dev_3").await, 1);
+    assert!(remove("carbon:two:dev_3").await);
+    engine::media_joined(app, &ringid, "carbon:two:dev_2")
+        .await
+        .unwrap();
+    assert_eq!(timers("grace:%:two").await, 0);
+    assert_eq!(timers("remove:%dev_2").await, 0);
+    assert!(!remove("carbon:two:dev_2").await);
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn who_left_and_is_called_again_hears_nothing_with_the_old_token() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let app = &stage.app;
+    let ringid = stage.call().await.call.ringid;
+    stage.accept(&ringid, "dev_2").await.unwrap();
+    let mut conn = app.db.conn().await.unwrap();
+    exec!(
+        conn,
+        "UPDATE participants SET state = 'left', left_at = 1 WHERE account_uuid = 'two'"
+    )
+    .unwrap();
+    exec!(
+        conn,
+        "UPDATE invitations SET state = 'ringing', expires_at = ring_now() + 60000 WHERE to_uuid = 'two'"
+    )
+    .unwrap();
+    drop(conn);
+    let two = "carbon:two:dev_2";
+    *stage.in_room.lock().unwrap() = Some(vec!["carbon:one:dev_1".into(), two.into()]);
+    let removed = async || {
+        stage.lk_calls.lock().unwrap().clear();
+        engine::media_joined(app, &ringid, two).await.unwrap();
+        let mut conn = app.db.conn().await.unwrap();
+        let due: i64 = value!(
+            conn,
+            "SELECT count(*) FROM timers WHERE name LIKE 'remove:%dev_2'"
+        )
+        .unwrap();
+        assert_eq!(due, 1);
+        engine::remove_from_room(app, &ringid, two).await.unwrap();
+        let calls = stage.lk_calls.lock().unwrap();
+        calls.iter().any(|(p, _)| p.ends_with("/RemoveParticipant"))
+    };
+    // With the token for waiting it may stay, with the one from before it may not.
+    stage.locked.store(true, Ordering::Relaxed);
+    assert!(!removed().await);
+    stage.locked.store(false, Ordering::Relaxed);
+    assert!(removed().await);
     stage.end().await;
 }

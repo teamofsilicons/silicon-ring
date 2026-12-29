@@ -306,7 +306,8 @@ impl LiveKit {
         let options = CreateRoomOptions {
             empty_timeout: EMPTY_TIMEOUT_SECS,
             departure_timeout: DEPARTURE_TIMEOUT_SECS,
-            max_participants: 32,
+            // Every device that rings waits in the room too, and must not take the place of one that answers.
+            max_participants: 200,
             ..Default::default()
         };
         self.rooms
@@ -334,6 +335,19 @@ impl LiveKit {
     pub async fn has_participant(&self, room: &str, identity: &str) -> Option<bool> {
         let present = self.participants(room).await?;
         Some(present.iter().any(|i| i == identity))
+    }
+
+    /// Whether `identity` is in `room` and may neither hear nor speak there. False when LiveKit
+    /// could not say.
+    pub async fn is_locked(&self, room: &str, identity: &str) -> bool {
+        let Ok(participants) = self.rooms.list_participants(room).await else {
+            return false;
+        };
+        participants
+            .iter()
+            .find(|p| p.identity == identity)
+            .and_then(|p| p.permission.as_ref())
+            .is_some_and(|may| !may.can_subscribe && !may.can_publish && !may.can_publish_data)
     }
 
     /// The identities connected to `room` right now; `None` when LiveKit could not say.

@@ -1205,6 +1205,9 @@ pub async fn standby(
             "Silicons are represented on the server and need no media.",
         ));
     }
+    if auth.session.platform == Some(Platform::Cli) {
+        return Err(ApiError::forbidden("Carbons answer from the Ring apps."));
+    }
     let account = auth.account.clone();
     let mut conn = app.db.conn().await?;
     let data = load_for(&mut conn, ringid, &account.uuid).await?;
@@ -1217,7 +1220,7 @@ pub async fn standby(
     if data.participant(&account.uuid).is_some_and(|p| p.joined()) {
         return Err(ApiError::conflict("You are already on this call."));
     }
-    let _inv = invitation_for(&data, &account.uuid, req.invitation_id.as_deref())?;
+    invitation_for(&data, &account.uuid, req.invitation_id.as_deref())?;
     if crate::deletion::pending(&mut conn, &account.uuid).await? {
         return Err(ApiError::session_expired());
     }
@@ -1762,29 +1765,32 @@ pub async fn finish_voicemail(app: &AppState, ringid: &str) -> ApiResult<()> {
 
 /// LiveKit says a participant connected: a carbon's media is back, so cancel its grace timer.
 pub async fn media_joined(app: &AppState, ringid: &str, identity: &str) -> ApiResult<()> {
-    if let Some((uuid, _)) = livekit::parse_carbon_identity(identity) {
-        let mut conn = app.db.conn().await?;
+    let Some((uuid, _)) = livekit::parse_carbon_identity(identity) else {
+        return Ok(());
+    };
+    let mut conn = app.db.conn().await?;
+    if carries_now(&mut conn, ringid, identity).await? {
         timers::cancel(&mut conn, &grace_timer(ringid, uuid)).await?;
-        // Whoever left may not come back with the token from before, which LiveKit takes for some
-        // minutes. Somebody who answers again has joined before they get a new one.
-        let left: bool = value!(
-            conn,
-            "SELECT EXISTS (SELECT 1 FROM participants p JOIN calls c USING (ringid)
-               WHERE p.ringid = $1 AND p.account_uuid = $2 AND p.state = 'left' AND c.state != 'ended'
-                 AND NOT EXISTS (SELECT 1 FROM invitations i
-                   WHERE i.ringid = p.ringid AND i.to_uuid = p.account_uuid
-                     AND i.state = 'ringing' AND NOT i.hidden))",
-            ringid,
-            uuid
-        )?;
-        if left {
-            let job = Job::RemoveFromRoom {
-                ringid: ringid.to_string(),
-                identity: identity.to_string(),
-            };
-            let name = remove_timer(ringid, identity);
-            timers::schedule(&mut conn, &name, Duration::ZERO, &job).await?;
-        }
+        return Ok(());
+    }
+    // Only a device that carries the call belongs in the room, or one that waits while it rings
+    // (`standby`). Whoever left may not come back with the token from before, which LiveKit takes
+    // for some minutes, also not while they are called again.
+    let stray: bool = value!(
+        conn,
+        "SELECT EXISTS (SELECT 1 FROM calls WHERE ringid = $1 AND state != 'ended')
+           AND (EXISTS (SELECT 1 FROM participants WHERE ringid = $1 AND account_uuid = $2)
+             OR NOT EXISTS (SELECT 1 FROM invitations WHERE ringid = $1 AND to_uuid = $2 AND state = 'ringing'))",
+        ringid,
+        uuid
+    )?;
+    if stray {
+        let job = Job::RemoveFromRoom {
+            ringid: ringid.to_string(),
+            identity: identity.to_string(),
+        };
+        let name = remove_timer(ringid, identity);
+        timers::schedule(&mut conn, &name, Duration::ZERO, &job).await?;
     }
     Ok(())
 }
@@ -2185,20 +2191,45 @@ pub async fn sign_out(app: &AppState, device_id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// Takes a device out of a call's room, unless it carries the call by now (`Job::RemoveFromRoom`).
+/// Takes a device out of a call's room (`Job::RemoveFromRoom`), unless it carries the call by now, or
+/// waits there while the call rings and can neither hear nor speak.
 pub async fn remove_from_room(app: &AppState, ringid: &str, identity: &str) -> ApiResult<()> {
     let mut conn = app.db.conn().await?;
-    let carries: bool = value!(
+    if carries_now(&mut conn, ringid, identity).await? {
+        return Ok(());
+    }
+    let uuid = livekit::parse_carbon_identity(identity).map_or("", |(uuid, _)| uuid);
+    let ringing: bool = value!(
+        conn,
+        "SELECT EXISTS (SELECT 1 FROM invitations WHERE ringid = $1 AND to_uuid = $2 AND state = 'ringing')",
+        ringid,
+        uuid
+    )?;
+    if ringing {
+        drop(conn);
+        if app.livekit.is_locked(ringid, identity).await {
+            return Ok(());
+        }
+        // It may have answered meanwhile, which is also what let it hear and speak.
+        conn = app.db.conn().await?;
+        if carries_now(&mut conn, ringid, identity).await? {
+            return Ok(());
+        }
+    }
+    drop(conn);
+    if let Err(error) = app.livekit.remove_participant(ringid, identity).await {
+        tracing::debug!(%error, "the device was already gone from the room");
+    }
+    Ok(())
+}
+
+async fn carries_now(conn: &mut Conn, ringid: &str, identity: &str) -> Result<bool> {
+    value!(
         conn,
         "SELECT EXISTS (SELECT 1 FROM participants WHERE ringid = $1 AND media_identity = $2 AND state = 'joined')",
         ringid,
         identity
-    )?;
-    drop(conn);
-    if !carries && let Err(error) = app.livekit.remove_participant(ringid, identity).await {
-        tracing::debug!(%error, "the device was already gone from the room");
-    }
-    Ok(())
+    )
 }
 
 /// Takes the device that carries the call for an account out of the room. One that leaves by itself
