@@ -226,7 +226,7 @@ fn reset_patch(keys: &[String]) -> CliResult<SettingsPatch> {
     let mut patch = SettingsPatch::default();
     for key in keys {
         match key.trim() {
-            "voice" => patch.voice = Some(ring_proto::DEFAULT_VOICE.to_owned()),
+            "voice" => patch.voice = Some(ring_proto::DEFAULT_SILICON_VOICE.to_owned()),
             "representative.default_context" => {
                 representative(&mut patch).default_context = Some(String::new())
             }
@@ -374,4 +374,18 @@ pub async fn notifications(ctx: &Ctx, command: NotificationsCommand) -> CliResul
         text
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_voice_uses_silicon_default() {
+        let patch = reset_patch(&["voice".into()]).unwrap();
+        assert_eq!(
+            patch.voice.as_deref(),
+            Some(ring_proto::DEFAULT_SILICON_VOICE)
+        );
+    }
 }

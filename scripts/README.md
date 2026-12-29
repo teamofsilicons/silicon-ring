@@ -1,6 +1,6 @@
 # scripts
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 Building and packing Ring's programs. People run these by hand before a release, and GitHub uses some of them
 in `.github/workflows/`. Nothing here changes the production host; that is [`deploy/`](../deploy/README.md).

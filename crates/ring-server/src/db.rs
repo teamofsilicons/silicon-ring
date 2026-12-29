@@ -143,6 +143,21 @@ impl Db {
             .connect_with(options)
             .await?;
         MIGRATIONS.run(&pool).await?;
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(sqlx::migrate::MigrateError::Execute)?;
+        let changed = crate::settings::migrate_silicon_default_voice(&mut conn)
+            .await
+            .map_err(sqlx::migrate::MigrateError::Execute)?;
+        if changed > 0 {
+            tracing::info!(
+                accounts = changed,
+                voice = ring_proto::DEFAULT_SILICON_VOICE,
+                "updated untouched silicon default voices"
+            );
+        }
+        drop(conn);
         pool.close().await;
         Ok(())
     }
