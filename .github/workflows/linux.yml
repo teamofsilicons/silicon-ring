@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [rebuild-v1, staging]
+    branches: [staging]
     paths:
       - "linux/**"
       - "crates/**"
