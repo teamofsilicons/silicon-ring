@@ -397,14 +397,16 @@ export class RingStore {
   }
 
   private async prepareStandby(ringid: string, invitationId: string) {
-    try {
-      const result = await api.standby(ringid, invitationId);
-      if (!this.standbyAsked.has(ringid) || this.state.media || !result.media) return;
-      this.mediaEngine().prepareStandby(ringid, result.media);
-    } catch {
-      // Older servers or rings that already ended simply fall back to connecting on accept.
-      this.standbyAsked.delete(ringid);
-    }
+    const prepare = async () => {
+      if (!this.standbyAsked.has(ringid)) return;
+      // Without it (an older server, a ring that just ended) the call connects once it is answered.
+      const result = await api.standby(ringid, invitationId).catch(() => null);
+      if (!result?.media || !this.standbyAsked.has(ringid) || this.acceptingCall.has(ringid) || this.state.media) return;
+      await this.mediaEngine().prepareStandby(ringid, result.media);
+    };
+    // All tabs are one device, which LiveKit lets in once: a second tab would put out the first, even in the call.
+    if (typeof navigator === 'undefined' || !navigator.locks) await prepare();
+    else await navigator.locks.request(`ring.standby.${ringid}`, { ifAvailable: true }, lock => (lock ? prepare() : undefined)).catch(() => undefined);
   }
 
   private serverNow() {

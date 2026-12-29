@@ -264,62 +264,42 @@ final class CallMedia: NSObject {
     }
 
     func connect(_ grant: MediaGrant, muted: Bool, held: Bool = false, ringid: String? = nil) async throws {
-        if let ringid, let entry = standby.removeValue(forKey: ringid) {
-            if entry.identity == grant.identity {
-                let connected: Bool
-                if entry.room.connectionState == .connected {
-                    connected = true
-                } else if let task = entry.connectTask {
-                    connected = await withTaskGroup(of: Bool.self) { group in
-                        group.addTask { await task.value }
-                        group.addTask {
-                            try? await Task.sleep(for: .milliseconds(500))
-                            return false
-                        }
-                        let first = await group.next() ?? false
-                        group.cancelAll()
-                        return first
-                    }
+        let entry = ringid.flatMap { standby.removeValue(forKey: $0) }
+        await disconnect()
+        generation += 1
+        let turn = generation
+        // Set before waiting: a mute meanwhile counts.
+        self.muted = muted
+        micHeld = held
+        if let entry {
+            // A room that is still being joined missed the unlocking, and is never let in with its token.
+            if entry.identity == grant.identity, await waitStandbyUnlock(entry, timeout: .milliseconds(700)),
+               generation == turn, entry.room.connectionState == .connected {
+                let room = entry.room
+                self.room = room
+                state = .connected
+                prerollTo = self.muted || micHeld ? nil : grant.prerollTo
+                refreshCameras()
+                if Self.audioReady {
+                    try await publishMicrophoneOrRemember(room, muted: self.muted)
+                    guard self.room === room else { throw CancellationError() }
                 } else {
-                    connected = false
+                    micPending = self.muted
+                    DevLog.log("microphone waits for the audio session")
                 }
-                let canPublish: Bool
-                if connected {
-                    canPublish = await waitStandbyUnlock(entry, timeout: .milliseconds(1500))
-                } else {
-                    canPublish = false
-                }
-                if canPublish && entry.room.connectionState == .connected {
-                    await disconnect()
-                    generation += 1
-                    let room = entry.room
-                    self.room = room
-                    state = .connected
-                    self.muted = muted
-                    micHeld = held
-                    prerollTo = muted || held ? nil : grant.prerollTo
-                    refreshCameras()
-                    if Self.audioReady {
-                        try await publishMicrophoneOrRemember(room, muted: muted)
-                        guard self.room === room else { throw CancellationError() }
-                    } else {
-                        micPending = muted
-                        DevLog.log("microphone waits for the audio session")
-                    }
-                    return
-                }
+                return
             }
             entry.connectTask?.cancel()
             entry.resolve(false)
             await entry.room.disconnect()
+            // Hung up meanwhile.
+            guard generation == turn else { throw CancellationError() }
         }
-        await disconnect()
-        generation += 1
+        let muted = self.muted
+        let held = micHeld
         let room = Room(delegate: self, connectOptions: ConnectOptions(autoSubscribe: true), roomOptions: Self.roomOptions)
         self.room = room
         state = .connecting
-        self.muted = muted
-        micHeld = held
         prerollTo = muted || held ? nil : grant.prerollTo
         // The microphone starts while the room is joined rather than after: what it hears meanwhile
         // (often the first words after answering) is the pre-roll, which ring-media puts in front
@@ -504,9 +484,9 @@ final class CallMedia: NSObject {
         preroll?.discard()
         preroll = nil
         cameraWanted = false
+        generation += 1
         guard let room else { return }
         self.room = nil
-        generation += 1
         state = .idle
         forgetCameras()
         await room.disconnect()

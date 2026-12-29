@@ -1935,19 +1935,27 @@ impl App {
             let id = ringid.clone();
             let inv_id = inv.clone();
             let res = runtime::run(async move {
-                let answer = client.standby(&id, Some(&inv_id)).await?;
-                let grant = answer
+                client
+                    .standby(&id, Some(&inv_id))
+                    .await?
                     .media
-                    .ok_or_else(|| ring_core::Error::Media("no standby grant".into()))?;
-                StandbyMedia::connect(&grant).await
+                    .ok_or_else(|| ring_core::Error::Media("no standby grant".into()))
             })
             .await;
+            let still_ringing = || {
+                app.0.incoming.borrow().contains_key(&inv)
+                    && !app.has_active_call()
+                    && app.0.standby_asked.borrow().contains(&ringid)
+            };
+            let res = match res {
+                // Answered meanwhile: joining now would put the call itself out of the room.
+                Ok(_) if !still_ringing() => return,
+                Ok(grant) => runtime::run(async move { StandbyMedia::connect(&grant).await }).await,
+                Err(err) => Err(err),
+            };
             match res {
                 Ok(sb) => {
-                    let still_ringing = app.0.incoming.borrow().contains_key(&inv)
-                        && !app.has_active_call()
-                        && app.0.standby_asked.borrow().contains(&ringid);
-                    if still_ringing {
+                    if still_ringing() {
                         app.0.standby.borrow_mut().insert(ringid, sb);
                     } else {
                         runtime::spawn(async move { sb.disconnect().await });

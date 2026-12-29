@@ -145,7 +145,7 @@ impl StandbyMedia {
             .permission()
             .is_some_and(|p| p.can_publish);
         if !unlocked {
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
             while !unlocked {
                 let Ok(Some(event)) = tokio::time::timeout_at(deadline, self.events.recv()).await
                 else {

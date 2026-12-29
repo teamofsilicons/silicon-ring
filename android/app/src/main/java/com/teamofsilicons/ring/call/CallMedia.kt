@@ -272,22 +272,22 @@ class CallMedia(
         standbyConnect = null
         standbyEvents = null
 
+        disconnectRoom()
+        closing = false
+        // Set before waiting: a mute, or the end of the call, meanwhile counts.
+        muted = startMuted
+        micHeld = held
+        micWaiting = false
+        identity = grant.identity
+
         if (candidate != null && candidateIdentity == grant.identity) {
-            if (candidate.state != Room.State.CONNECTED && candidateConnect != null) {
-                withTimeoutOrNull(500L) { candidateConnect.join() }
-            }
+            // A room that is still being joined missed the unlocking, and is never let in with its token.
             val canPublish = candidate.state == Room.State.CONNECTED && (
                 candidate.localParticipant.permissions?.canPublish == true ||
-                    withTimeoutOrNull(1_500L) { candidateUnlocked?.await() } == true
+                    withTimeoutOrNull(700L) { candidateUnlocked?.await() } == true
                 )
             candidateEvents?.cancel()
-            if (canPublish && candidate.state == Room.State.CONNECTED) {
-                disconnectRoom()
-                closing = false
-                muted = startMuted
-                micHeld = held
-                micWaiting = false
-                identity = grant.identity
+            if (canPublish && !closing && candidate.state == Room.State.CONNECTED) {
                 if (ownAudioMode) takeAudioMode() else releaseAudioMode()
                 this.room = candidate
                 observeRoomEvents(candidate)
@@ -312,13 +312,9 @@ class CallMedia(
             runCatching { candidate.disconnect() }
             runCatching { candidate.release() }
         }
+        // Hung up meanwhile.
+        if (closing) return false
 
-        disconnectRoom()
-        closing = false
-        muted = startMuted
-        micHeld = held
-        micWaiting = false
-        identity = grant.identity
         if (ownAudioMode) takeAudioMode() else releaseAudioMode()
         val room = createRoom()
         this.room = room
