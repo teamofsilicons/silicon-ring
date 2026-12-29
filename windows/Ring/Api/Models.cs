@@ -524,6 +524,11 @@ public sealed class AcceptRequest
     public string? InvitationId { get; init; }
 }
 
+public sealed class StandbyRequest
+{
+    public string? InvitationId { get; init; }
+}
+
 public sealed class DeclineRequest
 {
     public string? InvitationId { get; init; }

@@ -101,6 +101,81 @@ pub struct CallMedia {
     pub(crate) inner: Option<Inner>,
 }
 
+/// A silent, hidden LiveKit connection prepared while a call rings. Opens no audio devices and
+/// publishes nothing until [`Self::activate`] promotes it after `accept`.
+pub struct StandbyMedia {
+    room: Arc<Room>,
+    events: mpsc::UnboundedReceiver<RoomEvent>,
+    identity: String,
+}
+
+impl StandbyMedia {
+    /// Connects silently while the call rings.
+    pub async fn connect(grant: &MediaGrant) -> Result<StandbyMedia> {
+        let mut room_options = RoomOptions::default();
+        room_options.dynacast = true;
+        let (room, events) = Room::connect(&grant.url, &grant.token, room_options)
+            .await
+            .map_err(|e| Error::Media(format!("could not prepare standby audio: {e}")))?;
+        Ok(StandbyMedia {
+            room: Arc::new(room),
+            events,
+            identity: grant.identity.clone(),
+        })
+    }
+
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    /// Promotes this standby room once `accept` unlocked its permissions, avoiding a second
+    /// WebRTC handshake. Falls back to [`CallMedia::connect`] if not unlocked in time.
+    pub async fn activate(
+        mut self,
+        grant: &MediaGrant,
+        options: MediaOptions,
+    ) -> Result<(CallMedia, mpsc::UnboundedReceiver<MediaEvent>)> {
+        if self.identity != grant.identity {
+            let _ = self.room.close().await;
+            return CallMedia::connect(grant, options).await;
+        }
+        let mut unlocked = self
+            .room
+            .local_participant()
+            .permission()
+            .is_some_and(|p| p.can_publish);
+        if !unlocked {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+            while !unlocked {
+                let Ok(Some(event)) =
+                    tokio::time::timeout_at(deadline, self.events.recv()).await
+                else {
+                    break;
+                };
+                match event {
+                    RoomEvent::ParticipantPermissionChanged {
+                        participant: Participant::Local(_),
+                        permission,
+                    } if permission.as_ref().is_some_and(|p| p.can_publish) => {
+                        unlocked = true;
+                    }
+                    RoomEvent::Disconnected { .. } => break,
+                    _ => {}
+                }
+            }
+        }
+        if !unlocked {
+            let _ = self.room.close().await;
+            return CallMedia::connect(grant, options).await;
+        }
+        CallMedia::finish_connect(self.room, self.events, options, true).await
+    }
+
+    pub async fn disconnect(self) {
+        let _ = self.room.close().await;
+    }
+}
+
 pub(crate) struct Inner {
     room: Arc<Room>,
     audio: PlatformAudio,
@@ -119,6 +194,21 @@ impl CallMedia {
         grant: &MediaGrant,
         options: MediaOptions,
     ) -> Result<(CallMedia, mpsc::UnboundedReceiver<MediaEvent>)> {
+        // Dynacast stops encoding the camera sizes nobody is watching.
+        let mut room_options = RoomOptions::default();
+        room_options.dynacast = true;
+        let (room, room_events) = Room::connect(&grant.url, &grant.token, room_options)
+            .await
+            .map_err(|e| Error::Media(format!("could not join the call audio: {e}")))?;
+        Self::finish_connect(Arc::new(room), room_events, options, false).await
+    }
+
+    async fn finish_connect(
+        room: Arc<Room>,
+        room_events: mpsc::UnboundedReceiver<RoomEvent>,
+        options: MediaOptions,
+        already_connected: bool,
+    ) -> Result<(CallMedia, mpsc::UnboundedReceiver<MediaEvent>)> {
         let audio = PlatformAudio::new()
             .map_err(|e| Error::Media(format!("could not open the audio devices: {e}")))?;
         if let Some(id) = &options.input_device {
@@ -135,15 +225,11 @@ impl CallMedia {
         }
 
         let (tx, rx) = mpsc::unbounded_channel();
-        let _ = tx.send(MediaEvent::State(MediaState::Connecting));
-
-        // Dynacast stops encoding the camera sizes nobody is watching.
-        let mut room_options = RoomOptions::default();
-        room_options.dynacast = true;
-        let (room, room_events) = Room::connect(&grant.url, &grant.token, room_options)
-            .await
-            .map_err(|e| Error::Media(format!("could not join the call audio: {e}")))?;
-        let room = Arc::new(room);
+        let _ = tx.send(MediaEvent::State(if already_connected {
+            MediaState::Connected
+        } else {
+            MediaState::Connecting
+        }));
 
         let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
         // Muting before publishing announces the track as muted, so nothing leaks at the start.
@@ -171,6 +257,29 @@ impl CallMedia {
             return Err(Error::Media(format!(
                 "could not publish the microphone: {e}"
             )));
+        }
+
+        if already_connected {
+            for participant in room.remote_participants().into_values() {
+                let identity = participant.identity().to_string();
+                let _ = tx.send(MediaEvent::ParticipantJoined {
+                    identity: identity.clone(),
+                });
+                for publication in participant.track_publications().into_values() {
+                    if publication.kind() == TrackKind::Audio {
+                        let _ = tx.send(MediaEvent::RemoteMuted {
+                            identity: identity.clone(),
+                            muted: publication.is_muted(),
+                        });
+                    } else if publication.source() == TrackSource::Camera && !publication.is_muted()
+                    {
+                        let _ = tx.send(MediaEvent::Camera {
+                            identity: identity.clone(),
+                            on: true,
+                        });
+                    }
+                }
+            }
         }
 
         let muted = Arc::new(AtomicBool::new(options.muted));

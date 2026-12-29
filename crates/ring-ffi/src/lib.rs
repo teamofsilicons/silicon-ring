@@ -16,6 +16,7 @@
 //! failure through its return value and [`ring_ffi_last_error`].
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
-use ring_core::media::{self, AudioDevice, CallMedia, MediaEvent, MediaOptions, MediaState};
+use ring_core::media::{
+    self, AudioDevice, CallMedia, MediaEvent, MediaOptions, MediaState, StandbyMedia,
+};
 use ring_core::proto::{MediaGrant, Time};
 use ring_core::video::{CameraFeed, CameraFrame, Frame, FrameSink, PixelFormat};
 use serde::Deserialize;
@@ -336,9 +339,37 @@ struct ConnectOptions {
     identity: Option<String>,
 }
 
+enum StandbySlot {
+    Connecting(JoinHandle<()>),
+    Ready(StandbyMedia),
+}
+
+fn standby_pool() -> &'static Mutex<HashMap<String, StandbySlot>> {
+    static POOL: OnceLock<Mutex<HashMap<String, StandbySlot>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn take_standby(room: &str) -> Option<StandbyMedia> {
+    if room.is_empty() {
+        return None;
+    }
+    let slot = lock(standby_pool()).remove(room)?;
+    match slot {
+        StandbySlot::Ready(sb) => Some(sb),
+        StandbySlot::Connecting(task) => {
+            task.abort();
+            None
+        }
+    }
+}
+
 async fn run(shared: Arc<Shared>, grant: MediaGrant, options: MediaOptions) {
     shared.emit(state_json(&MediaState::Connecting).to_string());
-    let (media, mut rx) = match CallMedia::connect(&grant, options.clone()).await {
+    let connected = match take_standby(&grant.room) {
+        Some(sb) => sb.activate(&grant, options.clone()).await,
+        None => CallMedia::connect(&grant, options.clone()).await,
+    };
+    let (media, mut rx) = match connected {
         Ok(connected) => connected,
         Err(error) => {
             let reason = error.to_string();
@@ -634,6 +665,111 @@ pub unsafe extern "C" fn ring_media_connect(
         });
         let task = runtime().spawn(run(Arc::clone(&shared), grant, media_options));
         Box::into_raw(Box::new(RingMedia { shared, sink, task }))
+    })
+}
+
+/// Pre-connects silently to a LiveKit room while a call rings, using the standby token.
+/// [`ring_media_connect`] automatically promotes it when the same `room` is answered.
+///
+/// # Safety
+/// `url`, `token`, `room`, and `identity` must be non-null NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ring_media_standby(
+    url: *const c_char,
+    token: *const c_char,
+    room: *const c_char,
+    identity: *const c_char,
+) -> i32 {
+    guard(RING_ERR_INTERNAL, || {
+        clear_last_error();
+        let (Some(url), Some(token), Some(room), Some(identity)) = (
+            unsafe { str_arg(url) },
+            unsafe { str_arg(token) },
+            unsafe { str_arg(room) },
+            unsafe { str_arg(identity) },
+        ) else {
+            set_last_error("url, token, room, and identity are required");
+            return RING_ERR_INVALID_ARGUMENT;
+        };
+        if url.is_empty() || token.is_empty() || room.is_empty() || identity.is_empty() {
+            set_last_error("url, token, room, and identity must not be empty");
+            return RING_ERR_INVALID_ARGUMENT;
+        }
+        let room_key = room.to_string();
+        let grant = MediaGrant {
+            url: url.to_string(),
+            token: token.to_string(),
+            room: room_key.clone(),
+            identity: identity.to_string(),
+            expires_at: Time::now(),
+            preroll_to: None,
+            silicon_video: false,
+        };
+        let previous = lock(standby_pool()).remove(&room_key);
+        if let Some(prev) = previous {
+            match prev {
+                StandbySlot::Connecting(task) => task.abort(),
+                StandbySlot::Ready(sb) => {
+                    runtime().spawn(async move { sb.disconnect().await });
+                }
+            }
+        }
+        let key = room_key.clone();
+        let task = runtime().spawn(async move {
+            match StandbyMedia::connect(&grant).await {
+                Ok(sb) => {
+                    let discard = {
+                        let mut pool = lock(standby_pool());
+                        if matches!(pool.get(&key), Some(StandbySlot::Connecting(_))) {
+                            pool.insert(key, StandbySlot::Ready(sb));
+                            None
+                        } else {
+                            Some(sb)
+                        }
+                    };
+                    if let Some(sb) = discard {
+                        sb.disconnect().await;
+                    }
+                }
+                Err(_) => {
+                    let mut pool = lock(standby_pool());
+                    if matches!(pool.get(&key), Some(StandbySlot::Connecting(_))) {
+                        pool.remove(&key);
+                    }
+                }
+            }
+        });
+        lock(standby_pool()).insert(room_key, StandbySlot::Connecting(task));
+        RING_OK
+    })
+}
+
+/// Drops a standby connection for `room`, or all standby connections if `room` is NULL.
+///
+/// # Safety
+/// `room` must be null or a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ring_media_standby_drop(room: *const c_char) -> i32 {
+    guard(RING_ERR_INTERNAL, || {
+        clear_last_error();
+        let slots: Vec<StandbySlot> = if room.is_null() {
+            lock(standby_pool()).drain().map(|(_, v)| v).collect()
+        } else {
+            let Some(key) = (unsafe { str_arg(room) }) else {
+                set_last_error("room is not valid UTF-8");
+                return RING_ERR_INVALID_ARGUMENT;
+            };
+            lock(standby_pool()).remove(key).into_iter().collect()
+        };
+        for slot in slots {
+            match slot {
+                StandbySlot::Connecting(task) => task.abort(),
+                StandbySlot::Ready(sb) => {
+                    runtime().spawn(async move { sb.disconnect().await });
+                }
+            }
+        }
+        RING_OK
     })
 }
 

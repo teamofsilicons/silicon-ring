@@ -149,6 +149,10 @@ public sealed class RingApiClient : IDisposable
     public Task<CallWithMedia> ClaimMediaAsync(string ringid, CancellationToken ct = default) =>
         SendAsync<CallWithMedia>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/media", new JsonObject(), ct: ct);
 
+    /// <summary>A hidden, locked standby grant while ringing, unlocked in place on accept.</summary>
+    public Task<CallWithMedia> StandbyAsync(string ringid, string? invitationId, CancellationToken ct = default) =>
+        SendAsync<CallWithMedia>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/standby", new StandbyRequest { InvitationId = invitationId }, ct: ct);
+
     /// <summary>Asks another of this account's devices to take the call over; an earlier ask for it is replaced.</summary>
     public Task<OfferedHandoff> OfferHandoffAsync(string ringid, string deviceId, CancellationToken ct = default) =>
         SendAsync<OfferedHandoff>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/handoff", new HandoffRequest { DeviceId = deviceId }, ct: ct);

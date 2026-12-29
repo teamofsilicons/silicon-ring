@@ -177,6 +177,10 @@ struct APIClient: Sendable {
         try await send("POST", "/v1/calls/\(escape(ringid))/media", body: EmptyBody())
     }
 
+    func standby(_ ringid: String, invitationID: String?) async throws -> CallWithMedia {
+        try await send("POST", "/v1/calls/\(escape(ringid))/standby", body: StandbyCall(invitationID: invitationID))
+    }
+
     /// Asks another of this account's devices to take the call.
     func offerHandoff(_ ringid: String, to deviceID: String) async throws -> OfferedHandoff {
         try await send("POST", "/v1/calls/\(escape(ringid))/handoff", body: OfferHandoff(deviceID: deviceID))

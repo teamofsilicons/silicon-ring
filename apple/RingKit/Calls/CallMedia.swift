@@ -43,7 +43,30 @@ final class CallMedia: NSObject {
         didSet { if state != oldValue { onState?(state) } }
     }
 
+    private final class StandbyEntry {
+        let room: Room
+        let identity: String
+        var connectTask: Task<Bool, Never>?
+        var unlocked = false
+        var waiters: [CheckedContinuation<Bool, Never>] = []
+
+        init(room: Room, identity: String) {
+            self.room = room
+            self.identity = identity
+        }
+
+        func resolve(_ ok: Bool) {
+            if ok { unlocked = true }
+            let pending = waiters
+            waiters = []
+            for continuation in pending {
+                continuation.resume(returning: ok)
+            }
+        }
+    }
+
     private var room: Room?
+    private var standby: [String: StandbyEntry] = [:]
     private var generation = 0
     /// iOS: the microphone is published only once CallKit has activated the audio session;
     /// enabling it earlier makes LiveKit's engine fail (-3010) and the call drops.
@@ -174,7 +197,122 @@ final class CallMedia: NSObject {
         #endif
     }
 
-    func connect(_ grant: MediaGrant, muted: Bool, held: Bool = false) async throws {
+    /// Pre-connects to LiveKit while a call rings, hidden and unable to hear or speak until
+    /// `accept` unlocks permissions. Audio session and microphone stay untouched while ringing.
+    func prepareStandby(ringid: String, grant: MediaGrant) {
+        if let existing = standby[ringid], existing.identity == grant.identity,
+           existing.room.connectionState != .disconnected {
+            return
+        }
+        let previous = standby.removeValue(forKey: ringid)
+        if let previous {
+            previous.resolve(false)
+            Task { await previous.room.disconnect() }
+        }
+        let room = Room(delegate: self, connectOptions: ConnectOptions(autoSubscribe: true), roomOptions: Self.roomOptions)
+        let entry = StandbyEntry(room: room, identity: grant.identity)
+        standby[ringid] = entry
+        entry.connectTask = Task { [weak self, weak entry] in
+            do {
+                try await room.connect(url: grant.url, token: grant.token)
+                guard let self, let entry, self.standby[ringid] === entry else {
+                    await room.disconnect()
+                    return false
+                }
+                if room.localParticipant.permissions.canPublish {
+                    entry.resolve(true)
+                }
+                return room.connectionState == .connected
+            } catch {
+                if let self, let entry, self.standby[ringid] === entry {
+                    self.standby.removeValue(forKey: ringid)
+                    entry.resolve(false)
+                }
+                await room.disconnect()
+                return false
+            }
+        }
+    }
+
+    func dropStandby(_ ringid: String) async {
+        guard let entry = standby.removeValue(forKey: ringid) else { return }
+        entry.connectTask?.cancel()
+        entry.resolve(false)
+        await entry.room.disconnect()
+    }
+
+    func dropAllStandby() async {
+        let entries = Array(standby.values)
+        standby.removeAll()
+        for entry in entries {
+            entry.connectTask?.cancel()
+            entry.resolve(false)
+            await entry.room.disconnect()
+        }
+    }
+
+    private func waitStandbyUnlock(_ entry: StandbyEntry, timeout: Duration) async -> Bool {
+        if entry.unlocked || entry.room.localParticipant.permissions.canPublish { return true }
+        guard entry.room.connectionState == .connected else { return false }
+        return await withCheckedContinuation { continuation in
+            entry.waiters.append(continuation)
+            Task { @MainActor [weak entry] in
+                try? await Task.sleep(for: timeout)
+                entry?.resolve(false)
+            }
+        }
+    }
+
+    func connect(_ grant: MediaGrant, muted: Bool, held: Bool = false, ringid: String? = nil) async throws {
+        if let ringid, let entry = standby.removeValue(forKey: ringid) {
+            if entry.identity == grant.identity {
+                let connected: Bool
+                if entry.room.connectionState == .connected {
+                    connected = true
+                } else if let task = entry.connectTask {
+                    connected = await withTaskGroup(of: Bool.self) { group in
+                        group.addTask { await task.value }
+                        group.addTask {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            return false
+                        }
+                        let first = await group.next() ?? false
+                        group.cancelAll()
+                        return first
+                    }
+                } else {
+                    connected = false
+                }
+                let canPublish: Bool
+                if connected {
+                    canPublish = await waitStandbyUnlock(entry, timeout: .milliseconds(1500))
+                } else {
+                    canPublish = false
+                }
+                if canPublish && entry.room.connectionState == .connected {
+                    await disconnect()
+                    generation += 1
+                    let room = entry.room
+                    self.room = room
+                    state = .connected
+                    self.muted = muted
+                    micHeld = held
+                    prerollTo = muted || held ? nil : grant.prerollTo
+                    refreshCameras()
+                    if Self.audioReady {
+                        try await publishMicrophoneOrRemember(room, muted: muted)
+                        guard self.room === room else { throw CancellationError() }
+                    } else {
+                        micPending = muted
+                        DevLog.log("microphone waits for the audio session")
+                    }
+                    return
+                }
+            }
+            entry.connectTask?.cancel()
+            entry.resolve(false)
+            await entry.room.disconnect()
+        }
         await disconnect()
         generation += 1
         let room = Room(delegate: self, connectOptions: ConnectOptions(autoSubscribe: true), roomOptions: Self.roomOptions)
@@ -536,6 +674,13 @@ final class CallMedia: NSObject {
     #endif
 
     private func handleConnection(_ connectionState: ConnectionState, room: Room) {
+        if let (ringid, entry) = standby.first(where: { $0.value.room === room }) {
+            if connectionState == .disconnected {
+                standby.removeValue(forKey: ringid)
+                entry.resolve(false)
+            }
+            return
+        }
         guard room === self.room else { return }
         switch connectionState {
         case .connected:
@@ -568,6 +713,16 @@ extension CallMedia: RoomDelegate {
     nonisolated func room(_ room: Room, didUpdateConnectionState connectionState: ConnectionState, from oldConnectionState: ConnectionState) {
         Task { @MainActor [weak self] in
             self?.handleConnection(connectionState, room: room)
+        }
+    }
+
+    nonisolated func room(_ room: Room, participant: LiveKit.Participant, didUpdatePermissions permissions: ParticipantPermissions) {
+        guard participant === room.localParticipant, permissions.canPublish else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let entry = self.standby.values.first(where: { $0.room === room }) {
+                entry.resolve(true)
+            }
         }
     }
 

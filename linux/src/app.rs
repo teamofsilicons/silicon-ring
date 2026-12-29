@@ -15,7 +15,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use ring_core::events::Update;
-use ring_core::media::{CallMedia, MediaEvent, MediaOptions, MediaState};
+use ring_core::media::{CallMedia, MediaEvent, MediaOptions, MediaState, StandbyMedia};
 use ring_core::{CallFilter, Client, VoicemailFilter};
 use ring_proto::endpoints::{ACCOUNTS_PAGES, RING_PAGES};
 use ring_proto::{
@@ -145,6 +145,8 @@ pub struct Inner {
     online: Cell<bool>,
     active: RefCell<Option<ActiveCall>>,
     media: RefCell<Option<CallMedia>>,
+    standby: RefCell<HashMap<String, StandbyMedia>>,
+    standby_asked: RefCell<HashSet<String>>,
     media_generation: Cell<u64>,
     /// This computer's camera while it is on.
     camera: RefCell<Option<Camera>>,
@@ -255,6 +257,8 @@ impl App {
             online: Cell::new(false),
             active: RefCell::new(None),
             media: RefCell::new(None),
+            standby: RefCell::new(HashMap::new()),
+            standby_asked: RefCell::new(HashSet::new()),
             media_generation: Cell::new(0),
             camera: RefCell::new(None),
             camera_in: Cell::new(None),
@@ -1220,6 +1224,7 @@ impl App {
             .borrow_mut()
             .insert(invitation.invitation_id.clone(), window);
         self.0.sounds.start_ringtone();
+        self.prepare_standby(&call.ringid, &invitation.invitation_id);
 
         let caller = &invitation.from;
         let others: Vec<String> = call
@@ -1275,7 +1280,11 @@ impl App {
         // A notice waiting to answer this ring goes with it, before its window does.
         self.drop_stale_recording_notice();
         if let Some(window) = window {
+            let ringid = window.ringid();
             window.close();
+            if self.active_ringid().as_deref() != Some(ringid.as_str()) {
+                self.drop_standby(&ringid);
+            }
         }
         self.0
             .notifier
@@ -1364,6 +1373,8 @@ impl App {
             self.toast("That call is no longer ringing.");
             return;
         };
+        let standby = self.0.standby.borrow_mut().remove(&ringid);
+        self.0.standby_asked.borrow_mut().remove(&ringid);
         self.dismiss_incoming(&invitation_id);
         let app = self.clone();
         glib::spawn_future_local(async move {
@@ -1372,6 +1383,9 @@ impl App {
                 let client = app.client();
                 let _ = runtime::run(async move { client.leave(&current).await }).await;
                 app.end_local_call(None, false);
+            }
+            if let Some(sb) = standby {
+                app.0.standby.borrow_mut().insert(ringid.clone(), sb);
             }
             let client = app.client();
             let req = AcceptCall {
@@ -1389,9 +1403,13 @@ impl App {
                     },
                 ),
                 Err(err) if err.code() == codes::INVITATION_NOT_RINGING => {
+                    app.drop_standby(&ringid);
                     app.toast("That call was answered on another device.")
                 }
-                Err(err) => app.error(&err),
+                Err(err) => {
+                    app.drop_standby(&ringid);
+                    app.error(&err);
+                }
             }
         });
     }
@@ -1897,9 +1915,63 @@ impl App {
 
     // ---- media ------------------------------------------------------------------------------------
 
+    fn prepare_standby(&self, ringid: &str, invitation_id: &str) {
+        if self.has_active_call() || !self.config().recording_notice_accepted() {
+            return;
+        }
+        if let Some(meta) = self.0.meta.borrow().as_ref()
+            && !meta.features.iter().any(|f| f == features::STANDBY)
+        {
+            return;
+        }
+        if !self.0.standby_asked.borrow_mut().insert(ringid.to_string()) {
+            return;
+        }
+        let client = self.client();
+        let app = self.clone();
+        let ringid = ringid.to_string();
+        let inv = invitation_id.to_string();
+        glib::spawn_future_local(async move {
+            let id = ringid.clone();
+            let inv_id = inv.clone();
+            let res = runtime::run(async move {
+                let answer = client.standby(&id, Some(&inv_id)).await?;
+                let grant = answer
+                    .media
+                    .ok_or_else(|| ring_core::Error::Media("no standby grant".into()))?;
+                StandbyMedia::connect(&grant).await
+            })
+            .await;
+            match res {
+                Ok(sb) => {
+                    let still_ringing = app.0.incoming.borrow().contains_key(&inv)
+                        && !app.has_active_call()
+                        && app.0.standby_asked.borrow().contains(&ringid);
+                    if still_ringing {
+                        app.0.standby.borrow_mut().insert(ringid, sb);
+                    } else {
+                        runtime::spawn(async move { sb.disconnect().await });
+                    }
+                }
+                Err(_) => {
+                    app.0.standby_asked.borrow_mut().remove(&ringid);
+                }
+            }
+        });
+    }
+
+    fn drop_standby(&self, ringid: &str) {
+        self.0.standby_asked.borrow_mut().remove(ringid);
+        if let Some(sb) = self.0.standby.borrow_mut().remove(ringid) {
+            runtime::spawn(async move { sb.disconnect().await });
+        }
+    }
+
     fn connect_media(&self, grant: MediaGrant) {
         let generation = self.0.media_generation.get() + 1;
         self.0.media_generation.set(generation);
+        let standby = self.0.standby.borrow_mut().remove(&grant.room);
+        self.0.standby_asked.borrow_mut().remove(&grant.room);
         self.drop_media_only();
         let config = self.config();
         // A call the person muted, or one waiting for the recording notice (also when it
@@ -1921,8 +1993,13 @@ impl App {
         call.set_media_state(&MediaState::Connecting);
         let app = self.clone();
         glib::spawn_future_local(async move {
-            let result =
-                runtime::run(async move { CallMedia::connect(&grant, options).await }).await;
+            let result = runtime::run(async move {
+                match standby {
+                    Some(sb) => sb.activate(&grant, options).await,
+                    None => CallMedia::connect(&grant, options).await,
+                }
+            })
+            .await;
             match result {
                 Ok((media, mut events)) => {
                     if app.0.media_generation.get() != generation || !app.has_active_call() {

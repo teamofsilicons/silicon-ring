@@ -135,6 +135,9 @@ class RingApi(
     suspend fun media(ringid: String): CallWithMedia =
         post("v1/calls/${seg(ringid)}/media", JsonObject.serializer(), JsonObject(emptyMap()), CallWithMedia.serializer())
 
+    suspend fun standby(ringid: String, invitationId: String?): CallWithMedia =
+        post("v1/calls/${seg(ringid)}/standby", StandbyCall.serializer(), StandbyCall(invitationId), CallWithMedia.serializer())
+
     /** Asks another of this account's devices to take the call. */
     suspend fun offerHandoff(ringid: String, deviceId: String): OfferedHandoff =
         post("v1/calls/${seg(ringid)}/handoff", OfferHandoff.serializer(), OfferHandoff(deviceId), OfferedHandoff.serializer())

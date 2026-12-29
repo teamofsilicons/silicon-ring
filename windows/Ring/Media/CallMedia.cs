@@ -98,6 +98,32 @@ public sealed class CallMedia
         }
     }
 
+    /// <summary>Pre-connects silently while a call rings; <see cref="Connect"/> promotes it on accept.</summary>
+    public static void PrepareStandby(MediaGrant grant)
+    {
+        try
+        {
+            RingFfi.Standby(grant.Url, grant.Token, grant.Room, grant.Identity);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            // Fall back to connecting on accept.
+        }
+    }
+
+    /// <summary>Drops a ringing standby connection (or all of them when <paramref name="room"/> is null).</summary>
+    public static void DropStandby(string? room = null)
+    {
+        try
+        {
+            RingFfi.StandbyDrop(room);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            // Ignore when native library is absent.
+        }
+    }
+
     /// <summary>
     /// Starts joining the room and returns at once; progress arrives as <c>state</c> events on
     /// <paramref name="onEvent"/>, on a background thread. The handler is in place before the
