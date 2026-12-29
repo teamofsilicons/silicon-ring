@@ -549,6 +549,19 @@ async fn listen(url: &str, tones: &[&str]) -> Result<()> {
         .map(|pair| i16::from_le_bytes(*pair))
         .collect();
     println!("{:.1} s", samples.len() as f64 / f64::from(RATE));
+    // How loud each second is, and how much of it is each tone. It tells silence from noise.
+    for (second, part) in samples.chunks(RATE as usize).enumerate() {
+        let power = part.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / part.len() as f64;
+        let shares: Vec<String> = tones
+            .iter()
+            .filter_map(|tone| Some(format!("{:.2}", share(part, tone.parse().ok()?))))
+            .collect();
+        println!(
+            "second {second}: loudness {:.0}, {}",
+            power.sqrt(),
+            shares.join(" ")
+        );
+    }
     for tone in tones {
         let hz: f64 = tone.parse()?;
         let mut hearing = Hearing::default();

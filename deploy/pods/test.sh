@@ -30,7 +30,7 @@ if [ -z "${CLIENT:-}" ] && ! docker build -q -t "$client" --target pod-call ../.
 fi
 calls() { # lane, parts
   echo "=== two-copies.sh, lane $1: $2"
-  PARTS=$2 bash two-copies.sh "$image" "$client" 2>&1 | sed "s/^/[$1] /"
+  UDP_PORT=$((7782 + 100 * $1)) TURN_PORT=$((3378 + 100 * $1)) PARTS=$2 bash two-copies.sh "$image" "$client" 2>&1 | sed "s/^/[$1] /"
 }
 lanes=()
 if [ -n "${PARTS:-}" ]; then
