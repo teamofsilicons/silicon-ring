@@ -228,14 +228,43 @@ public sealed partial class CallCoordinator
         Incoming.Add(incoming);
         _app.Notifications.ShowIncoming(call, ringing, incoming.AlsoOnCall);
         _ = _app.Sounds.PlayLoopAsync(Sound.Ringtone);
+        _ = PrepareStandbyAsync(incoming);
         IncomingAdded?.Invoke(incoming);
     }
 
-    private void Dismiss(IncomingCall incoming)
+    private async Task PrepareStandbyAsync(IncomingCall incoming)
+    {
+        if (_active is { IsEnded: false } || NeedsRecordingNotice)
+        {
+            return;
+        }
+        if (_app.Meta?.Features is { } features && !features.Contains("standby"))
+        {
+            return;
+        }
+        try
+        {
+            var result = await _app.Api.StandbyAsync(incoming.Ringid, incoming.InvitationId);
+            if (result.Media is not null && Incoming.Contains(incoming) && _active is not { IsEnded: false })
+            {
+                CallMedia.PrepareStandby(result.Media);
+            }
+        }
+        catch (ApiException)
+        {
+            // Older server or ring ended; Answer connects normally.
+        }
+    }
+
+    private void Dismiss(IncomingCall incoming, bool keepStandby = false)
     {
         if (!Incoming.Remove(incoming))
         {
             return;
+        }
+        if (!keepStandby)
+        {
+            CallMedia.DropStandby(incoming.Ringid);
         }
         _app.Notifications.RemoveIncoming(incoming.InvitationId);
         if (Incoming.Count == 0 && _app.Sounds.IsLooping(Sound.Ringtone))
@@ -297,7 +326,7 @@ public sealed partial class CallCoordinator
     private async Task<bool> AcceptNowAsync(IncomingCall incoming, bool camera)
     {
         _handled.Add(incoming.InvitationId);
-        Dismiss(incoming);
+        Dismiss(incoming, keepStandby: true);
         if (_active is { IsEnded: false })
         {
             await HangUpAsync();
@@ -311,6 +340,7 @@ public sealed partial class CallCoordinator
         }
         catch (ApiException ex)
         {
+            CallMedia.DropStandby(incoming.Ringid);
             _app.ShowNotice(ex.Code switch
             {
                 "invitation_not_ringing" => "That call was already answered or ended.",

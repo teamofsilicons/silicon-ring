@@ -1,9 +1,10 @@
 # Ring in pods
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
-How Ring runs in pods that can start and stop at any time. The live service still runs on one host
-(`docs/operations.md`); nothing here is live yet.
+How Ring runs in cluster pods that can start and stop at any time. See
+[`docs/operations.md`](../../docs/operations.md) for the operations runbook and
+[`deploy/pod.yaml`](../pod.yaml) for the pod specification.
 
 ## Three programs
 
@@ -185,8 +186,9 @@ Not proven yet: LiveKit 1.14.1 with the installed iPhone and Android apps. Make 
   machine one more address for each LiveKit copy. It needs a test client (`pod-call/`), which it builds
   from this folder if it is not there. With `PARTS="hear update"` it runs only these parts. Most parts
   use a stand-in for ring-server, so that the test decides what the workers do; the parts `server`
-  and `crashed` use the real one. It takes long, so it runs separately in the pod workflow and does not block the
-  required gate.
+  and `crashed` use the real one. `test.sh` runs `api-test/run.sh`, `move-test.sh`, and
+  `two-copies.sh` together so every release proves that real calls work end-to-end. It holds the calls in
+  two lanes at the same time, because one after the other they take almost half an hour.
 
 `test-move-data.sh` tests `ring-move-data` with Rust on your own computer. On GitHub,
 `.github/workflows/pod.yml` does all of it when it is started by hand (Actions, Pod, Run workflow).

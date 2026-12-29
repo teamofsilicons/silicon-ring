@@ -2,11 +2,10 @@
 //! token per app. The one issued for Ring (`apps["ring"].access_token`) is accepted as
 //! `Authorization: Bearer <token>` wherever a Ring session token is.
 //!
-//! The token is checked the way Accounts asks apps to check it: signature, audience and expiry
-//! against Accounts' published keys, then introspection with Ring's own credentials (active, an
-//! access token, issued to Ring, for the same account). A token that passed is remembered by its
-//! hash for a minute, so a burst of requests asks Accounts once and a revoked token stops working
-//! within that minute.
+//! The token is checked through `TokenChecker` from `silicon-accounts-client`: verified locally
+//! against Accounts' published keys, introspected once, remembered until it expires while Accounts'
+//! sign-out feed is connected (or up to 3 minutes otherwise), and checked live whenever a sign-out
+//! webhook shortens the device's session.
 //!
 //! Ring works in devices, and a call is on exactly one of them. An Interface names the install a
 //! request comes from with `X-Ring-Device: <any stable key it chose>`, and the account gets one
@@ -16,13 +15,8 @@
 //! device lasts as long as the newest token seen. Signing it out, or removing it from another
 //! device, holds until Accounts issues a newer token.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-
 use axum::http::{HeaderMap, StatusCode};
 use ring_proto::Account;
-use silicon_accounts_client::{Error as AccountsError, Jwks, TokenError, VerifyOptions};
 
 use crate::accounts;
 use crate::app::AppState;
@@ -32,13 +26,6 @@ use crate::extract::{Auth, DEVICE_HEADER};
 use crate::sessions::{self, SessionRow};
 use crate::util::{now_ms, sha256_hex};
 
-/// How long a token that passed is trusted before Accounts is asked again.
-const RECHECK_EVERY: Duration = Duration::from_secs(60);
-/// How long Accounts' signing keys are kept. A token signed by a key that is not among them
-/// fetches them again, at most once in `KEYS_RETRY_AFTER`.
-const KEYS_FRESH: Duration = Duration::from_secs(15 * 60);
-const KEYS_RETRY_AFTER: Duration = Duration::from_secs(30);
-const MAX_REMEMBERED: usize = 4096;
 const MAX_TOKEN_LEN: usize = 4096;
 /// An account's live Interface devices.
 const MAX_DEVICES: i64 = 50;
@@ -54,35 +41,6 @@ struct Checked {
     uuid: String,
     issued_at: i64,
     expires_at: i64,
-    at: Instant,
-}
-
-/// What Accounts said a moment ago. Every copy of this server asks and remembers for itself: these are
-/// only copies of Accounts' answers.
-#[derive(Default)]
-pub struct InterfaceTokens {
-    checked: Mutex<HashMap<String, Checked>>,
-    keys: tokio::sync::Mutex<Option<(Arc<Jwks>, Instant)>>,
-}
-
-impl InterfaceTokens {
-    fn recall(&self, hash: &str, now: i64) -> Option<Checked> {
-        let checked = self.checked.lock().unwrap_or_else(|p| p.into_inner());
-        checked
-            .get(hash)
-            .filter(|c| c.expires_at > now && c.at.elapsed() < RECHECK_EVERY)
-            .cloned()
-    }
-
-    fn remember(&self, hash: String, value: Checked, now: i64) {
-        let mut checked = self.checked.lock().unwrap_or_else(|p| p.into_inner());
-        if checked.len() >= MAX_REMEMBERED {
-            checked.retain(|_, c| c.expires_at > now && c.at.elapsed() < RECHECK_EVERY);
-        }
-        if checked.len() < MAX_REMEMBERED {
-            checked.insert(hash, value);
-        }
-    }
 }
 
 /// True for something shaped like a JWT. Ring's own session tokens (`rst_` and 64 hex digits)
@@ -173,81 +131,37 @@ fn ended() -> ApiError {
     .hint("Refresh it with Silicon Accounts and send the new token.")
 }
 
-async fn keys(app: &AppState, refetch: bool) -> ApiResult<Option<Arc<Jwks>>> {
-    let mut held = app.interfaces.keys.lock().await;
-    if let Some((keys, at)) = held.as_ref() {
-        let age = at.elapsed();
-        if refetch && age < KEYS_RETRY_AFTER {
-            return Ok(None);
-        }
-        if !refetch && age < KEYS_FRESH {
-            return Ok(Some(keys.clone()));
-        }
+async fn check(app: &AppState, token: &str, live: bool) -> ApiResult<Checked> {
+    let checker = app.accounts.checker();
+    let answer = if live {
+        checker.check_live(token).await
+    } else {
+        checker.check(token).await
     }
-    match app.accounts.jwks().await {
-        Ok(fetched) => {
-            let fetched = Arc::new(fetched);
-            *held = Some((fetched.clone(), Instant::now()));
-            Ok(Some(fetched))
-        }
-        // Old keys still verify old tokens through an Accounts outage; introspection decides.
-        Err(e) => match held.as_ref() {
-            Some((keys, _)) if !refetch => Ok(Some(keys.clone())),
-            _ => Err(accounts_error(&e)),
-        },
-    }
-}
-
-fn token_error(error: &AccountsError) -> ApiError {
-    match error {
-        AccountsError::Token(TokenError::Expired { .. }) => ended(),
-        _ => refused(),
-    }
-}
-
-/// Checks the token's signature, audience and times, without asking about revocation.
-async fn verify(app: &AppState, token: &str) -> ApiResult<silicon_accounts_client::Claims> {
-    let options = VerifyOptions::for_app(app.accounts.app_id());
-    let Some(held) = keys(app, false).await? else {
-        return Err(refused());
-    };
-    match silicon_accounts_client::verify_access_token(&held, token, &options) {
-        Ok(claims) => Ok(claims),
-        // Accounts may have started signing with a new key since the keys were read.
-        Err(AccountsError::Token(TokenError::UnknownKey { .. })) => {
-            let Some(fresh) = keys(app, true).await? else {
-                return Err(refused());
-            };
-            silicon_accounts_client::verify_access_token(&fresh, token, &options)
-                .map_err(|e| token_error(&e))
-        }
-        Err(e) => Err(token_error(&e)),
-    }
-}
-
-async fn check(app: &AppState, token: &str) -> ApiResult<Checked> {
-    let claims = verify(app, token).await?;
-    let live = app
-        .accounts
-        .app()
-        .introspect(token)
-        .await
-        .map_err(|e| accounts_error(&e))?;
-    if !live.active {
+    .map_err(|e| accounts_error(&e))?;
+    if !answer.active {
         return Err(ended());
     }
-    let ours = live.token_type.as_deref() == Some("access_token")
-        && live.client_id.as_deref() == Some(app.accounts.app_id())
-        && live.sub.as_deref() == Some(claims.sub.as_str());
+    let Some(uuid) = answer.sub.filter(|s| !s.is_empty()) else {
+        return Err(refused());
+    };
+    let ours = answer.token_type.as_deref() == Some("access_token")
+        && answer.client_id.as_deref() == Some(app.accounts.app_id());
     if !ours {
         return Err(refused());
     }
     let now = now_ms();
+    let expires_at = answer
+        .exp
+        .map(|t| t.saturating_mul(1000))
+        .ok_or_else(refused)?;
+    if expires_at <= now {
+        return Err(ended());
+    }
     Ok(Checked {
-        uuid: claims.sub,
-        issued_at: claims.iat.map_or(now, |t| t.saturating_mul(1000)),
-        expires_at: claims.exp.saturating_mul(1000),
-        at: Instant::now(),
+        uuid,
+        issued_at: answer.iat.map_or(now, |t| t.saturating_mul(1000)),
+        expires_at,
     })
 }
 
@@ -345,36 +259,32 @@ async fn find(app: &AppState, device: &str) -> DbResult<Option<(SessionRow, Acco
     Ok(account.map(|account| (session, account)))
 }
 
-/// The token, checked now.
-async fn check_now(app: &AppState, token: &str, hash: String) -> ApiResult<Checked> {
-    let checked = check(app, token).await?;
-    // Stores the account (or refuses one that is not active) before a device is made for it.
-    accounts::resolve(app, &checked.uuid).await?;
-    app.interfaces.remember(hash, checked.clone(), now_ms());
-    Ok(checked)
-}
-
 /// The signed-in device behind an Accounts access token for Ring.
 pub async fn authenticate(app: &AppState, token: &str, install: Option<&str>) -> ApiResult<Auth> {
-    let hash = sha256_hex(token.as_bytes());
-    let mut found = None;
-    // Checked within the last minute, and nothing has happened to its device since.
-    if let Some(checked) = app.interfaces.recall(&hash, now_ms()) {
-        let device = device_id(&checked.uuid, install);
-        found = find(app, &device).await?.filter(|(session, _)| {
-            session.interface
-                && session.revoked_at.is_none()
-                && session.expires_at >= checked.expires_at
-        });
-    }
-    // Otherwise the device is new (one token may come from several installs), or a sign-in of this
-    // account ended, and what Accounts said before that does not count any more.
-    if found.is_none() {
-        let checked = check_now(app, token, hash).await?;
-        let device = device_id(&checked.uuid, install);
+    let checked = check(app, token, false).await?;
+    let device = device_id(&checked.uuid, install);
+    let now = now_ms();
+    let existing = find(app, &device).await?;
+    let valid = existing.as_ref().is_some_and(|(session, _)| {
+        session.interface
+            && session.revoked_at.is_none()
+            && session.expires_at >= checked.expires_at
+            && session.expires_at > now
+    });
+    let found = if valid {
+        existing
+    } else {
+        // When a device row existed but was revoked or shortened by a sign-out webhook, ask
+        // Accounts live so a cached answer from before the webhook cannot revive it.
+        let checked = if existing.is_some() {
+            check(app, token, true).await?
+        } else {
+            checked
+        };
+        accounts::resolve(app, &checked.uuid).await?;
         open_device(app, &checked, install).await?;
-        found = find(app, &device).await?;
-    }
+        find(app, &device).await?
+    };
     let (session, account) = found.ok_or_else(ended)?;
     let now = now_ms();
     if session.revoked_at.is_some() || session.expires_at <= now {
@@ -464,20 +374,5 @@ mod tests {
         ] {
             assert!(with(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn remembers_a_token_until_it_expires() {
-        let tokens = InterfaceTokens::default();
-        let checked = Checked {
-            uuid: "zQo".into(),
-            issued_at: 1_000,
-            expires_at: 5_000,
-            at: Instant::now(),
-        };
-        tokens.remember("h".into(), checked, 2_000);
-        assert!(tokens.recall("h", 2_000).is_some());
-        assert!(tokens.recall("h", 5_000).is_none());
-        assert!(tokens.recall("other", 2_000).is_none());
     }
 }

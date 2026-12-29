@@ -156,6 +156,8 @@ export const api = {
   invite: (ringid: string, to: string, idempotencyKey = newIdempotencyKey()) =>
     request<{ call: Call; invitation: Invitation }>('POST', `/v1/calls/${enc(ringid)}/invite`, { body: { to }, idempotencyKey }),
   media: (ringid: string) => request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/media`, { body: {} }),
+  standby: (ringid: string, invitationId?: string) =>
+    request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/standby`, { body: { invitation_id: invitationId } }),
   /** Asks another of your devices to take the call. Nothing moves until it does. */
   offerHandoff: (ringid: string, deviceId: string) =>
     request<{ call: Call; offer: HandoffOffer }>('POST', `/v1/calls/${enc(ringid)}/handoff`, { body: { device_id: deviceId } }),

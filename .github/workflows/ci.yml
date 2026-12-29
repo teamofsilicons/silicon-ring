@@ -5,9 +5,10 @@ name: CI
 
 on:
   push:
-    branches: [main, rebuild-v1]
+    branches: [staging]
   # A draft is not checked yet; it is when it becomes ready for review.
   pull_request:
+    branches: [staging]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -97,7 +98,59 @@ jobs:
 
       # ring-server does not use libwebrtc, so this needs neither its download nor clang 21.
       - name: Test
-        run: cargo test --locked -p silicon-ring-proto -p silicon-ring-server -p silicon-ring-move-data
+        run: cargo test --locked -p silicon-ring-proto -p silicon-ring-server -p silicon-ring-move-data -p silicon-ring-cli
+
+  media-tests:
+    name: Media worker tests
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    services:
+      s3:
+        image: adobe/s3mock
+        env:
+          COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ring-test
+        ports: ["9090:9090"]
+    env:
+      RING_TEST_S3_ENDPOINT: http://127.0.0.1:9090
+      WEBRTC_TAG: webrtc-89d790b
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install clang 21 and GLib headers (webrtc-sys)
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21 libglib2.0-dev pkg-config
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v6
+        id: webrtc
+        with:
+          path: ~/webrtc
+          key: ${{ env.WEBRTC_TAG }}-linux-arm64
+
+      - name: Download libwebrtc
+        if: steps.webrtc.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors -o webrtc.zip \
+            "https://github.com/livekit/rust-sdks/releases/download/$WEBRTC_TAG/webrtc-linux-arm64-release.zip"
+          unzip -q webrtc.zip -d ~/webrtc && rm webrtc.zip
+          chmod -R u+rwX ~/webrtc
+
+      - name: Use it
+        run: echo "LK_CUSTOM_WEBRTC=$HOME/webrtc/linux-arm64-release" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@1.98
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: media-tests
+
+      - name: Test
+        run: cargo test --locked -p silicon-ring-media
 
   web:
     name: Web
@@ -137,7 +190,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Shell scripts
-        run: shellcheck deploy/*.sh scripts/*.sh
+        run: shellcheck deploy/*.sh deploy/pods/test.sh scripts/*.sh
 
       - name: Python scripts
         run: python3 -m py_compile deploy/*.py scripts/*.py

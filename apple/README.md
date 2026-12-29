@@ -1,6 +1,6 @@
 # Ring for iPhone, iPad and Mac
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 Native SwiftUI apps for carbons. One xcodegen project builds two targets from shared code:
 
@@ -57,7 +57,7 @@ Debug builds take launch arguments (`RingKit/Support/DevHooks.swift`) that sign 
 
 ## Servers
 
-Debug builds talk to `http://192.168.29.75:8765` (the developer's LAN ring-server, allowed by a Debug-only ATS exception); Release builds talk to `https://backend.ring.teamofsilicons.com`. Every address is in `RingKit/Support/Endpoints.swift`.
+Debug builds talk to `http://127.0.0.1:8765` by default, or to `RING_DEV_BACKEND_URL` when passed as an Xcode build setting (for example, `RING_DEV_BACKEND_URL=http://<lan-ip>:8765` for a phone on your Wi-Fi; Debug builds enable `NSAllowsLocalNetworking`). Release builds talk to `https://backend.ring.teamofsilicons.com`. Every address is in `RingKit/Support/Endpoints.swift`.
 
 Companies that run their own Ring change the server in Settings → About → Server, or with Server on the sign-in screen. On the Mac, `-ring-backend-url URL` and then `SILICON_RING_BACKEND_URL` come before the saved server. It must be `https`, or `http` to the device itself; Debug builds take any `http`. Changing the server signs out, because sessions belong to the server that issued them. Debug and Release builds save it apart, so one never picks up the other's.
 

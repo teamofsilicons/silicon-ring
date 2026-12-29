@@ -52,18 +52,13 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 
 // ---- keys -------------------------------------------------------------------------------------
 
-/// Where the recording of a new call goes. A ring-media of 1.2.0 or older (not `opus`) stores WAVs.
-pub fn recording_key(app: &AppState, opus: bool, ringid: &str) -> String {
-    if opus {
-        app.config.s3_key("calls", ringid, "m4a")
-    } else {
-        app.config.s3_key("recordings", ringid, "wav")
-    }
+/// Where the recording of a new call goes (Opus in MP4).
+pub fn recording_key(app: &AppState, ringid: &str) -> String {
+    app.config.s3_key("calls", ringid, "m4a")
 }
 
-pub fn voicemail_key(app: &AppState, opus: bool, voicemail_id: &str) -> String {
-    let extension = if opus { "m4a" } else { "wav" };
-    app.config.s3_key("voicemail", voicemail_id, extension)
+pub fn voicemail_key(app: &AppState, voicemail_id: &str) -> String {
+    app.config.s3_key("voicemail", voicemail_id, "m4a")
 }
 
 /// A key's folder (with everything before it), the folder's own name, and the file name without
@@ -352,7 +347,7 @@ async fn convert(
 ) -> ApiResult<Option<bool>> {
     let mut result = {
         let mut conn = app.db.conn().await?;
-        if !media::is_connected(&mut conn).await? || !media::stores_opus(&mut conn).await? {
+        if !media::is_connected(&mut conn).await? {
             return Ok(None);
         }
         // Before asking, so the answer cannot come first.
@@ -468,7 +463,7 @@ pub async fn compress_next(app: &AppState) -> ApiResult<Duration> {
             conn,
             "SELECT EXISTS (SELECT 1 FROM calls WHERE state IN ('ringing', 'active', 'voicemail'))"
         )?;
-        !on_a_call && media::is_connected(&mut conn).await? && media::stores_opus(&mut conn).await?
+        !on_a_call && media::is_connected(&mut conn).await?
     };
     if !ready {
         return Ok(MINUTE);

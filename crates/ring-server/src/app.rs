@@ -8,7 +8,6 @@ use tokio_util::task::TaskTracker;
 use crate::accounts::Accounts;
 use crate::config::Config;
 use crate::db::Db;
-use crate::interface::InterfaceTokens;
 use crate::livekit::LiveKit;
 use crate::media::MediaLinks;
 use crate::push::Push;
@@ -35,7 +34,6 @@ pub struct App {
     pub s3: Option<S3>,
     pub conversions: crate::recordings::Conversions,
     pub timers: Timers,
-    pub interfaces: InterfaceTokens,
     /// Cancelled when the server is told to stop: no new sockets and no new timed work.
     pub stopping: CancellationToken,
     /// Cancelled once the last request is answered.
@@ -72,7 +70,6 @@ pub mod testing {
             s3: None,
             conversions: Default::default(),
             timers: Timers::default(),
-            interfaces: InterfaceTokens::default(),
             stopping: CancellationToken::new(),
             stopping_done: CancellationToken::new(),
             tasks: TaskTracker::new(),

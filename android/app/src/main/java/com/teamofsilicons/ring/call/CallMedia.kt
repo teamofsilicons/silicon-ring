@@ -36,9 +36,11 @@ import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
 import io.livekit.android.util.flow
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,6 +89,11 @@ class CallMedia(
 
     private var room: Room? = null
     private var events: Job? = null
+    private var standbyRoom: Room? = null
+    private var standbyIdentity: String? = null
+    private var standbyEvents: Job? = null
+    private var standbyUnlocked: CompletableDeferred<Boolean>? = null
+    private var standbyConnect: Job? = null
     private var closing = false
     private var muted = false
     /**
@@ -118,67 +125,106 @@ class CallMedia(
     val route: StateFlow<CallEndpointCompat?> = localRoutes.current.asStateFlow()
 
     /**
-     * Joins the room in [grant]. Returns false when the connection failed. [held] keeps the
-     * microphone off, unpublished, until [releaseMicrophone].
+     * Pre-connects to LiveKit while a call rings, hidden and unable to hear or speak until
+     * `accept` unlocks permissions. Audio focus and the microphone stay untouched while ringing.
      */
-    suspend fun connect(grant: MediaGrant, startMuted: Boolean, ownAudioMode: Boolean, held: Boolean = false): Boolean {
-        disconnectRoom()
-        closing = false
-        muted = startMuted
-        micHeld = held
-        micWaiting = false
-        identity = grant.identity
-        if (ownAudioMode) takeAudioMode() else releaseAudioMode()
-        val room = LiveKit.create(
-            appContext = context.applicationContext,
-            options = RoomOptions(
-                // Only video uses these two: receive each camera at the size it is shown, and
-                // send only the sizes someone is watching.
-                adaptiveStream = true,
-                dynacast = true,
-                // The platform's voice processing (hardware echo cancellation and noise
-                // suppression where the device has them, WebRTC's otherwise) plus automatic gain.
-                audioTrackCaptureDefaults = LocalAudioTrackOptions(
-                    noiseSuppression = true,
-                    echoCancellation = true,
-                    autoGainControl = true,
-                    highPassFilter = true,
-                    typingNoiseDetection = true,
-                ),
-                // Mono Opus at 32 kbps with redundant audio (RED) for loss. DTX stays off: its
-                // voice detection clips the start of words, which hurts the transcript and the
-                // silicon on the other end more than the bandwidth it saves helps.
-                audioTrackPublishDefaults = AudioTrackPublishDefaults(
-                    audioBitrate = PUBLISH_BITRATE,
-                    dtx = false,
-                    red = true,
-                ),
-                videoTrackCaptureDefaults = LocalVideoTrackOptions(
-                    position = CameraPosition.FRONT,
-                    captureParams = VideoPreset169.H720.capture,
-                ),
-                // VP8: every Ring client decodes it.
-                videoTrackPublishDefaults = VideoTrackPublishDefaults(
-                    videoEncoding = VideoPreset169.H720.encoding,
-                    simulcast = true,
-                    videoCodec = VideoCodec.VP8.codecName,
-                ),
+    suspend fun prepareStandby(grant: MediaGrant) {
+        if (standbyRoom != null && standbyIdentity == grant.identity) return
+        dropStandby()
+        val room = createRoom()
+        val unlocked = CompletableDeferred<Boolean>()
+        standbyRoom = room
+        standbyIdentity = grant.identity
+        standbyUnlocked = unlocked
+        standbyEvents = scope.launch {
+            room.events.collect { event ->
+                when (event) {
+                    is RoomEvent.ParticipantPermissionsChanged ->
+                        if (event.participant == room.localParticipant && event.newPermissions?.canPublish == true) {
+                            unlocked.complete(true)
+                        }
+                    is RoomEvent.Disconnected -> unlocked.complete(false)
+                    else -> Unit
+                }
+            }
+        }
+        val connectJob = scope.launch {
+            try {
+                room.connect(grant.url, grant.token)
+                if (room.localParticipant.permissions?.canPublish == true) unlocked.complete(true)
+            } catch (e: Exception) {
+                Log.d(TAG, "Standby connect skipped: ${e.message}")
+                if (standbyRoom === room) dropStandby()
+            }
+        }
+        standbyConnect = connectJob
+    }
+
+    fun dropStandby() {
+        standbyConnect?.cancel()
+        standbyConnect = null
+        standbyEvents?.cancel()
+        standbyEvents = null
+        standbyUnlocked?.complete(false)
+        standbyUnlocked = null
+        standbyIdentity = null
+        standbyRoom?.let {
+            runCatching { it.disconnect() }
+            runCatching { it.release() }
+        }
+        standbyRoom = null
+    }
+
+    private fun createRoom(): Room = LiveKit.create(
+        appContext = context.applicationContext,
+        options = RoomOptions(
+            // Only video uses these two: receive each camera at the size it is shown, and
+            // send only the sizes someone is watching.
+            adaptiveStream = true,
+            dynacast = true,
+            // The platform's voice processing (hardware echo cancellation and noise
+            // suppression where the device has them, WebRTC's otherwise) plus automatic gain.
+            audioTrackCaptureDefaults = LocalAudioTrackOptions(
+                noiseSuppression = true,
+                echoCancellation = true,
+                autoGainControl = true,
+                highPassFilter = true,
+                typingNoiseDetection = true,
             ),
-            overrides = LiveKitOverrides(
-                audioOptions = AudioOptions(
-                    audioOutputType = AudioType.CallAudioType(),
-                    audioHandler = NoAudioHandler(),
-                    // Capture full-band mono. WebRTC otherwise takes the device's output rate,
-                    // which some devices report as 16 kHz (8 kHz on emulators).
-                    javaAudioDeviceModuleCustomizer = { builder ->
-                        builder.setInputSampleRate(CAPTURE_SAMPLE_RATE)
-                        builder.setUseStereoInput(false)
-                    },
-                ),
+            // Mono Opus at 32 kbps with redundant audio (RED) for loss. DTX stays off: its
+            // voice detection clips the start of words, which hurts the transcript and the
+            // silicon on the other end more than the bandwidth it saves helps.
+            audioTrackPublishDefaults = AudioTrackPublishDefaults(
+                audioBitrate = PUBLISH_BITRATE,
+                dtx = false,
+                red = true,
             ),
-        )
-        this.room = room
-        _status.value = Status.Connecting
+            videoTrackCaptureDefaults = LocalVideoTrackOptions(
+                position = CameraPosition.FRONT,
+                captureParams = VideoPreset169.H720.capture,
+            ),
+            // VP8: every Ring client decodes it.
+            videoTrackPublishDefaults = VideoTrackPublishDefaults(
+                videoEncoding = VideoPreset169.H720.encoding,
+                simulcast = true,
+                videoCodec = VideoCodec.VP8.codecName,
+            ),
+        ),
+        overrides = LiveKitOverrides(
+            audioOptions = AudioOptions(
+                audioOutputType = AudioType.CallAudioType(),
+                audioHandler = NoAudioHandler(),
+                // Capture full-band mono. WebRTC otherwise takes the device's output rate,
+                // which some devices report as 16 kHz (8 kHz on emulators).
+                javaAudioDeviceModuleCustomizer = { builder ->
+                    builder.setInputSampleRate(CAPTURE_SAMPLE_RATE)
+                    builder.setUseStereoInput(false)
+                },
+            ),
+        ),
+    )
+
+    private fun observeRoomEvents(room: Room) {
         events = scope.launch {
             room.events.collect { event ->
                 when (event) {
@@ -207,6 +253,73 @@ class CallMedia(
                 }
             }
         }
+    }
+
+    /**
+     * Joins the room in [grant], reusing a warm standby room when unlocked in place. Returns false
+     * when the connection failed. [held] keeps the microphone off, unpublished, until
+     * [releaseMicrophone].
+     */
+    suspend fun connect(grant: MediaGrant, startMuted: Boolean, ownAudioMode: Boolean, held: Boolean = false): Boolean {
+        val candidate = standbyRoom
+        val candidateIdentity = standbyIdentity
+        val candidateUnlocked = standbyUnlocked
+        val candidateConnect = standbyConnect
+        val candidateEvents = standbyEvents
+        standbyRoom = null
+        standbyIdentity = null
+        standbyUnlocked = null
+        standbyConnect = null
+        standbyEvents = null
+
+        disconnectRoom()
+        closing = false
+        // Set before waiting: a mute, or the end of the call, meanwhile counts.
+        muted = startMuted
+        micHeld = held
+        micWaiting = false
+        identity = grant.identity
+
+        if (candidate != null && candidateIdentity == grant.identity) {
+            // A room that is still being joined missed the unlocking, and is never let in with its token.
+            val canPublish = candidate.state == Room.State.CONNECTED && (
+                candidate.localParticipant.permissions?.canPublish == true ||
+                    withTimeoutOrNull(700L) { candidateUnlocked?.await() } == true
+                )
+            candidateEvents?.cancel()
+            if (canPublish && !closing && candidate.state == Room.State.CONNECTED) {
+                if (ownAudioMode) takeAudioMode() else releaseAudioMode()
+                this.room = candidate
+                observeRoomEvents(candidate)
+                if (micHeld) {
+                    micWaiting = true
+                    Log.i(TAG, "The microphone waits for the recording notice")
+                } else {
+                    publishMicrophone(candidate)
+                }
+                refreshCameras(candidate)
+                _status.value = Status.Connected
+                return true
+            }
+            candidateConnect?.cancel()
+            candidateUnlocked?.complete(false)
+            runCatching { candidate.disconnect() }
+            runCatching { candidate.release() }
+        } else if (candidate != null) {
+            candidateConnect?.cancel()
+            candidateEvents?.cancel()
+            candidateUnlocked?.complete(false)
+            runCatching { candidate.disconnect() }
+            runCatching { candidate.release() }
+        }
+        // Hung up meanwhile.
+        if (closing) return false
+
+        if (ownAudioMode) takeAudioMode() else releaseAudioMode()
+        val room = createRoom()
+        this.room = room
+        _status.value = Status.Connecting
+        observeRoomEvents(room)
         return try {
             // The microphone starts now rather than once the room is joined: what it hears meanwhile
             // (often the first words after answering) is the pre-roll, which ring-media puts in
@@ -371,6 +484,7 @@ class CallMedia(
     }
 
     private fun disconnectRoom() {
+        dropStandby()
         preroll?.stop()
         preroll = null
         events?.cancel()

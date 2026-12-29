@@ -30,8 +30,6 @@ use crate::events::{self, Wake};
 use crate::timers;
 use crate::util::{new_id, secret_eq};
 
-/// A worker that does not say its own id. There is only one of those.
-const LEGACY: &str = "legacy";
 /// A worker that has answered nothing for this long gets no new calls, and is gone soon after.
 const GONE_MS: i64 = 15_000;
 const PING_EVERY: Duration = Duration::from_secs(5);
@@ -137,7 +135,7 @@ pub async fn send(conn: &mut Conn, commands: &[ToMedia]) -> Result<()> {
         if let Some(ringid) = call_of(command) {
             send_to_call(conn, ringid, std::slice::from_ref(command)).await?;
         } else if let Some(key) = job_of(command) {
-            let worker = pick(conn, needs_opus(command)).await?;
+            let worker = pick(conn).await?;
             exec!(
                 conn,
                 "INSERT INTO media_jobs (key, worker_id, command, created_at) VALUES ($1, $2, $3, ring_now())
@@ -159,7 +157,7 @@ pub async fn send(conn: &mut Conn, commands: &[ToMedia]) -> Result<()> {
                 send_to_call(conn, &ringid, std::slice::from_ref(command)).await?;
             }
         } else {
-            let worker = pick(conn, false).await?;
+            let worker = pick(conn).await?;
             // A greeting that is only prepared is made again when somebody needs it.
             if worker.is_some() || !matches!(command, ToMedia::GreetingPrepare { .. }) {
                 store(conn, worker.as_deref(), None, std::slice::from_ref(command)).await?;
@@ -195,7 +193,7 @@ pub async fn send_to_call(conn: &mut Conn, ringid: &str, commands: &[ToMedia]) -
         // The calls of a worker that is gone move all at once (`tend`), but only running ones.
         Some((worker_id, false)) => worker_id,
         _ if commands.iter().any(starts) => {
-            let Some(worker_id) = pick(conn, false).await? else {
+            let Some(worker_id) = pick(conn).await? else {
                 return Ok(false);
             };
             assign(conn, ringid, &worker_id).await?;
@@ -228,20 +226,15 @@ async fn assign(conn: &mut Conn, ringid: &str, worker_id: &str) -> Result<()> {
 
 /// The connected worker with the fewest calls that takes new ones. It is not taken for gone before
 /// this transaction ends.
-async fn pick(conn: &mut Conn, opus: bool) -> Result<Option<String>> {
+async fn pick(conn: &mut Conn) -> Result<Option<String>> {
     maybe!(
         conn,
         "SELECT w.worker_id FROM media_workers w
-         WHERE NOT w.draining AND w.seen_at >= ring_now() - $1 AND (w.stores_opus OR NOT $2)
+         WHERE NOT w.draining AND w.seen_at >= ring_now() - $1
          ORDER BY (SELECT count(*) FROM media_calls m WHERE m.worker_id = w.worker_id AND m.closed_at IS NULL), w.worker_id
          LIMIT 1 FOR KEY SHARE OF w SKIP LOCKED",
-        GONE_MS,
-        opus
+        GONE_MS
     )
-}
-
-fn needs_opus(command: &ToMedia) -> bool {
-    matches!(command, ToMedia::AudioConvert { .. })
 }
 
 fn json(command: &ToMedia) -> String {
@@ -286,14 +279,6 @@ pub async fn silicon_video(conn: &mut Conn) -> Result<bool> {
     value!(
         conn,
         "SELECT COALESCE(bool_and(silicon_video), FALSE) FROM media_workers WHERE NOT draining AND seen_at > 0"
-    )
-}
-
-/// Whether audio is stored compressed. Only a worker from before that does not.
-pub async fn stores_opus(conn: &mut Conn) -> Result<bool> {
-    value!(
-        conn,
-        "SELECT COALESCE(bool_and(stores_opus), TRUE) FROM media_workers WHERE NOT draining AND seen_at > 0"
     )
 }
 
@@ -358,17 +343,16 @@ async fn serve(app: AppState, socket: WebSocket) {
         draining,
         active_rings,
         silicon_video,
-        stores_opus,
+        stores_opus: _,
     }) = hello
     else {
         tracing::warn!("ring-media connected without a hello");
         return;
     };
-    let worker_id = if worker_id.is_empty() {
-        LEGACY.to_string()
-    } else {
-        worker_id
-    };
+    if worker_id.is_empty() {
+        tracing::warn!("ring-media connected without a worker_id");
+        return;
+    }
     let link = Arc::new(Link {
         worker_id,
         connection: new_id("link_"),
@@ -382,17 +366,16 @@ async fn serve(app: AppState, socket: WebSocket) {
         exec!(
             conn,
             "INSERT INTO media_workers (worker_id, copy_id, connection, version, draining, silicon_video, stores_opus, seen_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, ring_now())
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE, ring_now())
              ON CONFLICT (worker_id) DO UPDATE SET copy_id = excluded.copy_id, connection = excluded.connection,
                version = excluded.version, draining = excluded.draining, silicon_video = excluded.silicon_video,
-               stores_opus = excluded.stores_opus, seen_at = excluded.seen_at",
+               stores_opus = TRUE, seen_at = excluded.seen_at",
             &link.worker_id,
             &app.copy_id,
             &link.connection,
             &version,
             draining,
-            silicon_video,
-            stores_opus
+            silicon_video
         )?;
         drop(conn);
         greet(&app, &link.worker_id, &active_rings).await
@@ -710,7 +693,7 @@ async fn reissue(app: &AppState, ringid: &str, to: Option<(&str, bool)>) -> Resu
     let worker_id = match (to, owner) {
         (Some((worker_id, _)), Some(owner)) if owner == worker_id => owner,
         (None, None) => {
-            let Some(worker_id) = pick(&mut tx, false).await? else {
+            let Some(worker_id) = pick(&mut tx).await? else {
                 return Ok(());
             };
             assign(&mut tx, ringid, &worker_id).await?;
@@ -809,7 +792,6 @@ async fn voicemail_start(
         .as_deref()
         .and_then(calls::enum_from)
         .unwrap_or(ring_proto::VoicemailReason::Missed);
-    let opus = stores_opus(conn).await?;
     let ringid = data.call.ringid.clone();
     let Ok(token) = app.livekit.voicemail_token(&ringid) else {
         return Ok(None);
@@ -824,7 +806,7 @@ async fn voicemail_start(
         voice: settings.voice,
         max_seconds: ring_proto::VOICEMAIL_MAX_SECONDS,
         token,
-        s3_key: crate::recordings::voicemail_key(app, opus, &voicemail_id),
+        s3_key: crate::recordings::voicemail_key(app, &voicemail_id),
         voicemail_id,
     }))
 }
@@ -858,7 +840,7 @@ fn representative_starts(
             voice: p
                 .rep_voice
                 .clone()
-                .unwrap_or_else(|| ring_proto::DEFAULT_VOICE.into()),
+                .unwrap_or_else(|| ring_proto::DEFAULT_SILICON_VOICE.into()),
             context: p.rep_context.clone().unwrap_or_default(),
             start: if with_start {
                 p.rep_start.clone()
@@ -929,9 +911,9 @@ async fn try_tend(app: &AppState, sure: bool) -> Result<()> {
              ORDER BY c.created_at"
         ))
     )?;
-    let jobs: Vec<(String, String)> = rows!(
+    let jobs: Vec<String> = values!(
         conn,
-        "SELECT key, command FROM media_jobs j WHERE NOT EXISTS (SELECT 1 FROM media_workers w WHERE w.worker_id = j.worker_id)
+        "SELECT key FROM media_jobs j WHERE NOT EXISTS (SELECT 1 FROM media_workers w WHERE w.worker_id = j.worker_id)
          ORDER BY created_at LIMIT 100"
     )?;
     let commands: bool = value!(
@@ -942,10 +924,9 @@ async fn try_tend(app: &AppState, sure: bool) -> Result<()> {
     for ringid in waiting {
         reissue(app, &ringid, None).await?;
     }
-    for (key, command) in jobs {
-        let opus = command.contains("audio.convert");
+    for key in jobs {
         let mut tx = app.db.begin().await?;
-        if let Some(worker_id) = pick(&mut tx, opus).await? {
+        if let Some(worker_id) = pick(&mut tx).await? {
             exec!(
                 tx,
                 "UPDATE media_jobs j SET worker_id = $2 WHERE key = $1
@@ -959,7 +940,7 @@ async fn try_tend(app: &AppState, sure: bool) -> Result<()> {
     }
     if commands {
         let mut tx = app.db.begin().await?;
-        if let Some(worker_id) = pick(&mut tx, false).await? {
+        if let Some(worker_id) = pick(&mut tx).await? {
             exec!(
                 tx,
                 "UPDATE media_commands SET worker_id = $1 WHERE worker_id IS NULL",
@@ -1173,7 +1154,7 @@ async fn recording_finished(
     let mut tx = app.db.begin().await?;
     let Some(data) = calls::lock(&mut tx, ringid).await? else {
         // The call was deleted with its Ring accounts while the recording was made.
-        let key = s3_key.unwrap_or_else(|| crate::recordings::recording_key(app, true, ringid));
+        let key = s3_key.unwrap_or_else(|| crate::recordings::recording_key(app, ringid));
         crate::deletion::delete_stored(&mut tx, vec![key]).await?;
         tx.commit().await?;
         return Ok(());

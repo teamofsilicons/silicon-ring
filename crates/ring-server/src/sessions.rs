@@ -842,8 +842,9 @@ pub async fn revoke_ended_sign_ins(
 }
 
 /// Asks Accounts about the sign-ins it has not confirmed for an hour (`timers::Job::SignIns`), in
-/// case its message about one that ended never arrived. A device with an open socket is asked about
-/// every ten minutes anyway. Returns when to look again.
+/// case its message about one that ended never arrived. Sign-outs normally arrive at once through
+/// Accounts' signed webhook, so open sockets do not poll Accounts on their own. Returns when to
+/// look again.
 pub async fn check_sign_ins(app: &AppState) -> ApiResult<Duration> {
     let mut conn = app.db.conn().await?;
     // In no order, so that a few without an answer do not keep the others waiting.

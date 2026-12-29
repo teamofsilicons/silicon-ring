@@ -7,7 +7,7 @@ use base64::Engine as _;
 use ring_proto::{
     AcceptCall, Call, CallEnvelope, CallState, CallWithMedia, CreateCall, CreatedCall, DeclineCall,
     InviteToCall, InvitedCall, Items, LeaveVoicemail, OfferHandoff, OfferedHandoff, Page,
-    RecentPerson, SilenceCall, Time, Voicemail,
+    RecentPerson, SilenceCall, StandbyCall, Time, Voicemail,
 };
 use serde::Deserialize;
 
@@ -89,6 +89,15 @@ pub async fn media(
     Path(ringid): Path<String>,
 ) -> ApiResult<Json<CallWithMedia>> {
     Ok(Json(engine::media(&app, &auth, &ringid).await?))
+}
+
+pub async fn standby(
+    State(app): State<AppState>,
+    auth: Auth,
+    Path(ringid): Path<String>,
+    JsonOrEmpty(req): JsonOrEmpty<StandbyCall>,
+) -> ApiResult<Json<CallWithMedia>> {
+    Ok(Json(engine::standby(&app, &auth, &ringid, req).await?))
 }
 
 pub async fn offer_handoff(

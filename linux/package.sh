@@ -275,8 +275,13 @@ trim_gtk_hook() {
 }
 
 pack_appimage() {
-  local appdir="$1" image="$2"
-  APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$APPIMAGE_ARCH" "$APPIMAGETOOL_BIN" --no-appstream "$appdir" "$image" >/dev/null
+  local appdir="$1" image="$2" try
+  # appimagetool fetches the AppImage's runtime itself, from a server that sometimes answers 503.
+  for try in 1 2 3 4 5 6; do
+    [ "$try" = 1 ] || sleep 5
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$APPIMAGE_ARCH" "$APPIMAGETOOL_BIN" --no-appstream "$appdir" "$image" >/dev/null && return
+  done
+  return 1
 }
 
 build_appimage() {

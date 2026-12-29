@@ -27,6 +27,12 @@ internal static unsafe partial class RingFfi
     [LibraryImport(Library, EntryPoint = "ring_media_connect", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint Connect(string url, string token, string? optionsJson, nint callback, nint context);
 
+    [LibraryImport(Library, EntryPoint = "ring_media_standby", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int Standby(string url, string token, string room, string identity);
+
+    [LibraryImport(Library, EntryPoint = "ring_media_standby_drop", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int StandbyDrop(string? room);
+
     [LibraryImport(Library, EntryPoint = "ring_media_set_muted")]
     public static partial int SetMuted(nint media, int muted);
 

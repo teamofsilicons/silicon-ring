@@ -457,6 +457,24 @@ impl Client {
         .await
     }
 
+    /// `POST /v1/calls/{ringid}/standby`: hidden, locked media grant while a call rings,
+    /// unlocked in place when this device accepts.
+    pub async fn standby(
+        &self,
+        ringid: &str,
+        invitation_id: Option<&str>,
+    ) -> Result<CallWithMedia> {
+        let body = StandbyCall {
+            invitation_id: invitation_id.map(str::to_owned),
+        };
+        self.request(
+            Method::POST,
+            &["v1", "calls", ringid, "standby"],
+            Req::json(&body),
+        )
+        .await
+    }
+
     /// `POST /v1/calls/{ringid}/handoff`: ask another of this account's devices to take the call.
     pub async fn offer_handoff(&self, ringid: &str, device_id: &str) -> Result<OfferedHandoff> {
         let body = OfferHandoff {

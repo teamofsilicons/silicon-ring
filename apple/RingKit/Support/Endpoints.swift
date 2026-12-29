@@ -17,8 +17,14 @@ enum Endpoints {
 /// arguments nor environment, which would sign it out, so there they do not count.
 enum ServerConfig {
     #if DEBUG
-    /// Debug builds point at the developer's LAN server.
-    static let defaultURL = URL(string: "http://192.168.29.75:8765")!
+    /// Debug builds default to localhost, or `RING_DEV_BACKEND_URL` when set in build settings.
+    static let defaultURL: URL = {
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "RingDevBackendURL") as? String,
+           let url = normalize(raw) {
+            return url
+        }
+        return URL(string: "http://127.0.0.1:8765")!
+    }()
     // A server left behind by a Debug build on the same device must not strand a Release one.
     private static let savedKey = "ring.server.override"
     #else

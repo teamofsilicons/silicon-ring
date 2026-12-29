@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use livekit_api::access_token::{AccessToken, TokenVerifier, VideoGrants};
-use livekit_api::services::room::{CreateRoomOptions, RoomClient};
+use livekit_api::services::room::{CreateRoomOptions, RoomClient, UpdateParticipantOptions};
 use livekit_api::webhooks::WebhookReceiver;
+use livekit_protocol::ParticipantPermission;
 use ring_proto::{Account, MediaGrant, Time, internal::SILICON_VIDEO_ATTRIBUTE};
 
 use crate::config::Config;
@@ -26,6 +27,7 @@ const SOURCE_MICROPHONE: i32 = 2;
 /// A device publishes its microphone well within this many seconds of joining.
 const MICROPHONE_EXPECTED_SECS: i64 = 5;
 const ON_DEVICE_TIMEOUT: Duration = Duration::from_secs(2);
+const UNLOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct LiveKit {
     api_key: String,
@@ -127,6 +129,114 @@ impl LiveKit {
         })
     }
 
+    /// A hidden, locked grant for a ringing carbon device: it connects to the room while ringing
+    /// but may neither hear nor speak nor send data until `accept` calls `unlock_participant`.
+    pub fn standby_grant(
+        &self,
+        room: &str,
+        account: &Account,
+        device_id: &str,
+        silicon_video: bool,
+    ) -> Result<MediaGrant, String> {
+        let identity = carbon_identity(&account.uuid, device_id);
+        let grants = VideoGrants {
+            room_join: true,
+            room: room.to_string(),
+            can_publish: Some(false),
+            can_subscribe: Some(false),
+            can_publish_data: Some(false),
+            can_publish_sources: vec![],
+            can_update_own_metadata: Some(false),
+            hidden: true,
+            ..Default::default()
+        };
+        let mut attributes = attributes(account, "device", Some(device_id));
+        if silicon_video {
+            attributes.push((SILICON_VIDEO_ATTRIBUTE.to_string(), "1".to_string()));
+        }
+        let jwt = self
+            .token()
+            .with_identity(&identity)
+            .with_name(account.label())
+            .with_kind("standard")
+            .with_ttl(DEVICE_TOKEN_TTL)
+            .with_grants(grants)
+            .with_attributes(attributes)
+            .to_jwt()
+            .map_err(|e| e.to_string())?;
+        Ok(MediaGrant {
+            url: self.public_url.clone(),
+            token: jwt,
+            room: room.to_string(),
+            identity,
+            expires_at: Time(
+                chrono::Utc::now()
+                    + chrono::Duration::from_std(DEVICE_TOKEN_TTL).unwrap_or_default(),
+            ),
+            preroll_to: None,
+            silicon_video,
+        })
+    }
+
+    /// Unlocks a ringing carbon device that already joined in standby. Returns `Ok(true)` when the
+    /// participant was in the room and is now unlocked, `Ok(false)` when it had not connected yet
+    /// (such as an older app that joins only after `accept`).
+    pub async fn unlock_participant(
+        &self,
+        room: &str,
+        identity: &str,
+        preroll: bool,
+    ) -> Result<bool, String> {
+        let options = UpdateParticipantOptions {
+            permission: Some(ParticipantPermission {
+                can_subscribe: true,
+                can_publish: true,
+                can_publish_data: preroll,
+                can_publish_sources: vec![SOURCE_MICROPHONE, SOURCE_CAMERA],
+                hidden: false,
+                can_update_metadata: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let asked = tokio::time::timeout(
+            UNLOCK_TIMEOUT,
+            self.rooms.update_participant(room, identity, options),
+        );
+        match asked.await {
+            Ok(Ok(_)) => Ok(true),
+            Ok(Err(error)) => {
+                let text = error.to_string();
+                if text.contains("not_found") || text.contains("404") {
+                    Ok(false)
+                } else {
+                    Err(text)
+                }
+            }
+            Err(_) => Err("timed out unlocking participant".into()),
+        }
+    }
+
+    /// Removes any standby connections for `account_uuid` in `room`, except `keep_device`.
+    pub async fn remove_standby_participants(
+        &self,
+        room: &str,
+        account_uuid: &str,
+        keep_device: Option<&str>,
+    ) {
+        let Some(participants) = self.participants(room).await else {
+            return;
+        };
+        for identity in participants {
+            let Some((uuid, device)) = parse_carbon_identity(&identity) else {
+                continue;
+            };
+            if uuid == account_uuid && keep_device != Some(device) {
+                let _ = self.remove_participant(room, &identity).await;
+            }
+        }
+    }
+
     /// The token ring-media uses to join as a silicon's representative.
     pub fn representative_token(&self, room: &str, silicon: &Account) -> Result<String, String> {
         let grants = VideoGrants {
@@ -196,7 +306,8 @@ impl LiveKit {
         let options = CreateRoomOptions {
             empty_timeout: EMPTY_TIMEOUT_SECS,
             departure_timeout: DEPARTURE_TIMEOUT_SECS,
-            max_participants: 32,
+            // Every device that rings waits in the room too, and must not take the place of one that answers.
+            max_participants: 200,
             ..Default::default()
         };
         self.rooms
@@ -224,6 +335,19 @@ impl LiveKit {
     pub async fn has_participant(&self, room: &str, identity: &str) -> Option<bool> {
         let present = self.participants(room).await?;
         Some(present.iter().any(|i| i == identity))
+    }
+
+    /// Whether `identity` is in `room` and may neither hear nor speak there. False when LiveKit
+    /// could not say.
+    pub async fn is_locked(&self, room: &str, identity: &str) -> bool {
+        let Ok(participants) = self.rooms.list_participants(room).await else {
+            return false;
+        };
+        participants
+            .iter()
+            .find(|p| p.identity == identity)
+            .and_then(|p| p.permission.as_ref())
+            .is_some_and(|may| !may.can_subscribe && !may.can_publish && !may.can_publish_data)
     }
 
     /// The identities connected to `room` right now; `None` when LiveKit could not say.

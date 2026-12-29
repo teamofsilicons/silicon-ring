@@ -1,10 +1,11 @@
 # ring-media
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 The media worker of Silicon Ring. It joins calls as a server-side participant and does everything that needs
 audio: it speaks for silicons, records, transcribes, and takes voicemail. Only `ring-server` directs it. It
-listens on no port, and it is a separate program so that a crash in the audio library cannot take calls down.
+exposes `/healthz` and `/readyz` on `RING_MEDIA_HEALTH_BIND` (default `0.0.0.0:8080`) for pod checks, and
+runs as a separate program so that a crash in the audio library cannot take the control plane down.
 
 ## How it works
 
@@ -49,20 +50,26 @@ Read once in `config.rs`; `ring-media --help` lists them.
 - `OPENAI_API_KEY`, `DEEPGRAM_API_KEY`: without one, work that needs it is reported as failed.
 - `RING_GPT_LIVE_MODEL`, `RING_DELEGATION_MODEL`: the voice model and the model it asks for help. `client` as
   the second sends every question straight to the silicon.
-- `RING_S3_BUCKET`, `AWS_REGION`, `RING_MEDIA_DATA_DIR`.
+- `RING_S3_BUCKET`, `RING_S3_PREFIX`, `AWS_REGION`: S3 storage for recordings, pieces, voicemail, and cached greetings.
+- `RING_MEDIA_SCRATCH_DIR`: temporary per-task files (default `/tmp/ring-media`); nothing in it is needed after a restart.
+- `RING_MEDIA_HEALTH_BIND`: `/healthz` and `/readyz` listener, default `0.0.0.0:8080`.
+- `RING_MEDIA_DRAIN_SECONDS`: how long calls may continue after `SIGTERM` (default `17700`, five minutes less than the 5-hour pod stop limit).
 
 It calls no other Team of Silicons service. OpenAI's address is in `live.rs` and `peer.rs`, Deepgram's in `stt.rs`.
 
 ## Where data is kept
 
-- **S3**: finished recordings and voicemail, under the key ring-server gave.
-- **`RING_MEDIA_DATA_DIR`** (default `data/media`): files being recorded, and `greetings/`, a cache of spoken
-  greetings. A greeting nobody used for 30 days is deleted.
+- **S3**: in-flight recording pieces (`pieces/`), finished recordings (`calls/`), voicemail (`voicemail/`),
+  and cached spoken greetings (`greetings/`, expired after 30 days unused).
+- **`RING_MEDIA_SCRATCH_DIR`** (default `/tmp/ring-media`): temporary scratch files for voicemail and audio
+  conversion. Nothing on local disk needs to survive a restart.
 - It has no database.
 
 ## Things that surprise people
 
-- Stopping it takes up to 45 seconds, because it finishes uploads first. A second signal stops it at once.
+- On `SIGTERM`, `/readyz` returns `503`, the worker stops accepting new calls, and it drains calls already in
+  progress for up to `RING_MEDIA_DRAIN_SECONDS` (default 17,700 s / ~5 hours) before exiting. A second signal
+  stops it immediately.
 - Silicons see video only with GPT-Live 1.2 over WebRTC. If that connection fails, it falls back to the
   WebSocket and they only hear.
 - Cameras are never recorded. The recorder drops them as soon as they appear.

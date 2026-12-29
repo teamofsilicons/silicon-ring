@@ -457,7 +457,7 @@ pub async fn delete(
     // Without a key its audio is still being made: this is where it would be.
     let audio = r
         .audio_key
-        .unwrap_or_else(|| crate::recordings::voicemail_key(&app, true, &id));
+        .unwrap_or_else(|| crate::recordings::voicemail_key(&app, &id));
     deletion::delete_stored(&mut tx, vec![audio]).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

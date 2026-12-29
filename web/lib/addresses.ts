@@ -22,9 +22,6 @@ const DEFAULTS: Addresses = {
   accounts: 'https://accounts.teamofsilicons.com',
 };
 
-// Where recordings and voicemails play from: presigned links to Ring's S3 bucket.
-const DEFAULT_MEDIA_ORIGINS = 'https://silicon-ring-assets-smdjuu0paizr.s3.us-west-1.amazonaws.com https://silicon-ring-assets-smdjuu0paizr.s3.amazonaws.com';
-
 const development = process.env.NODE_ENV === 'development';
 
 function isThisComputer(host: string) {
@@ -83,7 +80,8 @@ export function contentSecurityPolicy(nonce: string) {
   const { ringBackend } = addresses();
   const livekit = setting('RING_LIVEKIT_PUBLIC_URL');
   const connect = new Set([...bothSchemes(ringBackend), ...(livekit ? bothSchemes(livekit) : [])]);
-  const media = (process.env.RING_MEDIA_ORIGINS?.trim() || DEFAULT_MEDIA_ORIGINS).split(/\s+/).map(value => origin('RING_MEDIA_ORIGINS', value));
+  // Where recordings and voicemails play from: presigned links to the bucket of whoever runs this copy of Ring.
+  const media = (process.env.RING_MEDIA_ORIGINS ?? '').split(/\s+/).filter(Boolean).map(value => origin('RING_MEDIA_ORIGINS', value));
   return [
     "default-src 'self'",
     // 'strict-dynamic' lets Next's own scripts, which carry the nonce, load the rest of the bundle.

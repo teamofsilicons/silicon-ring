@@ -1,6 +1,6 @@
 # Ring for Android
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 Kotlin + Jetpack Compose, one module (`:app`), `com.teamofsilicons.ring`, minSdk 26, target 36.
 Calls ring through FCM high-priority data messages and Jetpack Telecom (`core-telecom`), with a
@@ -34,7 +34,7 @@ Outputs: `app/build/outputs/apk/debug/app-debug.apk` and `app/build/outputs/apk/
 
 | Build | Default API | Cleartext |
 |---|---|---|
-| debug | `http://192.168.29.75:8765` (the dev Mac on the LAN) | allowed only for `192.168.29.75`, `10.0.2.2`, `127.0.0.1`, `localhost` (`app/src/debug/res/xml/network_security_config.xml`) |
+| debug | `http://10.0.2.2:8765` (override via `ring.devBackendUrl` in `android/local.properties` or `RING_DEV_BACKEND_URL`) | allowed in debug builds (`app/src/debug/res/xml/network_security_config.xml`) |
 | release | `https://backend.ring.teamofsilicons.com` | never |
 
 Every address is in `app/src/main/java/com/teamofsilicons/ring/data/Endpoints.kt` (the debug one in
@@ -64,8 +64,9 @@ server, so changing it signs out.
 1. Enable USB debugging, then `adb install -r app/build/outputs/apk/debug/app-debug.apk`
    (or the release APK; uninstall first when switching between debug and release signatures).
 2. For the debug build, run the dev stack on the Mac (`livekit-server --config secrets/livekit.dev.yaml`,
-   ring-server and ring-media with `secrets/dev.env`) and keep the phone on the same Wi-Fi as
-   `192.168.29.75`.
+   ring-server and ring-media with `secrets/dev.env`), set `ring.devBackendUrl=http://<your-lan-ip>:8765`
+   in `android/local.properties` (or change the server in Settings > About > Server), and keep the
+   phone on the same Wi-Fi.
 3. Sign in with Silicon Accounts as a carbon. On the home screen, allow notifications and the
    microphone, and if the "Set up calling" card asks for it, allow full-screen notifications
    (Android 14+: Settings > Apps > Ring > Notifications > Full-screen notifications).
@@ -106,7 +107,7 @@ adb shell am start -n com.teamofsilicons.ring/.debug.DesignCatalogActivity --es 
 adb shell am start -n com.teamofsilicons.ring/.debug.DesignCatalogActivity --es screen simulate-incoming
 # TOKEN: a join token for the dev SFU, e.g. from `lk token create --join --room test --identity carbon:test:dev_x`
 adb shell am start -n com.teamofsilicons.ring/.debug.DesignCatalogActivity --es screen media-test \
-    --es url ws://192.168.29.75:7880 --es token "$TOKEN"
+    --es url ws://<your-lan-ip>:7880 --es token "$TOKEN"
 ```
 
 `simulate-incoming` rings a local call through Telecom, the call service and the CallStyle

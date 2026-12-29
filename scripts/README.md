@@ -1,27 +1,28 @@
 # scripts
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
-Building and packing Ring's programs. People run these by hand before a release, and GitHub uses some of them
-in `.github/workflows/`. Nothing here changes the production host; that is [`deploy/`](../deploy/README.md).
+Building and packing Ring's CLI, desktop packages, assets, and voice-model tools. GitHub Actions
+builds the production backend container image directly from `Dockerfile` (`.github/workflows/backend.yml`).
+Nothing here changes production infrastructure; that is [`deploy/`](../deploy/README.md).
 
 ## How it works
 
 | Script | What it makes | Needs |
 |---|---|---|
-| `build-linux-server.sh` | `ring-server` and `ring-media` for the host, in `dist/server/` | Docker for arm64 (`colima start`) |
 | `build-cli.sh` | the `ring` CLI for each system, and `SHA256SUMS`, in `dist/cli/` | a Mac for the Mac builds; `cargo zigbuild`, `cargo xwin` |
 | `package-apps.py` | the Silicon Apps packages, in `dist/apps/` | `dist/cli/`, the desktop builds, the `silicon-apps` CLI |
 | `publish-apps.py` | publishes those packages, one step at a time | signed in to Silicon Apps |
 | `apps-install/` | the scripts inside those packages that install the desktop app | |
 | `gen-assets.py` | the sounds and icon pictures in `assets/` | `rsvg-convert` |
 | `gpt-live-harness/` | measures the voice model; see its [README](gpt-live-harness/README.md) | a paid OpenAI key |
+| `build-linux-server.sh` | legacy single-host server build (kept temporarily; cluster deploys use `Dockerfile`) | Docker for arm64 (`colima start`) |
 
-`al2023-toolchain.sh`, `check-linux-binary.sh`, `make-archive.py` and `server-receipt.py` are helpers that the
-build scripts and GitHub call.
+`make-archive.py` is a helper called by `build-cli.sh` and GitHub workflows. `al2023-toolchain.sh`,
+`check-linux-binary.sh`, and `server-receipt.py` are legacy single-host helpers kept temporarily.
 
-The usual order for a release is `build-linux-server.sh`, `build-cli.sh`, then `package-apps.py`. The runbook
-is [`docs/operations.md`](../docs/operations.md).
+For CLI and desktop releases, run `build-cli.sh`, then `package-apps.py`. The runbook is
+[`docs/operations.md`](../docs/operations.md).
 
 ## Run and test
 
@@ -47,5 +48,5 @@ step in the private `secrets/platform/` folder, so a step that was cut off can b
 ## Things that surprise people
 
 - `publish-apps.py` makes changes that everybody sees, except for `plan`, `preflight`, `readiness` and `verify`.
-- The server is built inside Amazon Linux 2023 on purpose: a newer Linux makes programs the host cannot start.
+- The legacy `build-linux-server.sh` builds inside Amazon Linux 2023; cluster builds use the root `Dockerfile`.
 - `build-cli.sh` with a system's name deletes the other systems' archives from `dist/cli/`.

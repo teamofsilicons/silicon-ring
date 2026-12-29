@@ -1,5 +1,5 @@
-//! Routes, CORS, and the small public endpoints (`/healthz`, `/readyz`, `/v1/meta`, the Interface
-//! guide, account lookup).
+//! Routes, CORS, and the small public endpoints (`/healthz`, `/health`, `/readyz`, `/v1/meta`,
+//! the Interface guide, account lookup).
 
 use std::time::Duration;
 
@@ -35,6 +35,7 @@ const READY_WITHIN: Duration = Duration::from_secs(2);
 pub fn internal(app: AppState) -> Router {
     Router::new()
         .route("/healthz", get(health))
+        .route("/health", get(health))
         .route("/readyz", get(ready))
         .route("/internal/media", get(media::internal_media))
         .route("/internal/livekit/webhook", post(hooks::livekit_webhook))
@@ -48,6 +49,7 @@ pub fn build(app: AppState) -> Router {
     let idempotent = || middleware::from_fn_with_state(app.clone(), idempotency::layer);
     let api = Router::new()
         .route("/healthz", get(health))
+        .route("/health", get(health))
         .route("/readyz", get(ready))
         .route("/v1/meta", get(meta))
         .route("/v1/interface.md", get(interface_guide))
@@ -84,6 +86,7 @@ pub fn build(app: AppState) -> Router {
             post(calls::invite).route_layer(idempotent()),
         )
         .route("/v1/calls/{ringid}/media", post(calls::media))
+        .route("/v1/calls/{ringid}/standby", post(calls::standby))
         .route(
             "/v1/calls/{ringid}/handoff",
             post(calls::offer_handoff).delete(calls::withdraw_handoff),
@@ -213,8 +216,8 @@ async fn ready(State(app): State<AppState>) -> (StatusCode, Json<Health>) {
 fn status(status: &str) -> Json<Health> {
     Json(Health {
         status: status.into(),
-        app: "ring".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        app: None,
+        version: None,
     })
 }
 

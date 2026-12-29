@@ -368,8 +368,10 @@ pub struct CarbonLogin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub status: String,
-    pub app: String,
-    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -453,15 +455,19 @@ pub mod features {
     /// Older recordings are archived, and `POST /v1/calls/{ringid}/recording/restore` brings one
     /// back.
     pub const RECORDING_ARCHIVE: &str = "recording_archive";
+    /// Ringing carbon devices can pre-connect silently via `POST /v1/calls/{ringid}/standby`
+    /// and unlock in place on `POST /v1/calls/{ringid}/accept`.
+    pub const STANDBY: &str = "standby";
 
     /// What every server of this version does.
-    pub const ALL: [&str; 6] = [
+    pub const ALL: [&str; 7] = [
         VIDEO,
         HANDOFF,
         INTERFACE_DEVICES,
         WEBHOOK,
         OPUS_AUDIO,
         RECORDING_ARCHIVE,
+        STANDBY,
     ];
 }
 
@@ -492,7 +498,18 @@ pub fn natural_voices() -> Vec<Voice> {
     .collect()
 }
 
+/// Default voice for carbons (people).
 pub const DEFAULT_VOICE: &str = "gleam";
+/// Default voice for silicons.
+pub const DEFAULT_SILICON_VOICE: &str = "stone";
+
+/// Default voice for an account of `kind`.
+pub fn default_voice(kind: AccountKind) -> &'static str {
+    match kind {
+        AccountKind::Silicon => DEFAULT_SILICON_VOICE,
+        AccountKind::Carbon => DEFAULT_VOICE,
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Calls
@@ -828,6 +845,13 @@ pub struct DeclineCall {
 /// `POST /v1/calls/{ringid}/silence`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SilenceCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation_id: Option<String>,
+}
+
+/// `POST /v1/calls/{ringid}/standby`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StandbyCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invitation_id: Option<String>,
 }

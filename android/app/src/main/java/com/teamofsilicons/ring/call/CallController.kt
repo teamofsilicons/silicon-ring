@@ -207,8 +207,24 @@ class CallController(
             ).also { it.start() }
         }
         rt.observeTelecom()
+        prepareStandby(rt)
         publish()
         if (isAppVisible()) openCallScreen()
+    }
+
+    /** Pre-connects silently while [rt] rings so answering unlocks without a new handshake. */
+    private fun prepareStandby(rt: Runtime) {
+        if (recordingNotice.needed || runtimes.values.any { it.joinedHere }) return
+        val features = repo.meta.value?.features
+        if (features != null && "standby" !in features) return
+        val job = scope.launch {
+            val result = runCatching { api.standby(rt.ringid, rt.invitationId) }.getOrNull() ?: return@launch
+            val grant = result.media ?: return@launch
+            if (rt.phase != CallPhase.Incoming || rt.accepted || runtimes[rt.ringid] !== rt) return@launch
+            val media = rt.media ?: CallMedia(context, scope) { reason -> onMediaLost(rt, reason) }.also { rt.media = it }
+            media.prepareStandby(grant)
+        }
+        rt.jobs += job
     }
 
     private fun onCallUpdated(call: Call) {
