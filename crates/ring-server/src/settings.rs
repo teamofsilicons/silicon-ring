@@ -14,9 +14,9 @@ use sqlx::FromRow;
 
 use crate::app::AppState;
 use crate::calls::{enum_from, enum_str};
-use crate::db::{Conn, Result, exec, row, rows, share_accounts};
+use crate::db::{Conn, Result, exec, maybe, row, rows, share_accounts};
 use crate::error::{ApiError, ApiResult};
-use crate::extract::{ApiJson, Auth};
+use crate::extract::{ApiJson, Auth, authenticate_any, session_token};
 use crate::media;
 use crate::util::{check_len, new_id, now_ms, time};
 
@@ -43,15 +43,52 @@ struct Row {
     context_revision: i64,
 }
 
+async fn default_voice_for(conn: &mut Conn, uuid: &str) -> Result<&'static str> {
+    let kind: Option<String> = maybe!(conn, "SELECT kind FROM accounts WHERE uuid = $1", uuid)?;
+    let kind = kind
+        .as_deref()
+        .and_then(enum_from)
+        .unwrap_or(AccountKind::Carbon);
+    Ok(ring_proto::default_voice(kind))
+}
+
 pub async fn ensure_row(conn: &mut Conn, uuid: &str) -> Result<()> {
+    let voice = default_voice_for(conn, uuid).await?;
     exec!(
         conn,
         "INSERT INTO settings (account_uuid, voice, updated_at) VALUES ($1, $2, $3) ON CONFLICT (account_uuid) DO NOTHING",
         uuid,
-        ring_proto::DEFAULT_VOICE,
+        voice,
         now_ms()
     )?;
     Ok(())
+}
+
+/// Moves silicons that never saved settings from `DEFAULT_VOICE` to `DEFAULT_SILICON_VOICE`.
+/// Only untouched accounts (revision 1, `settings.updated_at` within a second of a sign-in)
+/// change; carbons, accounts that saved settings (even keeping Gleam), unclear rows, and running
+/// calls stay as they are. Part of `ring-server migrate`.
+pub async fn migrate_silicon_default_voice(conn: &mut Conn) -> Result<u64> {
+    if ring_proto::DEFAULT_SILICON_VOICE == ring_proto::DEFAULT_VOICE {
+        return Ok(0);
+    }
+    exec!(
+        conn,
+        "UPDATE settings s
+         SET voice = $1
+         FROM accounts a
+         WHERE s.account_uuid = a.uuid
+           AND a.kind = 'silicon'
+           AND s.voice = $2
+           AND s.revision = 1
+           AND EXISTS (
+               SELECT 1 FROM sessions sess
+               WHERE sess.account_uuid = s.account_uuid
+                 AND ABS(s.updated_at - sess.created_at) <= 1000
+           )",
+        ring_proto::DEFAULT_SILICON_VOICE,
+        ring_proto::DEFAULT_VOICE
+    )
 }
 
 pub async fn load(conn: &mut Conn, uuid: &str) -> Result<StoredSettings> {
@@ -62,9 +99,10 @@ pub async fn load(conn: &mut Conn, uuid: &str) -> Result<StoredSettings> {
         uuid
     )?;
     let Some(r) = found else {
+        let voice = default_voice_for(conn, uuid).await?;
         return Ok(StoredSettings {
             settings: Settings {
-                voice: ring_proto::DEFAULT_VOICE.into(),
+                voice: voice.into(),
                 representative: RepresentativeSettings::default(),
                 voicemail: VoicemailSettings::default(),
                 revision: 1,
@@ -294,10 +332,21 @@ pub async fn patch_settings(
     Ok(Json(s))
 }
 
-pub async fn voices() -> Json<VoiceList> {
+pub async fn voices(
+    State(app): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Json<VoiceList> {
+    let default = match session_token(&headers) {
+        Some((token, via_cookie)) => match authenticate_any(&app, &headers, &token, via_cookie).await
+        {
+            Ok(auth) => ring_proto::default_voice(auth.account.kind),
+            Err(_) => ring_proto::DEFAULT_VOICE,
+        },
+        None => ring_proto::DEFAULT_VOICE,
+    };
     Json(VoiceList {
         items: ring_proto::natural_voices(),
-        default: ring_proto::DEFAULT_VOICE.into(),
+        default: default.into(),
     })
 }
 

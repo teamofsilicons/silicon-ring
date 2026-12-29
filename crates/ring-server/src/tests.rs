@@ -702,3 +702,204 @@ async fn a_page_of_calls_takes_a_fixed_number_of_queries() {
     assert!((1..=12).contains(&many), "{many} queries");
     stage.end().await;
 }
+
+#[tokio::test]
+async fn silicon_default_voice_and_migration() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let mut conn = stage.app.db.conn().await.unwrap();
+    let t0 = 1_700_000_000_000i64;
+
+    // Seed accounts and settings as the old server left them (everyone defaulted to "gleam").
+    let accounts = [
+        ("si_untouched", "silicon"),
+        ("si_multi_sess", "silicon"),
+        ("si_chose_gleam", "silicon"),
+        ("si_saved_other", "silicon"),
+        ("si_chose_other", "silicon"),
+        ("si_unclear", "silicon"),
+        ("c_untouched", "carbon"),
+        ("si_new", "silicon"),
+        ("c_new", "carbon"),
+    ];
+    for (uuid, kind) in accounts {
+        let prefix = if kind == "silicon" { "si:" } else { "c:" };
+        exec!(
+            conn,
+            "INSERT INTO accounts (uuid, id, kind, on_ring, profile_checked_at, lookup_checked_at, updated_at)
+             VALUES ($1, $2, $3, TRUE, $4, $4, $4)",
+            uuid,
+            format!("{prefix}{uuid}"),
+            kind,
+            now_ms()
+        )
+        .unwrap();
+    }
+
+    let add_session = async |conn: &mut crate::db::Conn, uuid: &str, device: &str, created_at: i64| {
+        exec!(
+            conn,
+            "INSERT INTO sessions (device_id, token_hash, account_uuid, platform, created_at, last_seen_at, expires_at, signed_in_at)
+             VALUES ($1, $2, $3, 'cli', $4, $4, $5, $4)",
+            device,
+            sha256_hex(token(device).as_bytes()),
+            uuid,
+            created_at,
+            i64::MAX
+        )
+        .unwrap();
+    };
+    let add_settings =
+        async |conn: &mut crate::db::Conn, uuid: &str, voice: &str, revision: i64, updated_at: i64| {
+            exec!(
+                conn,
+                "INSERT INTO settings (account_uuid, voice, revision, updated_at)
+                 VALUES ($1, $2, $3, $4)",
+                uuid,
+                voice,
+                revision,
+                updated_at
+            )
+            .unwrap();
+        };
+
+    // Never chose: settings created right at sign-in.
+    add_session(&mut conn, "si_untouched", "dev_si_untouched", t0).await;
+    add_settings(&mut conn, "si_untouched", "gleam", 1, t0 + 40).await;
+
+    // Never chose, later signed in on a second device too.
+    add_session(&mut conn, "si_multi_sess", "dev_si_m1", t0).await;
+    add_session(&mut conn, "si_multi_sess", "dev_si_m2", t0 + 60_000).await;
+    add_settings(&mut conn, "si_multi_sess", "gleam", 1, t0 + 15).await;
+
+    // Explicitly saved {"voice": "gleam"} later (revision stays 1, updated_at moved).
+    add_session(&mut conn, "si_chose_gleam", "dev_si_gleam", t0).await;
+    add_settings(&mut conn, "si_chose_gleam", "gleam", 1, t0 + 5_000).await;
+
+    // Saved another setting within 1 s of sign-in (revision became 2).
+    add_session(&mut conn, "si_saved_other", "dev_si_other_set", t0).await;
+    add_settings(&mut conn, "si_saved_other", "gleam", 2, t0 + 100).await;
+
+    // Explicitly chose another voice.
+    add_session(&mut conn, "si_chose_other", "dev_si_vesper", t0).await;
+    add_settings(&mut conn, "si_chose_other", "vesper", 2, t0 + 5_000).await;
+
+    // Unclear: no session row at all.
+    add_settings(&mut conn, "si_unclear", "gleam", 1, t0).await;
+
+    // Carbon who never chose: must keep gleam.
+    add_session(&mut conn, "c_untouched", "dev_c_untouched", t0).await;
+    add_settings(&mut conn, "c_untouched", "gleam", 1, t0 + 40).await;
+
+    // Running call for si_untouched: its active rep_voice must stay gleam.
+    exec!(
+        conn,
+        "INSERT INTO calls (ringid, state, created_by, created_at, answered_at)
+         VALUES ('ring_running', 'active', 'si_untouched', $1, $1)",
+        t0
+    )
+    .unwrap();
+    exec!(
+        conn,
+        "INSERT INTO participants (ringid, account_uuid, state, joined_at, rep_status, rep_voice)
+         VALUES ('ring_running', 'si_untouched', 'joined', $1, 'live', 'gleam')",
+        t0
+    )
+    .unwrap();
+    drop(conn);
+
+    // Run migrate on the pre-existing data.
+    stage.app.db.migrate().await.unwrap();
+
+    let mut conn = stage.app.db.conn().await.unwrap();
+    let voice_of = async |conn: &mut crate::db::Conn, uuid: &str| {
+        crate::settings::load(conn, uuid).await.unwrap().settings.voice
+    };
+    assert_eq!(
+        voice_of(&mut conn, "si_untouched").await,
+        ring_proto::DEFAULT_SILICON_VOICE
+    );
+    assert_eq!(
+        voice_of(&mut conn, "si_multi_sess").await,
+        ring_proto::DEFAULT_SILICON_VOICE
+    );
+    assert_eq!(voice_of(&mut conn, "si_chose_gleam").await, "gleam");
+    assert_eq!(voice_of(&mut conn, "si_saved_other").await, "gleam");
+    assert_eq!(voice_of(&mut conn, "si_chose_other").await, "vesper");
+    assert_eq!(voice_of(&mut conn, "si_unclear").await, "gleam");
+    assert_eq!(voice_of(&mut conn, "c_untouched").await, "gleam");
+
+    let running_voice: String = value!(
+        conn,
+        "SELECT rep_voice FROM participants WHERE ringid = 'ring_running' AND account_uuid = 'si_untouched'"
+    )
+    .unwrap();
+    assert_eq!(running_voice, "gleam");
+
+    // Fallback load without a settings row, and ensure_row for new sign-ins.
+    assert_eq!(
+        voice_of(&mut conn, "si_new").await,
+        ring_proto::DEFAULT_SILICON_VOICE
+    );
+    assert_eq!(voice_of(&mut conn, "c_new").await, "gleam");
+    crate::settings::ensure_row(&mut conn, "si_new").await.unwrap();
+    crate::settings::ensure_row(&mut conn, "c_new").await.unwrap();
+    assert_eq!(
+        voice_of(&mut conn, "si_new").await,
+        ring_proto::DEFAULT_SILICON_VOICE
+    );
+    assert_eq!(voice_of(&mut conn, "c_new").await, "gleam");
+    drop(conn);
+
+    // GET /v1/voices reports silicon default for silicons, carbon default for carbons and anon.
+    let voices_default = async |auth_device: Option<&str>| -> String {
+        let mut req = Request::get("/v1/voices");
+        if let Some(dev) = auth_device {
+            req = req.header("authorization", format!("Bearer {}", token(dev)));
+        }
+        let resp = router::build(stage.app.clone())
+            .oneshot(req.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        body["default"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        voices_default(Some("dev_si_untouched")).await,
+        ring_proto::DEFAULT_SILICON_VOICE
+    );
+    assert_eq!(voices_default(Some("dev_c_untouched")).await, "gleam");
+    assert_eq!(voices_default(None).await, "gleam");
+
+    // A migrated silicon who explicitly switches back to gleam keeps gleam across later migrates.
+    let patch_req = Request::patch("/v1/settings")
+        .header("authorization", format!("Bearer {}", token("dev_si_untouched")))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(r#"{"voice":"gleam"}"#))
+        .unwrap();
+    let patch_resp = router::build(stage.app.clone())
+        .oneshot(patch_req)
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+    stage.app.db.migrate().await.unwrap();
+    let mut conn = stage.app.db.conn().await.unwrap();
+    assert_eq!(voice_of(&mut conn, "si_untouched").await, "gleam");
+
+    // Live (old) server compatibility: _sqlx_migrations stays valid for old ready() (>= 2)
+    // and schema columns are unchanged.
+    let max_ver: Option<i64> = value!(
+        conn,
+        "SELECT max(version) FROM _sqlx_migrations WHERE success"
+    )
+    .unwrap();
+    assert!(max_ver.unwrap_or(0) >= 2);
+    drop(conn);
+
+    stage.end().await;
+}

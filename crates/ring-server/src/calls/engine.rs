@@ -265,7 +265,7 @@ async fn start_representatives(
                 voice: p
                     .rep_voice
                     .clone()
-                    .unwrap_or_else(|| ring_proto::DEFAULT_VOICE.into()),
+                    .unwrap_or_else(|| ring_proto::DEFAULT_SILICON_VOICE.into()),
                 context: p.rep_context.clone().unwrap_or_default(),
                 start: p.rep_start.clone(),
                 roster: roster.clone(),

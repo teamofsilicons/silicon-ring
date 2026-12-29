@@ -519,7 +519,7 @@ fn render_all(data: &CallData) -> Call {
             voice: p
                 .rep_voice
                 .clone()
-                .unwrap_or_else(|| ring_proto::DEFAULT_VOICE.to_string()),
+                .unwrap_or_else(|| ring_proto::DEFAULT_SILICON_VOICE.to_string()),
         });
         let media_identity = if account.kind == AccountKind::Silicon {
             p.rep_status
