@@ -31,7 +31,7 @@ pub mod limits {
 
 /// Ringing timeout for every invitation.
 pub const RINGING_SECONDS: u64 = 60;
-/// How long an offer to move a call to another device stands (`POST /calls/{ringid}/handoff`).
+/// How long an offer to move a call to another device stands (`POST /v1/calls/{ringid}/handoff`).
 pub const HANDOFF_OFFER_SECONDS: u64 = 60;
 /// Maximum recorded voicemail length.
 pub const VOICEMAIL_MAX_SECONDS: u64 = 120;
@@ -251,7 +251,7 @@ pub enum PushEnvironment {
     Production,
 }
 
-/// A push registration as sent by a client (`PUT /devices/current`).
+/// A push registration as sent by a client (`PUT /v1/devices/current`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PushRegistration {
     pub kind: PushKind,
@@ -286,7 +286,7 @@ pub struct Device {
     pub push: Vec<PushInfo>,
 }
 
-/// `PUT /devices/current`. All fields optional; `push` replaces this device's tokens.
+/// `PUT /v1/devices/current`. All fields optional; `push` replaces this device's tokens.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,7 +304,7 @@ pub struct DeviceUpdate {
     pub push: Option<Vec<PushRegistration>>,
 }
 
-/// `PATCH /devices/{device_id}`.
+/// `PATCH /v1/devices/{device_id}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DevicePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,7 +327,7 @@ pub struct Me {
     pub device: Device,
 }
 
-/// `DELETE /me`: deletes the caller's Ring account. `confirm` must be `"delete"`.
+/// `DELETE /v1/me`: deletes the caller's Ring account. `confirm` must be `"delete"`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeleteAccount {
     pub confirm: String,
@@ -343,7 +343,7 @@ impl DeleteAccount {
     }
 }
 
-/// `POST /auth/silicon`.
+/// `POST /v1/auth/silicon`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SiliconLogin {
     pub slt: String,
@@ -351,7 +351,7 @@ pub struct SiliconLogin {
     pub label: Option<String>,
 }
 
-/// `POST /auth/carbon`.
+/// `POST /v1/auth/carbon`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CarbonLogin {
     pub code: String,
@@ -435,7 +435,7 @@ pub const SUPPORTS_HEADER: &str = "x-ring-supports";
 pub mod features {
     /// Cameras: `video` on a call, and media grants that may publish one.
     pub const VIDEO: &str = "video";
-    /// `POST` and `DELETE /calls/{ringid}/handoff`, and `handoff` in a media response.
+    /// `POST` and `DELETE /v1/calls/{ringid}/handoff`, and `handoff` in a media response.
     pub const HANDOFF: &str = "handoff";
     /// One device per Interface install (`X-Ring-Device`).
     pub const INTERFACE_DEVICES: &str = "interface_devices";
@@ -450,7 +450,7 @@ pub mod features {
     /// (`X-Ring-Supports: opus_audio`). The others get a WAV made for them, which is some fifty
     /// times larger and takes a moment.
     pub const OPUS_AUDIO: &str = "opus_audio";
-    /// Older recordings are archived, and `POST /calls/{ringid}/recording/restore` brings one
+    /// Older recordings are archived, and `POST /v1/calls/{ringid}/recording/restore` brings one
     /// back.
     pub const RECORDING_ARCHIVE: &str = "recording_archive";
 
@@ -733,7 +733,7 @@ impl ContextMode {
     }
 }
 
-/// `POST /calls`.
+/// `POST /v1/calls`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CreateCall {
     pub to: String,
@@ -757,7 +757,7 @@ pub struct CreatedCall {
     pub media: Option<MediaGrant>,
 }
 
-/// `POST /calls/{ringid}/accept`.
+/// `POST /v1/calls/{ringid}/accept`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcceptCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -772,7 +772,7 @@ pub struct AcceptCall {
     pub approval_id: Option<String>,
 }
 
-/// Response of accept and `POST /calls/{ringid}/media`.
+/// Response of accept and `POST /v1/calls/{ringid}/media`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallWithMedia {
     pub call: Call,
@@ -792,7 +792,7 @@ pub struct HandedOff {
     pub camera: bool,
 }
 
-/// `POST /calls/{ringid}/handoff`: offer the call to another of your devices.
+/// `POST /v1/calls/{ringid}/handoff`: offer the call to another of your devices.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OfferHandoff {
     pub device_id: String,
@@ -814,7 +814,7 @@ pub struct OfferedHandoff {
     pub offer: HandoffOffer,
 }
 
-/// `POST /calls/{ringid}/decline`.
+/// `POST /v1/calls/{ringid}/decline`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeclineCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -825,14 +825,14 @@ pub struct DeclineCall {
     pub give_no_reason: bool,
 }
 
-/// `POST /calls/{ringid}/silence`.
+/// `POST /v1/calls/{ringid}/silence`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SilenceCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invitation_id: Option<String>,
 }
 
-/// `POST /calls/{ringid}/invite`.
+/// `POST /v1/calls/{ringid}/invite`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InviteToCall {
     pub to: String,
@@ -963,7 +963,7 @@ impl MessageKind {
     }
 }
 
-/// `POST /calls/{ringid}/messages`. `delegation_id` is always serialized (JSON `null` when absent).
+/// `POST /v1/calls/{ringid}/messages`. `delegation_id` is always serialized (JSON `null` when absent).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SendMessage {
     pub kind: MessageKind,
@@ -1011,7 +1011,7 @@ pub struct Delegation {
     pub replies: Vec<DelegationReply>,
 }
 
-/// `GET /calls/{ringid}/recording`. An archived recording is still `ready`, without a `url`.
+/// `GET /v1/calls/{ringid}/recording`. An archived recording is still `ready`, without a `url`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recording {
     pub status: RecordingStatus,
@@ -1094,18 +1094,18 @@ pub struct Voicemail {
     pub transcript: Option<String>,
     pub transcript_status: TranscriptStatus,
     pub read: bool,
-    /// Present only on `GET /voicemails/{id}` when the audio is ready.
+    /// Present only on `GET /v1/voicemails/{id}` when the audio is ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_url: Option<String>,
 }
 
-/// `POST /calls/{ringid}/voicemail`.
+/// `POST /v1/calls/{ringid}/voicemail`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LeaveVoicemail {
     pub text: String,
 }
 
-/// `PATCH /voicemails/{id}`.
+/// `PATCH /v1/voicemails/{id}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VoicemailPatch {
     pub read: bool,
@@ -1172,7 +1172,7 @@ pub struct Settings {
     pub revision: u64,
 }
 
-/// `PATCH /settings`: any subset. A greeting set to JSON `null` resets it to the default,
+/// `PATCH /v1/settings`: any subset. A greeting set to JSON `null` resets it to the default,
 /// which is why greetings use `Option<Option<String>>` (absent vs null).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SettingsPatch {
@@ -1240,7 +1240,7 @@ pub enum ContextAction {
     Accept,
 }
 
-/// `POST /context/preview`.
+/// `POST /v1/context/preview`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContextPreviewRequest {
     pub action: ContextAction,
@@ -1278,7 +1278,7 @@ pub struct ContextPreview {
     pub expires_at: Time,
 }
 
-/// `POST /context/approvals`.
+/// `POST /v1/context/approvals`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApproveContext {
     pub preparation_id: String,
@@ -1325,7 +1325,7 @@ pub struct SetNotifications {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Realtime events (`GET /ws`)
+// Realtime events (`GET /v1/ws`)
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1350,7 +1350,7 @@ impl RingingStoppedReason {
     }
 }
 
-/// A server frame on `/ws`: `{"type": "...", "at": "...", "data": {...}}`.
+/// A server frame on `/v1/ws`: `{"type": "...", "at": "...", "data": {...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventFrame {
     #[serde(flatten)]
@@ -1389,7 +1389,7 @@ pub enum Event {
         device: Option<DeviceRef>,
     },
     /// One of the account's devices offered the call to another (`offer.to`), which can take it
-    /// with `POST /calls/{ringid}/media`.
+    /// with `POST /v1/calls/{ringid}/media`.
     #[serde(rename = "call.handoff_offered")]
     CallHandoffOffered { call: Call, offer: HandoffOffer },
     /// The offer was turned down or taken back; `by` is the device that did.
@@ -1470,7 +1470,7 @@ impl Event {
     }
 }
 
-/// A client frame on `/ws`.
+/// A client frame on `/v1/ws`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientFrame {

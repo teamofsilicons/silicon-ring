@@ -34,13 +34,13 @@ page, so changing one needs no new build, and hands them to the browser in `<met
 |---|---|---|
 | `SILICON_RING_BACKEND_URL` | `https://backend.ring.teamofsilicons.com`; `http://localhost:8765` in development | Ring's server |
 | `SILICON_RING_URL` | `https://ring.teamofsilicons.com`; `http://localhost:1420` in development | this site |
-| `SILICON_ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Accounts' pages, until `/meta` names them |
+| `SILICON_ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Accounts' pages, until `/v1/meta` names them |
 | `RING_LIVEKIT_PUBLIC_URL` | Ring's server | where calls connect, when that is another address |
 | `RING_MEDIA_ORIGINS` | Ring's S3 bucket | where recordings and voicemails play from, space-separated |
 
 The browser calls Ring's server itself, for the API, the realtime socket and the audio and video of a call. Nothing
-of that passes through the site. Sign-in opens `/auth/web/start` on the server, Accounts returns to
-`/auth/web/callback` there, and the session is an HttpOnly `ring_session` cookie that only the server's address gets.
+of that passes through the site. Sign-in opens `/v1/auth/web/start` on the server, Accounts returns to
+`/v1/auth/web/callback` there, and the session is an HttpOnly `ring_session` cookie that only the server's address gets.
 The two addresses are one site (`teamofsilicons.com`), so the browser sends that cookie with calls from these pages;
 the server accepts them from exactly `SILICON_RING_URL`. A copy of Ring therefore needs its site and its server under one
 domain, such as `ring.example.com` and `backend.ring.example.com`.
@@ -49,7 +49,7 @@ domain, such as `ring.example.com` and `backend.ring.example.com`.
 
 Run a local ring-server with `SILICON_RING_BACKEND_URL=http://localhost:8765` and `SILICON_RING_URL=http://localhost:1420`,
 and LiveKit (see `secrets/dev.env`), then open `http://localhost:1420`. Accounts must allow the return address
-`http://localhost:8765/auth/web/callback`.
+`http://localhost:8765/v1/auth/web/callback`.
 
 ## Production
 
@@ -69,9 +69,9 @@ headers.
 | `app/` | routes (`/`, `/voicemail`, `/settings`, `/call`, `/history`, and the public `/docs`, `/privacy`, `/support`), the root layout, `tokens.css` (the product theme) and the fonts |
 | `content/` | the privacy policy and support text, rendered at `/privacy` and `/support` at build time |
 | `lib/addresses.ts`, `proxy.ts` | every address the site uses, and the Content-Security-Policy that allows them |
-| `lib/api.ts` | REST client: `` on Ring's server, cookies, `X-Ring-Client: web` on every mutation, typed `ApiError` |
-| `lib/realtime.ts` | the `/ws` socket with jittered reconnect, 25 s pings and a dead-socket check |
-| `lib/store.ts` | session, live calls, transcripts, offers to move a call between devices, and the one call this tab carries audio (and video) for; reconciles with `GET /calls?state=ringing,active,voicemail` on every (re)connect |
+| `lib/api.ts` | REST client: `/v1` on Ring's server, cookies, `X-Ring-Client: web` on every mutation, typed `ApiError` |
+| `lib/realtime.ts` | the `/v1/ws` socket with jittered reconnect, 25 s pings and a dead-socket check |
+| `lib/store.ts` | session, live calls, transcripts, offers to move a call between devices, and the one call this tab carries audio (and video) for; reconciles with `GET /v1/calls?state=ringing,active,voicemail` on every (re)connect |
 | `lib/media.ts` | LiveKit room per call: one microphone track, at most one camera track (VP8, simulcast, 720p at 30 fps), every remote audio track, active speakers and cameras by identity |
 | `components/ring/video-stage.tsx` | the call screen while any camera is on: tiles, your own mirrored view, captions. With every camera off the screen is the audio one |
 | `components/ring/move-call.tsx` | Move call (asks another of your devices to take the call) and the card that offers one here. `/call?id=…&action=take` takes a call from a notification |
@@ -84,7 +84,7 @@ headers.
 ## Addresses and data
 
 Every address is in `lib/addresses.ts`, read from the site's environment when a page is served. The browser calls
-ring-server at its own address (`lib/api.ts`); this site answers no ``.
+ring-server at its own address (`lib/api.ts`); this site answers no `/v1`.
 
 - The session is an HttpOnly cookie, so no code on the page can read it.
 - `localStorage` keeps only the theme, the answer to the recording notice and a dismissed prompt.

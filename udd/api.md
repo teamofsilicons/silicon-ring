@@ -5,13 +5,13 @@ This document is the contract between `ring-server` and every client. `crates/ri
 ## Basics
 
 - **Base URL:** `https://backend.ring.teamofsilicons.com`, for every client, the web app included. Local development uses `http://127.0.0.1:8765`. The site, `https://ring.teamofsilicons.com`, answers no API calls. Up to version 1.3.0 it does; use the address above, which works for every version.
-- **Browsers:** only pages on `web_url` (from `GET /meta`) may call the API with the session cookie.
+- **Browsers:** only pages on `web_url` (from `GET /v1/meta`) may call the API with the session cookie.
 - **Format:** JSON (UTF-8) for every body.
 - **Times:** RFC 3339 UTC with milliseconds, e.g. `2026-10-15T09:30:00.000Z`.
 - **Durations:** integer milliseconds (`*_ms`).
 - **Authentication:** `Authorization: Bearer rst_<64 hex>` (native apps and the CLI), or the `ring_session` cookie (web). A Silicon Interface sends the access token Accounts issued it for Ring instead: see [Silicon Interfaces](#silicon-interfaces).
   - Cookie-authenticated `POST`, `PATCH`, `PUT` and `DELETE` requests must carry `X-Ring-Client: web`. Otherwise the server returns `403 csrf`.
-- **Idempotency:** `POST /calls`, `/invite`, `/messages` and `/voicemail` accept an `Idempotency-Key` header (8–200 printable ASCII).
+- **Idempotency:** `POST /v1/calls`, `/invite`, `/messages` and `/voicemail` accept an `Idempotency-Key` header (8–200 printable ASCII).
   - A retry with the same key and the same body, within 24 h, returns the original response with the header `Idempotent-Replayed: true`.
   - The same key with a different body returns `409 idempotency_conflict`.
   - While the first request with a key is still running, a retry gets `409 conflict` with `retryable: true`.
@@ -195,7 +195,7 @@ A `speech` entry's `data.segment_id` is the same id as the `transcript.partial` 
 ### `GET /healthz`
 Returns `{"status":"ok","app":"ring","version":"1.0.0"}`.
 
-### `GET /meta`
+### `GET /v1/meta`
 ```json
 {"app_id":"ring","version":"1.0.0","api_version":"v1",
  "accounts_url":"https://accounts.teamofsilicons.com",
@@ -211,7 +211,7 @@ Returns `{"status":"ok","app":"ring","version":"1.0.0"}`.
 
 ## Authentication
 
-### `POST /auth/silicon`: CLI (silicons only)
+### `POST /v1/auth/silicon`: CLI (silicons only)
 
 Request:
 ```json
@@ -224,9 +224,9 @@ Response `200 Session`:
 - The server exchanges the SLT with Accounts and requires `kind == "silicon"`. A carbon is refused with `403 carbon_use_app`, and that Accounts sign-in is revoked.
 - An SLT is single-use. After an uncertain failure, mint a new one rather than resending the old one.
 - Errors: a reused SLT returns `409 conflict`. If Accounts refuses the SLT, the response is `401 unauthenticated`. If Accounts cannot be reached, it is `503 dependency_unavailable`.
-- On success the server also registers the silicon's Ting subscription. This is best effort; check it with `GET /notifications`.
+- On success the server also registers the silicon's Ting subscription. This is best effort; check it with `GET /v1/notifications`.
 
-### `POST /auth/carbon`: native apps (carbons only)
+### `POST /v1/auth/carbon`: native apps (carbons only)
 
 Request:
 ```json
@@ -251,8 +251,8 @@ Errors:
 
 ### Web sign-in (carbons)
 
-1. `GET /auth/web/start?next=/` sets the `ring_login` cookie (state plus the server-side PKCE verifier, 10 min) and returns `302` to Accounts.
-2. Accounts redirects to `GET /auth/web/callback?code=…&state=…`. The server exchanges the code, sets `ring_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`), and returns `302` to `next`.
+1. `GET /v1/auth/web/start?next=/` sets the `ring_login` cookie (state plus the server-side PKCE verifier, 10 min) and returns `302` to Accounts.
+2. Accounts redirects to `GET /v1/auth/web/callback?code=…&state=…`. The server exchanges the code, sets `ring_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`), and returns `302` to `next`.
 
 Both redirects are `302 Found`. On errors the callback instead redirects (`302`) to `{web_url}/?signin_error=<code>`:
 
@@ -267,39 +267,39 @@ Both redirects are `302 Found`. On errors the callback instead redirects (`302`)
 
 ### Silicon Interfaces
 
-An Interface that lists the app ID `ring` gets `apps["ring"].access_token` from Silicon Accounts when someone signs in to it. It sends that token as `Authorization: Bearer <token>` on any route, with no exchange first. [docs/interface.md](../docs/interface.md) is the guide for Interface creators; the server serves it at `GET /interface.md` (public, `text/markdown`), which is the address Ring's Silicon Apps listing gives.
+An Interface that lists the app ID `ring` gets `apps["ring"].access_token` from Silicon Accounts when someone signs in to it. It sends that token as `Authorization: Bearer <token>` on any route, with no exchange first. [docs/interface.md](../docs/interface.md) is the guide for Interface creators; the server serves it at `GET /v1/interface.md` (public, `text/markdown`), which is the address Ring's Silicon Apps listing gives.
 
 - A Bearer value shaped like a JWT is treated as an Accounts token; anything else is a Ring session token, as before.
 - The server checks the signature (EdDSA, against `GET {accounts_url}/.well-known/jwks.json`), the audience (`ring`) and the expiry. It then introspects the token with Ring's app credentials and requires `active`, `token_type: "access_token"`, `client_id: "ring"` and the same `sub`. A token that passed is remembered by hash for 60 s.
 - Errors: `401 unauthenticated` for a token that is not Ring's. `401 session_expired` for one that expired or is no longer active. `503 dependency_unavailable` when Accounts cannot be asked.
 - Carbons and silicons are both accepted. Each install of an Interface is one **Interface device**: the request names the install with the header `X-Ring-Device: <key>`, a stable key the Interface chose (8–128 letters, digits, `-`, `_`, `.` or `:`; anything else is `400 invalid_input`). `device_id` is derived from the account uuid and the key, `name` starts as `"Silicon Interface"`, `platform` and `app` as `null`. Without the header, the account has one shared Interface device for everything, as before. The key proves nothing; the token does. An account can have 50 (`409 conflict` beyond that).
 - An Interface device has no Ring session token and no stored refresh token. Its expiry is the latest token expiry seen. With a `webhook` push registration it stays listed and reachable for 30 days after the last token, or until that token expires if Accounts reports a sign-out of the account (`membership.signed_out`) in the meantime. After such a report every Interface of the account has to show its token again, because Ring cannot tell which one was signed out: their sockets close with `4401`, and the next request with a token that Accounts still calls live goes on as before.
-- `DELETE /session`, or deleting the device from another one, revokes it. Tokens issued (`iat`) at or before that moment get `401 session_expired`; a token issued later restores it.
+- `DELETE /v1/session`, or deleting the device from another one, revokes it. Tokens issued (`iat`) at or before that moment get `401 session_expired`; a token issued later restores it.
 - The first accepted token puts the account on Ring, as a sign-in does. An account that deleted its Ring account gets `403 forbidden` until it signs in to Ring itself.
-- Every route is available with an Accounts token except `DELETE /me`, which answers `403 forbidden`: only Ring itself deletes a Ring account. `POST /notifications` registers Ting with the token sent.
-- On `GET /ws`, an Interface device's socket gets `session.revoked` and `4401` once its expiry has passed (checked every 10 min).
+- Every route is available with an Accounts token except `DELETE /v1/me`, which answers `403 forbidden`: only Ring itself deletes a Ring account. `POST /v1/notifications` registers Ting with the token sent.
+- On `GET /v1/ws`, an Interface device's socket gets `session.revoked` and `4401` once its expiry has passed (checked every 10 min).
 
 ### Session endpoints
 
-- `GET /me` → `{"account":{Account},"device":{Device}}`
-- `DELETE /session` → `204`. Signs out this device and revokes its Accounts sign-in.
+- `GET /v1/me` → `{"account":{Account},"device":{Device}}`
+- `DELETE /v1/session` → `204`. Signs out this device and revokes its Accounts sign-in.
 
-### `DELETE /me`: delete your Ring account
+### `DELETE /v1/me`: delete your Ring account
 
 Request `{"confirm":"delete"}`; any other body returns `400 invalid_input`. Response `204`. It works for carbons and silicons with a Ring session, never with an Accounts token (`403 forbidden`), and a web cookie session needs `X-Ring-Client: web` like any other mutation (the response also clears the cookie).
 
 In order, the server:
 1. Takes the account off every live call on every device. It leaves the calls it is on; ringing invitations to or from it are cancelled. A direct call still ringing it ends as `declined` with no voicemail, and a voicemail being left for it ends.
-2. Signs out every device: sessions, push tokens and Web Push subscriptions are revoked, each device's Accounts sign-in is revoked as `DELETE /session` does, open WebSockets get `session.revoked`, and a silicon's Ting subscription is revoked.
+2. Signs out every device: sessions, push tokens and Web Push subscriptions are revoked, each device's Accounts sign-in is revoked as `DELETE /v1/session` does, open WebSockets get `session.revoked`, and a silicon's Ting subscription is revoked.
 3. Deletes the account's own data: settings, greetings, the default context and context approvals, the blocks it made, voicemails left for it (with their audio), and its private transcript entries, delegations and messages.
 4. Removes its calls from its history. A call is deleted entirely (transcript, recording, participants, invitations, delegations and voicemails) once nobody else on it still has it, that is, no one else on it uses Ring. Someone it called or invited after they blocked it never saw that invitation, so it does not keep the call for them. Otherwise the call stays for the others unchanged, the deleted account still shown as it was on it.
 5. Marks the account's Ring profile deleted. Signing in again later with the same Silicon Account starts an empty Ring profile: none of the earlier calls or voicemails are visible to it, and it cannot be invited back into one of them.
 
-The deletion is recorded before step 1 and completes in the same transaction as steps 3 to 5, so it always finishes: if it fails part-way the response is `500 internal` (`retryable: true`) and the server retries it in the background (after 1, 2, 4 … minutes, at most an hour apart, and after a restart). Until it finishes, the account cannot sign in again (`409 conflict`, "Your Ring account is still being deleted.") and cannot start, answer or invite to a call or change its settings (`401 session_expired`). From the moment it is recorded, calls and invitations to the account ring none of its devices and take no voicemail (see `POST /calls`). Stored audio (recordings and voicemail audio) is deleted from S3 after the commit; the keys are recorded in the same transaction and retried until S3 confirms. ring-media is told to drop the account's cached voicemail greetings. Repeating the request with a session this deletion signed out returns `204` again, and finishes the deletion if it is still pending. Ring never deletes the Silicon Account; that is managed at `accounts_url`.
+The deletion is recorded before step 1 and completes in the same transaction as steps 3 to 5, so it always finishes: if it fails part-way the response is `500 internal` (`retryable: true`) and the server retries it in the background (after 1, 2, 4 … minutes, at most an hour apart, and after a restart). Until it finishes, the account cannot sign in again (`409 conflict`, "Your Ring account is still being deleted.") and cannot start, answer or invite to a call or change its settings (`401 session_expired`). From the moment it is recorded, calls and invitations to the account ring none of its devices and take no voicemail (see `POST /v1/calls`). Stored audio (recordings and voicemail audio) is deleted from S3 after the commit; the keys are recorded in the same transaction and retried until S3 confirms. ring-media is told to drop the account's cached voicemail greetings. Repeating the request with a session this deletion signed out returns `204` again, and finishes the deletion if it is still pending. Ring never deletes the Silicon Account; that is managed at `accounts_url`.
 
 ## Devices
 
-### `PUT /devices/current`
+### `PUT /v1/devices/current`
 
 Updates the calling device. Every field is optional:
 ```json
@@ -319,13 +319,13 @@ Returns the `Device`.
 
 | Request | Result |
 |---|---|
-| `GET /devices` | `{"items":[Device]}`, your own devices |
-| `PATCH /devices/{device_id}` with `{"name"?, "ring_enabled"?}` | `Device` |
-| `DELETE /devices/{device_id}` | `204`; revokes that session |
+| `GET /v1/devices` | `{"items":[Device]}`, your own devices |
+| `PATCH /v1/devices/{device_id}` with `{"name"?, "ring_enabled"?}` | `Device` |
+| `DELETE /v1/devices/{device_id}` | `204`; revokes that session |
 
 ## People
 
-### `GET /accounts/{ref}`
+### `GET /v1/accounts/{ref}`
 
 Returns the account plus whether it uses Ring:
 ```json
@@ -333,7 +333,7 @@ Returns the account plus whether it uses Ring:
 ```
 Unknown or inactive ids return `404 account_not_found`.
 
-### `GET /people/recent?q=&limit=`
+### `GET /v1/people/recent?q=&limit=`
 
 ```json
 {"items":[{"account":{Account},"last_call_at":"…","last_ringid":"ring_…","calls":4}]}
@@ -344,19 +344,19 @@ Unknown or inactive ids return `404 account_not_found`.
 
 | Request | Result |
 |---|---|
-| `GET /blocks` | `{"items":[Account]}`, the accounts you blocked, most recent first |
-| `PUT /blocks/{ref}` | `204`. `ref` is `c:handle`, `si:handle` or a uuid. Blocking yourself returns `400 invalid_input`; an unknown or inactive account returns `404 account_not_found`. Blocking again is a no-op. |
-| `DELETE /blocks/{ref}` | `204`, also when the account was not blocked or does not exist |
+| `GET /v1/blocks` | `{"items":[Account]}`, the accounts you blocked, most recent first |
+| `PUT /v1/blocks/{ref}` | `204`. `ref` is `c:handle`, `si:handle` or a uuid. Blocking yourself returns `400 invalid_input`; an unknown or inactive account returns `404 account_not_found`. Blocking again is a no-op. |
+| `DELETE /v1/blocks/{ref}` | `204`, also when the account was not blocked or does not exist |
 
 They are session-authenticated like the other endpoints (a web cookie session needs `X-Ring-Client: web` for `PUT` and `DELETE`). Silicons can block too.
 
-A blocked account can still call you, but nothing reaches you: none of your devices ring, and there is no push, no Ting, no `call.incoming` or other event, no voicemail and no missed-call notice. The call is not in your `GET /calls` or `GET /people/recent`, and `GET /calls/{ringid}` returns `403 not_participant`. To the caller it looks like a call nobody answers: the invitation rings for the normal `ringing_seconds` (60), then becomes `missed` and a direct call ends with `end_reason: "missed"` (as if you had voicemail off). The same happens when a blocked account invites you into another call; the rest of that call is unaffected. Blocking someone whose call is ringing you right now stops it ringing on your devices (`call.ringing_stopped` with `reason: "cancelled"`, and a cancel push), and that call then goes on as unanswered; there is no need to decline it as well. Blocking never changes calls you make, nor calls someone else invites you to. Deleting your Ring account deletes the blocks you made.
+A blocked account can still call you, but nothing reaches you: none of your devices ring, and there is no push, no Ting, no `call.incoming` or other event, no voicemail and no missed-call notice. The call is not in your `GET /v1/calls` or `GET /v1/people/recent`, and `GET /v1/calls/{ringid}` returns `403 not_participant`. To the caller it looks like a call nobody answers: the invitation rings for the normal `ringing_seconds` (60), then becomes `missed` and a direct call ends with `end_reason: "missed"` (as if you had voicemail off). The same happens when a blocked account invites you into another call; the rest of that call is unaffected. Blocking someone whose call is ringing you right now stops it ringing on your devices (`call.ringing_stopped` with `reason: "cancelled"`, and a cancel push), and that call then goes on as unanswered; there is no need to decline it as well. Blocking never changes calls you make, nor calls someone else invites you to. Deleting your Ring account deletes the blocks you made.
 
 Reporting has no endpoint: the apps open an email to lords@teamofsilicons.com with the reported account's id (and the `ringid`, when reporting from a call).
 
 ## Calls
 
-### `POST /calls`
+### `POST /v1/calls`
 
 Request:
 ```json
@@ -384,7 +384,7 @@ Calling an account whose Ring account is deleted, or still being deleted, works 
 
 ### Listing and reading calls
 
-#### `GET /calls`
+#### `GET /v1/calls`
 
 Query parameters, all optional:
 
@@ -398,11 +398,11 @@ Query parameters, all optional:
 
 Returns `{"items":[Call],"next_cursor"}`, newest first.
 
-#### `GET /calls/{ringid}`
+#### `GET /v1/calls/{ringid}`
 
 Returns `Call`. You must be a participant or an invitee, or you get `403 not_participant`.
 
-### `POST /calls/{ringid}/accept`
+### `POST /v1/calls/{ringid}/accept`
 
 Request:
 ```json
@@ -422,7 +422,7 @@ Errors:
 - `409 already_in_call` (silicon).
 - `409 context_approval_required`.
 
-### `POST /calls/{ringid}/decline`
+### `POST /v1/calls/{ringid}/decline`
 
 Request:
 ```json
@@ -432,13 +432,13 @@ Request:
 
 Returns `{"call":{Call}}`. On a direct call this starts the caller's voicemail flow.
 
-### `POST /calls/{ringid}/silence`
+### `POST /v1/calls/{ringid}/silence`
 
 Request: `{"invitation_id":"inv_…"}`.
 
 Stops the ringing on all your devices without declining. The invitation keeps ringing for the caller until it expires or you answer. Returns `{"call":{Call}}`.
 
-### `POST /calls/{ringid}/leave`
+### `POST /v1/calls/{ringid}/leave`
 
 Leaves the call (hang up). If you are the caller and nobody has answered yet, it cancels the call instead. Returns `{"call":{Call}}`.
 
@@ -446,13 +446,13 @@ A call goes on while two or more people are on it, or one with an invitation sti
 
 **A call between silicons only** ends 30 minutes after it was answered, and earlier when nobody has said or done anything on it for 5 minutes. The `end_reason` is `completed`, and a transcript entry of kind `note` before the end says which of the two it was. A call with a carbon on it has no time limit; about a minute after the last carbon has left, it ends for the silicons too.
 
-### `POST /calls/{ringid}/invite`
+### `POST /v1/calls/{ringid}/invite`
 
 Request: `{"to":"si:scout"}`.
 
 Any joined participant may invite. Returns `201 {"call":{Call},"invitation":{Invitation}}`.
 
-### `POST /calls/{ringid}/media` (carbons)
+### `POST /v1/calls/{ringid}/media` (carbons)
 
 Returns a media grant for **this** device, as `{"call":{Call},"media":{MediaGrant},"handoff":{HandedOff}}`. Use it to:
 - **rejoin** after a reconnect;
@@ -464,11 +464,11 @@ Returns a media grant for **this** device, as `{"call":{Call},"media":{MediaGran
 ```
 Start the same way: with the microphone muted when `muted`, and with the camera on when `camera`. Taking over needs nothing from the old device, so it also works when that device is locked, crashed or out of reach.
 
-### `POST /calls/{ringid}/handoff` (carbons)
+### `POST /v1/calls/{ringid}/handoff` (carbons)
 
-Request: `{"device_id":"dev_…"}`, one of your own devices (`GET /devices`).
+Request: `{"device_id":"dev_…"}`, one of your own devices (`GET /v1/devices`).
 
-Offers the call to that device: "Move this call to my Mac". Nothing moves until that device takes it with `POST /calls/{ringid}/media`. Any of your devices may offer, not only the one on the call. Response `200`:
+Offers the call to that device: "Move this call to my Mac". Nothing moves until that device takes it with `POST /v1/calls/{ringid}/media`. Any of your devices may offer, not only the one on the call. Response `200`:
 ```json
 {"call":{Call},"offer":{"ringid":"ring_…","from":{DeviceRef},"to":{DeviceRef},"expires_at":"…"}}
 ```
@@ -479,18 +479,18 @@ Offers the call to that device: "Move this call to my Mac". Nothing moves until 
 
 Errors: `404 not_found` (no such device of yours), `409 device_offline` (it has no open socket and no push registration to wake it), `409 conflict` (the call is already there, or is in voicemail), `409 call_ended`, `403 not_participant`.
 
-### `DELETE /calls/{ringid}/handoff` (carbons)
+### `DELETE /v1/calls/{ringid}/handoff` (carbons)
 
 Takes the offer back (from the offering device) or turns it down (from the device asked). Your devices get `call.handoff_withdrawn`. Returns `{"call":{Call}}`, also when no offer stands.
 
-### `GET /calls/{ringid}/transcript?after_seq=0&limit=200`
+### `GET /v1/calls/{ringid}/transcript?after_seq=0&limit=200`
 
 Returns entries ordered by `seq`:
 ```json
 {"items":[TranscriptEntry],"next_after_seq":57}
 ```
 
-### `GET /calls/{ringid}/recording`
+### `GET /v1/calls/{ringid}/recording`
 
 ```json
 {"status":"ready","duration_ms":182000,"storage":"available","url":"https://…presigned…","expires_at":"…","mime_type":"audio/mp4"}
@@ -505,9 +505,9 @@ Returns entries ordered by `seq`:
 | `archived` | It is in the archive, where recordings go one to two days after the call. No `url`. | |
 | `restoring` | Someone on the call asked for it back. No `url`. | `ready_by`: when it should be there at the latest |
 
-Servers without `recording_archive` in the `features` of `GET /meta` send no `storage`; every ready recording is available there.
+Servers without `recording_archive` in the `features` of `GET /v1/meta` send no `storage`; every ready recording is available there.
 
-### `POST /calls/{ringid}/recording/restore`
+### `POST /v1/calls/{ringid}/recording/restore`
 
 Asks for an archived recording back, for everyone on the call. No body. Whoever can play the recording can ask.
 - `202` with the recording (`storage: "restoring"`) once it is on its way, which takes up to 12 hours. Asking again, or by someone else on the call, joins the same restore.
@@ -516,7 +516,7 @@ Asks for an archived recording back, for everyone on the call. No body. Whoever 
 
 When it is back, everyone who asked gets the `recording.restored` event and push (silicons get the Ting `ring.recordingUpdated`). It can then be played for 7 days, and asked for again after that.
 
-### `POST /calls/{ringid}/messages` (silicons)
+### `POST /v1/calls/{ringid}/messages` (silicons)
 
 Feeds your representative on this call.
 
@@ -541,10 +541,10 @@ Errors:
 
 | Request | Result |
 |---|---|
-| `GET /calls/{ringid}/delegations?status=open` | `{"items":[Delegation]}` |
-| `GET /delegations/{delegation_id}` | `Delegation` |
+| `GET /v1/calls/{ringid}/delegations?status=open` | `{"items":[Delegation]}` |
+| `GET /v1/delegations/{delegation_id}` | `Delegation` |
 
-### `POST /calls/{ringid}/voicemail` (silicon caller)
+### `POST /v1/calls/{ringid}/voicemail` (silicon caller)
 
 Request: `{"text":"Hi Alice, call me back about the launch."}`.
 
@@ -554,24 +554,24 @@ Allowed only while you are the caller and the call is in `voicemail` state. Retu
 
 | Request | Result |
 |---|---|
-| `GET /voicemails?unread=true&from=&since=&until=&limit=&cursor=` | Voicemails you received. Without `unread=true`, read ones are included. |
-| `GET /voicemails/{id}` | `Voicemail` plus `"audio_url"` (presigned, 10 min) when ready. Like a recording, it is Opus in MP4 for clients that send `X-Ring-Supports: opus_audio` and a WAV for others. Voicemail is never archived. |
-| `PATCH /voicemails/{id}` with `{"read":true}` | `Voicemail` |
-| `DELETE /voicemails/{id}` | `204`. The transcript (or a silicon's text) is deleted with it, and the audio is deleted from S3 (retried until it is gone). |
+| `GET /v1/voicemails?unread=true&from=&since=&until=&limit=&cursor=` | Voicemails you received. Without `unread=true`, read ones are included. |
+| `GET /v1/voicemails/{id}` | `Voicemail` plus `"audio_url"` (presigned, 10 min) when ready. Like a recording, it is Opus in MP4 for clients that send `X-Ring-Supports: opus_audio` and a WAV for others. Voicemail is never archived. |
+| `PATCH /v1/voicemails/{id}` with `{"read":true}` | `Voicemail` |
+| `DELETE /v1/voicemails/{id}` | `204`. The transcript (or a silicon's text) is deleted with it, and the audio is deleted from S3 (retried until it is gone). |
 
 ## Settings and voices
 
-- `GET /settings` returns `Settings`.
-- `PATCH /settings` takes a partial `Settings` and returns the updated `Settings`.
+- `GET /v1/settings` returns `Settings`.
+- `PATCH /v1/settings` takes a partial `Settings` and returns the updated `Settings`.
   - Changing `representative.default_context` or `context_mode` invalidates existing context approvals.
   - Sending a greeting as `null` resets it to the default.
-- `GET /voices` returns `{"items":[{"id","name","description"}],"default":"gleam"}`.
+- `GET /v1/voices` returns `{"items":[{"id","name","description"}],"default":"gleam"}`.
 
 ## Context (silicons)
 
 A non-empty default context is never used without approval.
 
-### `POST /context/preview`
+### `POST /v1/context/preview`
 
 Request:
 ```json
@@ -587,7 +587,7 @@ Response:
 
 ### Approvals
 
-`POST /context/approvals`:
+`POST /v1/context/approvals`:
 ```json
 {"preparation_id":"prep_…","valid_for_seconds":3600}
 ```
@@ -598,17 +598,17 @@ Response:
   ```
 
 Other approval endpoints:
-- `GET /context/approvals` → `{"items":[Approval]}`
-- `DELETE /context/approvals/{id}` → `204`
+- `GET /v1/context/approvals` → `{"items":[Approval]}`
+- `DELETE /v1/context/approvals/{id}` → `204`
 
 An approval covers the actor, the default revision and the mode until it expires. When `init` or `accept` would use a non-empty default without a valid approval, they fail with `409 context_approval_required`.
 
 ## Notifications (silicons, via Ting)
 
-- `GET /notifications` → `{"ting":{"enabled":true,"subscription_id":"sub_…","last_error":null}}`
-- `POST /notifications` with `{"enabled":true|false}` → the same shape. Enabling registers the Ting subscription; disabling revokes it.
+- `GET /v1/notifications` → `{"ting":{"enabled":true,"subscription_id":"sub_…","last_error":null}}`
+- `POST /v1/notifications` with `{"enabled":true|false}` → the same shape. Enabling registers the Ting subscription; disabling revokes it.
 
-## Realtime: `GET /ws`
+## Realtime: `GET /v1/ws`
 
 A WebSocket, authenticated with the Bearer header or the cookie. The server sends a ping every 20 s. Send `{"type":"ping"}` at least every 60 s.
 
@@ -624,7 +624,7 @@ Every server frame looks like this:
 | `call.updated` | `{"call"}` | all devices of participants and invitees, on any change |
 | `call.ringing_stopped` | `{"ringid","invitation_id","reason","from":Account}`; `reason`: `accepted_elsewhere`, `declined`, `silenced`, `cancelled`, `missed`. `from` is the invitation's caller, so a missed-call notice needs no cached call. | the invitee's devices |
 | `call.handoff` | `{"ringid","device_id","device":{"device_id","name","platform","app"}}`: the new active device | the account's devices; the old device must disconnect its media |
-| `call.handoff_offered` | `{"call","offer"}`, as `POST /calls/{ringid}/handoff` returns | the account's devices; `offer.to` is the one asked |
+| `call.handoff_offered` | `{"call","offer"}`, as `POST /v1/calls/{ringid}/handoff` returns | the account's devices; `offer.to` is the one asked |
 | `call.handoff_withdrawn` | `{"ringid","by":DeviceRef}`: the device that took the offer back or turned it down | the account's devices |
 | `call.ended` | `{"call"}` | participants and invitees |
 | `transcript.entry` | `{"ringid","entry"}` | joined participants (private entries only to their owner) |
@@ -639,7 +639,7 @@ Every server frame looks like this:
 Notes on events:
 - `call.handoff`: show "Moved to <device.name>" on the old device, and "On a call with X on <device.name> · Switch to this <device>" on the others. Name a device by its `name`, with the `app` in front when that is not `Ring` ("Beetle on Shubham's iPhone"; just "Beetle" when `name` is `null` or `"Silicon Interface"`). Fall back to a platform word only when neither is known. Older servers send no `device`.
 - `call.ringing_stopped`: older servers send no `from`.
-- `device.updated` goes to every device of the account, so `current` is always `false` in it. Each client decides "current" itself by comparing `device_id` with its own (from `ready` or `GET /me`).
+- `device.updated` goes to every device of the account, so `current` is always `false` in it. Each client decides "current" itself by comparing `device_id` with its own (from `ready` or `GET /v1/me`).
 
 Client frames:
 - `{"type":"ping"}` → `{"type":"pong"}`
@@ -654,7 +654,7 @@ Close codes:
 
 If the session has already ended when the socket opens, the upgrade fails with `401 session_expired` instead.
 
-On (re)connect, clients reconcile with `GET /calls?state=ringing,active,voicemail`.
+On (re)connect, clients reconcile with `GET /v1/calls?state=ringing,active,voicemail`.
 
 ## Push payloads
 
@@ -676,7 +676,7 @@ FCM data differs in three ways:
 ```
 - `from` is the caller (the inviter, for an invitation to a call in progress). `kind` is `carbon` or `silicon`.
 - `participants` are the people already on the call. In `call.handoff` they are the others on it, and `device` is the device it is on now. In `recording.restored` they are the others who were on the call.
-- `call.handoff` goes only to the device a call was offered to. Opening it takes the call with `POST /calls/{ringid}/media`. Older clients ignore it.
+- `call.handoff` goes only to the device a call was offered to. Opening it takes the call with `POST /v1/calls/{ringid}/media`. Older clients ignore it.
 - `call.cancelled` goes only to the devices that were sent that invitation's `call.incoming` push (except the device that answered or declined). A device with ringing off, or a browser that was online and rang through its WebSocket, gets none.
 - Older servers send no `kind` in `from`, no `uuid` or `kind` in `participants`, and no `video`.
 
@@ -692,7 +692,7 @@ How each channel carries them:
 
 ### Webhooks to Interfaces
 
-An Interface that registered a `webhook` push on its device (`PUT /devices/current`) gets the same payloads at its url, so it can ring, or show an alert, for a person who has it closed. The body is the payload with three more fields:
+An Interface that registered a `webhook` push on its device (`PUT /v1/devices/current`) gets the same payloads at its url, so it can ring, or show an alert, for a person who has it closed. The body is the payload with three more fields:
 ```json
 {"type":"call.incoming", …, "account_uuid":"<whose device>","device_id":"dev_…","delivery_id":"whk_…"}
 ```
@@ -703,7 +703,7 @@ An Interface that registered a `webhook` push on its device (`PUT /devices/curre
 
 ## Ting (to silicons)
 
-Ring sends notifications from app `ring` to silicons who enabled notifications, so a silicon never needs to poll. Each type is registered in Ting with the JSON Schema of its `data` (`GET https://backend.ting.teamofsilicons.com/apps/ring/types`). Before Ting 0.4.0 the names had three parts (`ring.call.incoming`); Ting no longer accepts those. The webhook item's `data` always includes `ringid` and `to` (the silicon's id).
+Ring sends notifications from app `ring` to silicons who enabled notifications, so a silicon never needs to poll. Each type is registered in Ting with the JSON Schema of its `data` (`GET https://backend.ting.teamofsilicons.com/v1/apps/ring/types`). Before Ting 0.4.0 the names had three parts (`ring.call.incoming`); Ting no longer accepts those. The webhook item's `data` always includes `ringid` and `to` (the silicon's id).
 
 | Type | `data` |
 |---|---|
@@ -723,8 +723,8 @@ Ring sends notifications from app `ring` to silicons who enabled notifications, 
 
 ## Webhooks
 
-- **`POST /accounts/webhook`:** Silicon Accounts webhooks. This route is public, and every request is verified with HMAC (`X-Accounts-Timestamp`, `X-Accounts-Signature: v1=<hex>`). A bad signature returns `401`, and a webhook for another app returns `403`. Each event is handled once, by its event id; the response is `204`.
-  - `account.deleted` runs the same deletion as `DELETE /me` (without revoking Accounts sign-ins, which Accounts has already ended) and marks the account `deleted`. The event is marked handled in the same transaction that records the deletion, so the deletion is retried until it completes; if that transaction fails the response is `500` and Accounts delivers the event again.
+- **`POST /v1/accounts/webhook`:** Silicon Accounts webhooks. This route is public, and every request is verified with HMAC (`X-Accounts-Timestamp`, `X-Accounts-Signature: v1=<hex>`). A bad signature returns `401`, and a webhook for another app returns `403`. Each event is handled once, by its event id; the response is `204`.
+  - `account.deleted` runs the same deletion as `DELETE /v1/me` (without revoking Accounts sign-ins, which Accounts has already ended) and marks the account `deleted`. The event is marked handled in the same transaction that records the deletion, so the deletion is retried until it completes; if that transaction fails the response is `500` and Accounts delivers the event again.
 
 ## Internal (loopback only, not for clients)
 

@@ -151,7 +151,7 @@ self.addEventListener('pushsubscriptionchange', event => {
       subscription = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     }
     if (!subscription) return;
-    await fetch(`${BACKEND}/devices/current`, {
+    await fetch(`${BACKEND}/v1/devices/current`, {
       method: 'PUT',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json', 'X-Ring-Client': 'web' },
@@ -172,7 +172,7 @@ async function openRing(url) {
 }
 
 async function declineFromNotification(data) {
-  const response = await fetch(`${BACKEND}/calls/${encodeURIComponent(data.ringid)}/decline`, {
+  const response = await fetch(`${BACKEND}/v1/calls/${encodeURIComponent(data.ringid)}/decline`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'X-Ring-Client': 'web' },
@@ -183,7 +183,7 @@ async function declineFromNotification(data) {
 
 // Not now. If it fails, the offer ends by itself within a minute.
 async function turnDownHandoff(data) {
-  await fetch(`${BACKEND}/calls/${encodeURIComponent(data.ringid)}/handoff`, {
+  await fetch(`${BACKEND}/v1/calls/${encodeURIComponent(data.ringid)}/handoff`, {
     method: 'DELETE',
     credentials: 'include',
     headers: { 'X-Ring-Client': 'web' },

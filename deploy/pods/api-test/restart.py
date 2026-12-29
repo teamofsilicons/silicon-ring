@@ -55,7 +55,7 @@ class Writer(threading.Thread):
             text = f"message {self.name}-{number}."
             ends = time.monotonic() + RETRY_FOR
             while True:
-                answer = attempt("POST", "/calls/{ringid}/messages", W.robin, {"kind": "commentary", "text": text},
+                answer = attempt("POST", "/v1/calls/{ringid}/messages", W.robin, {"kind": "commentary", "text": text},
                                  headers={"Idempotency-Key": f"restart-{self.name}-{number:05}"}, ringid=W.talk)  # fmt: skip
                 if answer is not None and answer.status == 201:
                     self.confirmed.append(text)
@@ -83,12 +83,12 @@ def outage(what, lasts_until=0):
 
 def everything_is_there(when):
     for person in (W.rita, W.ben, W.ella, W.finn, W.robin):
-        status(f"{when}: {person.id} is still signed in", ring("GET", "/me", person), 200)
-    settings = ring("GET", "/settings", W.robin).json
+        status(f"{when}: {person.id} is still signed in", ring("GET", "/v1/me", person), 200)
+    settings = ring("GET", "/v1/settings", W.robin).json
     check(f"{when}: settings are the same", settings == W.settings, settings)
-    blocked = ring("GET", "/blocks", W.rita).json
+    blocked = ring("GET", "/v1/blocks", W.rita).json
     check(f"{when}: blocked people are the same", blocked == W.blocks, blocked)
-    talk = ring("GET", "/calls/{ringid}", W.robin, ringid=W.talk)
+    talk = ring("GET", "/v1/calls/{ringid}", W.robin, ringid=W.talk)
     check(f"{when}: the running call goes on", talk.json["state"] == "active", talk)
     check(f"{when}: the media worker is back", until(lambda: W.worker.messages or not W.worker.closed, 30), W.worker.closed)
     socket = W.robin.listen(0)
@@ -104,39 +104,39 @@ def main():
     threading.Thread(target=media_worker, args=(calls,), daemon=True).start()
 
     text = "Robin remembers this after a crash."
-    status("a setting", ring("PATCH", "/settings", W.robin, {"representative": {"default_context": text}}), 200)
-    W.settings = ring("GET", "/settings", W.robin).json
-    status("a blocked person", ring("PUT", "/blocks/{reference}", W.rita, reference="c:gina"), 200, 201, 204)
-    W.blocks = ring("GET", "/blocks", W.rita).json
+    status("a setting", ring("PATCH", "/v1/settings", W.robin, {"representative": {"default_context": text}}), 200)
+    W.settings = ring("GET", "/v1/settings", W.robin).json
+    status("a blocked person", ring("PUT", "/v1/blocks/{reference}", W.rita, reference="c:gina"), 200, 201, 204)
+    W.blocks = ring("GET", "/v1/blocks", W.rita).json
 
     # Robin talks with Rita for the whole test.
     ask = {"to": "c:rita", "context": "Ask about the roses."}
-    preview = ring("POST", "/context/preview", W.robin, {"action": "init", **ask})
-    approved = ring("POST", "/context/approvals", W.robin, {"preparation_id": preview.json["preparation_id"], "valid_for_seconds": 600})
-    made = ring("POST", "/calls", W.robin, {**ask, "approval_id": approved.json["approval_id"]})
+    preview = ring("POST", "/v1/context/preview", W.robin, {"action": "init", **ask})
+    approved = ring("POST", "/v1/context/approvals", W.robin, {"preparation_id": preview.json["preparation_id"], "valid_for_seconds": 600})
+    made = ring("POST", "/v1/calls", W.robin, {**ask, "approval_id": approved.json["approval_id"]})
     status("robin calls rita", made, 201)
     W.talk = made.json["call"]["ringid"]
     calls.append(W.talk)
-    status("rita answers", ring("POST", "/calls/{ringid}/accept", W.rita, {}, ringid=W.talk), 200)
+    status("rita answers", ring("POST", "/v1/calls/{ringid}/accept", W.rita, {}, ringid=W.talk), 200)
     joins(W.talk, W.rita.sound)
 
     # Ella talks with Ben, whose phone will go while the server is away.
-    made = ring("POST", "/calls", W.ella, {"to": "c:ben"})
+    made = ring("POST", "/v1/calls", W.ella, {"to": "c:ben"})
     status("ella calls ben", made, 201)
     W.second = made.json["call"]["ringid"]
     calls.append(W.second)
     joins(W.second, W.ella.sound)
-    status("ben answers", ring("POST", "/calls/{ringid}/accept", W.ben, {}, ringid=W.second), 200)
+    status("ben answers", ring("POST", "/v1/calls/{ringid}/accept", W.ben, {}, ringid=W.second), 200)
     joins(W.second, W.ben.sound)
 
     # Somebody calls Finn, who never answers: the minute ends while the server is away.
-    made = ring("POST", "/calls", W.caller, {"to": "c:finn"})
+    made = ring("POST", "/v1/calls", W.caller, {"to": "c:finn"})
     status("gina calls finn", made, 201)
     missed, called = made.json["call"]["ringid"], time.monotonic()
     joins(missed, W.caller.sound)
 
-    first = ring("GET", "/calls/{ringid}", W.robin, ringid=W.talk)
-    live = until(lambda: ring("GET", "/calls/{ringid}", W.robin, ringid=W.talk).json["participants"][0]["representative"]["status"] == "live", 20)
+    first = ring("GET", "/v1/calls/{ringid}", W.robin, ringid=W.talk)
+    live = until(lambda: ring("GET", "/v1/calls/{ringid}", W.robin, ringid=W.talk).json["participants"][0]["representative"]["status"] == "live", 20)
     check("robin's representative is live", live, first)
     writers = [Writer(name) for name in "abc"]
     for writer in writers:
@@ -146,9 +146,9 @@ def main():
 
     outage("killed", lasts_until=called + 70)
     check("killed: open connections end", before.wait_closed(30))
-    status_of = lambda ringid, who: ring("GET", "/calls/{ringid}", who, ringid=ringid).json  # noqa: E731
+    status_of = lambda ringid, who: ring("GET", "/v1/calls/{ringid}", who, ringid=ringid).json  # noqa: E731
     check("a minute that ended meanwhile is noticed", until(lambda: status_of(missed, W.caller)["state"] in ("voicemail", "ended"), 60), status_of(missed, W.caller))
-    lines = ring("GET", "/calls/{ringid}/transcript", W.caller, ringid=missed).json["items"]
+    lines = ring("GET", "/v1/calls/{ringid}/transcript", W.caller, ringid=missed).json["items"]
     check("once", [e["kind"] for e in lines].count("missed") == 1, [e["kind"] for e in lines])
     check("somebody who left meanwhile is noticed", until(lambda: status_of(W.second, W.ella)["state"] == "ended", 120), status_of(W.second, W.ella))
     socket = everything_is_there("after a crash")
@@ -163,7 +163,7 @@ def main():
     confirmed = [text for writer in writers for text in writer.confirmed]
     refused = [one for writer in writers for one in writer.refused]
     check("every message was confirmed in the end", not refused and confirmed, refused[:2])
-    page = ring("GET", "/calls/{ringid}/transcript", W.robin, query="?limit=1000", ringid=W.talk).json["items"]
+    page = ring("GET", "/v1/calls/{ringid}/transcript", W.robin, query="?limit=1000", ringid=W.talk).json["items"]
     said = [entry.get("text") for entry in page]
     check("every confirmed message is there", not set(confirmed) - set(said), sorted(set(confirmed) - set(said))[:5])
     twice = sorted({text for text in confirmed if said.count(text) > 1})

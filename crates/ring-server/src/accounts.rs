@@ -61,7 +61,7 @@ struct AskedPage {
 
 impl Accounts {
     pub fn new(config: &Config) -> std::result::Result<Accounts, String> {
-        let _ = PHOTOS.set(format!("{}/photos/", config.accounts_url));
+        let _ = PHOTOS.set(format!("{}/v1/photos/", config.accounts_url));
         let client = AccountsClient::builder()
             .base_url(config.accounts_url.clone())
             .user_agent(format!("ring-server/{}", env!("CARGO_PKG_VERSION")))
@@ -439,7 +439,7 @@ async fn refresh_profile_if_stale(app: &App, row: &AccountRow) -> Account {
         .unwrap_or_else(|| row.account.clone())
 }
 
-/// Re-reads name and photo from Ring's user base (`GET /apps/ring/users/{uuid}`). Returns the
+/// Re-reads name and photo from Ring's user base (`GET /v1/apps/ring/users/{uuid}`). Returns the
 /// updated account, or `None` when Accounts could not be reached.
 pub async fn refresh_profile(app: &App, uuid: &str) -> Option<Account> {
     let result = app.accounts.app().user(uuid).await;
@@ -777,7 +777,7 @@ mod tests {
 
     #[test]
     fn a_photo_saved_at_the_old_address_is_read_at_the_new_one() {
-        let now = "https://backend.accounts.example/photos/";
+        let now = "https://backend.accounts.example/v1/photos/";
         assert_eq!(
             photo_url(format!("{OLD_PHOTOS}ab/cd.png"), now),
             format!("{now}ab/cd.png")
@@ -859,7 +859,7 @@ mod tests {
             ..Default::default()
         }));
         let router = axum::Router::new()
-            .route("/oauth/token", axum::routing::post(token))
+            .route("/v1/oauth/token", axum::routing::post(token))
             .with_state(sign_in.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

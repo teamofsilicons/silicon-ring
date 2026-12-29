@@ -160,7 +160,6 @@ async fn new_app(config: Config) -> Result<AppState, Box<dyn std::error::Error +
         stopping: CancellationToken::new(),
         stopping_done: CancellationToken::new(),
         tasks: TaskTracker::new(),
-        health: app::HealthMetrics::new(),
         config,
     }))
 }

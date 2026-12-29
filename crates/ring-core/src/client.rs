@@ -35,7 +35,7 @@ impl std::fmt::Debug for Client {
     }
 }
 
-/// Filters for `GET /calls`.
+/// Filters for `GET /v1/calls`.
 #[derive(Clone, Debug, Default)]
 pub struct CallFilter {
     pub states: Vec<CallState>,
@@ -47,7 +47,7 @@ pub struct CallFilter {
     pub cursor: Option<String>,
 }
 
-/// Filters for `GET /voicemails`.
+/// Filters for `GET /v1/voicemails`.
 #[derive(Clone, Debug, Default)]
 pub struct VoicemailFilter {
     pub unread_only: bool,
@@ -223,19 +223,19 @@ impl Client {
     }
 
     pub async fn meta(&self) -> Result<Meta> {
-        self.request(Method::GET, &["meta"], Req::default().public())
+        self.request(Method::GET, &["v1", "meta"], Req::default().public())
             .await
     }
 
     // ---- auth -------------------------------------------------------------------------------
 
-    /// `POST /auth/silicon` with an `Idempotency-Key`.
+    /// `POST /v1/auth/silicon` with an `Idempotency-Key`.
     pub async fn login_silicon(&self, slt: &str, label: Option<&str>) -> Result<Session> {
         self.login_silicon_with_key(slt, label, &crate::new_idempotency_key())
             .await
     }
 
-    /// `POST /auth/silicon` with a caller-chosen `Idempotency-Key`, so a retry of the same
+    /// `POST /v1/auth/silicon` with a caller-chosen `Idempotency-Key`, so a retry of the same
     /// exchange after an uncertain failure carries the same key.
     pub async fn login_silicon_with_key(
         &self,
@@ -249,30 +249,30 @@ impl Client {
         };
         self.request(
             Method::POST,
-            &["auth", "silicon"],
+            &["v1", "auth", "silicon"],
             Req::json(&body).public().idempotent(idempotency_key),
         )
         .await
     }
 
-    /// `POST /auth/carbon`.
+    /// `POST /v1/auth/carbon`.
     pub async fn login_carbon(&self, login: &CarbonLogin) -> Result<Session> {
         self.request(
             Method::POST,
-            &["auth", "carbon"],
+            &["v1", "auth", "carbon"],
             Req::json(login).public(),
         )
         .await
     }
 
     pub async fn me(&self) -> Result<Me> {
-        self.request(Method::GET, &["me"], Req::default())
+        self.request(Method::GET, &["v1", "me"], Req::default())
             .await
     }
 
-    /// `DELETE /session`.
+    /// `DELETE /v1/session`.
     pub async fn logout(&self) -> Result<()> {
-        self.request_empty(Method::DELETE, &["session"], Req::default())
+        self.request_empty(Method::DELETE, &["v1", "session"], Req::default())
             .await
     }
 
@@ -281,7 +281,7 @@ impl Client {
     pub async fn update_current_device(&self, update: &DeviceUpdate) -> Result<Device> {
         self.request(
             Method::PUT,
-            &["devices", "current"],
+            &["v1", "devices", "current"],
             Req::json(update),
         )
         .await
@@ -289,7 +289,7 @@ impl Client {
 
     pub async fn devices(&self) -> Result<Vec<Device>> {
         let page: Items<Device> = self
-            .request(Method::GET, &["devices"], Req::default())
+            .request(Method::GET, &["v1", "devices"], Req::default())
             .await?;
         Ok(page.items)
     }
@@ -297,7 +297,7 @@ impl Client {
     pub async fn patch_device(&self, device_id: &str, patch: &DevicePatch) -> Result<Device> {
         self.request(
             Method::PATCH,
-            &["devices", device_id],
+            &["v1", "devices", device_id],
             Req::json(patch),
         )
         .await
@@ -306,7 +306,7 @@ impl Client {
     pub async fn revoke_device(&self, device_id: &str) -> Result<()> {
         self.request_empty(
             Method::DELETE,
-            &["devices", device_id],
+            &["v1", "devices", device_id],
             Req::default(),
         )
         .await
@@ -314,9 +314,9 @@ impl Client {
 
     // ---- people -----------------------------------------------------------------------------
 
-    /// `GET /accounts/{ref}`; `reference` is `c:x`, `si:x`, `@c:x` or a uuid.
+    /// `GET /v1/accounts/{ref}`; `reference` is `c:x`, `si:x`, `@c:x` or a uuid.
     pub async fn account(&self, reference: &str) -> Result<AccountLookup> {
-        self.request(Method::GET, &["accounts", reference], Req::default())
+        self.request(Method::GET, &["v1", "accounts", reference], Req::default())
             .await
     }
 
@@ -333,14 +333,14 @@ impl Client {
             q.push(("limit", limit.to_string()));
         }
         let page: Items<RecentPerson> = self
-            .request(Method::GET, &["people", "recent"], Req::query(q))
+            .request(Method::GET, &["v1", "people", "recent"], Req::query(q))
             .await?;
         Ok(page.items)
     }
 
     // ---- calls ------------------------------------------------------------------------------
 
-    /// `POST /calls`. `idempotency_key` is sent as `Idempotency-Key` (generate one if `None`).
+    /// `POST /v1/calls`. `idempotency_key` is sent as `Idempotency-Key` (generate one if `None`).
     pub async fn create_call(
         &self,
         req: &CreateCall,
@@ -349,7 +349,7 @@ impl Client {
         let key = key_or_new(idempotency_key);
         self.request(
             Method::POST,
-            &["calls"],
+            &["v1", "calls"],
             Req::json(req).idempotent(&key),
         )
         .await
@@ -376,19 +376,19 @@ impl Client {
         push_opt(&mut q, "until", filter.until.map(|t| t.to_rfc3339()));
         push_opt(&mut q, "limit", filter.limit.map(|n| n.to_string()));
         push_opt(&mut q, "cursor", filter.cursor.clone());
-        self.request(Method::GET, &["calls"], Req::query(q))
+        self.request(Method::GET, &["v1", "calls"], Req::query(q))
             .await
     }
 
     pub async fn call(&self, ringid: &str) -> Result<Call> {
-        self.request(Method::GET, &["calls", ringid], Req::default())
+        self.request(Method::GET, &["v1", "calls", ringid], Req::default())
             .await
     }
 
     pub async fn accept(&self, ringid: &str, req: &AcceptCall) -> Result<CallWithMedia> {
         self.request(
             Method::POST,
-            &["calls", ringid, "accept"],
+            &["v1", "calls", ringid, "accept"],
             Req::json(req),
         )
         .await
@@ -398,7 +398,7 @@ impl Client {
         let envelope: CallEnvelope = self
             .request(
                 Method::POST,
-                &["calls", ringid, "decline"],
+                &["v1", "calls", ringid, "decline"],
                 Req::json(req),
             )
             .await?;
@@ -412,19 +412,19 @@ impl Client {
         let envelope: CallEnvelope = self
             .request(
                 Method::POST,
-                &["calls", ringid, "silence"],
+                &["v1", "calls", ringid, "silence"],
                 Req::json(&body),
             )
             .await?;
         Ok(envelope.call)
     }
 
-    /// `POST /calls/{ringid}/leave`: hang up, or cancel an unanswered outgoing call.
+    /// `POST /v1/calls/{ringid}/leave`: hang up, or cancel an unanswered outgoing call.
     pub async fn leave(&self, ringid: &str) -> Result<Call> {
         let envelope: CallEnvelope = self
             .request(
                 Method::POST,
-                &["calls", ringid, "leave"],
+                &["v1", "calls", ringid, "leave"],
                 Req::json(&serde_json::json!({})),
             )
             .await?;
@@ -441,41 +441,41 @@ impl Client {
         let body = InviteToCall { to: to.to_owned() };
         self.request(
             Method::POST,
-            &["calls", ringid, "invite"],
+            &["v1", "calls", ringid, "invite"],
             Req::json(&body).idempotent(&key),
         )
         .await
     }
 
-    /// `POST /calls/{ringid}/media`: (re)join, or hand the call off to this device.
+    /// `POST /v1/calls/{ringid}/media`: (re)join, or hand the call off to this device.
     pub async fn media(&self, ringid: &str) -> Result<CallWithMedia> {
         self.request(
             Method::POST,
-            &["calls", ringid, "media"],
+            &["v1", "calls", ringid, "media"],
             Req::json(&serde_json::json!({})),
         )
         .await
     }
 
-    /// `POST /calls/{ringid}/handoff`: ask another of this account's devices to take the call.
+    /// `POST /v1/calls/{ringid}/handoff`: ask another of this account's devices to take the call.
     pub async fn offer_handoff(&self, ringid: &str, device_id: &str) -> Result<OfferedHandoff> {
         let body = OfferHandoff {
             device_id: device_id.to_owned(),
         };
         self.request(
             Method::POST,
-            &["calls", ringid, "handoff"],
+            &["v1", "calls", ringid, "handoff"],
             Req::json(&body),
         )
         .await
     }
 
-    /// `DELETE /calls/{ringid}/handoff`: take back an offer, or turn one down.
+    /// `DELETE /v1/calls/{ringid}/handoff`: take back an offer, or turn one down.
     pub async fn withdraw_handoff(&self, ringid: &str) -> Result<Call> {
         let envelope: CallEnvelope = self
             .request(
                 Method::DELETE,
-                &["calls", ringid, "handoff"],
+                &["v1", "calls", ringid, "handoff"],
                 Req::default(),
             )
             .await?;
@@ -492,7 +492,7 @@ impl Client {
         push_opt(&mut q, "limit", limit.map(|n| n.to_string()));
         self.request(
             Method::GET,
-            &["calls", ringid, "transcript"],
+            &["v1", "calls", ringid, "transcript"],
             Req::query(q),
         )
         .await
@@ -501,7 +501,7 @@ impl Client {
     pub async fn recording(&self, ringid: &str) -> Result<Recording> {
         self.request(
             Method::GET,
-            &["calls", ringid, "recording"],
+            &["v1", "calls", ringid, "recording"],
             Req::default(),
         )
         .await
@@ -512,7 +512,7 @@ impl Client {
     pub async fn restore_recording(&self, ringid: &str) -> Result<Recording> {
         self.request(
             Method::POST,
-            &["calls", ringid, "recording", "restore"],
+            &["v1", "calls", ringid, "recording", "restore"],
             Req::default(),
         )
         .await
@@ -571,7 +571,7 @@ impl Client {
         let key = key_or_new(idempotency_key);
         self.request(
             Method::POST,
-            &["calls", ringid, "messages"],
+            &["v1", "calls", ringid, "messages"],
             Req::json(req).idempotent(&key),
         )
         .await
@@ -596,7 +596,7 @@ impl Client {
         let page: Items<Delegation> = self
             .request(
                 Method::GET,
-                &["calls", ringid, "delegations"],
+                &["v1", "calls", ringid, "delegations"],
                 Req::query(q),
             )
             .await?;
@@ -606,13 +606,13 @@ impl Client {
     pub async fn delegation(&self, delegation_id: &str) -> Result<Delegation> {
         self.request(
             Method::GET,
-            &["delegations", delegation_id],
+            &["v1", "delegations", delegation_id],
             Req::default(),
         )
         .await
     }
 
-    /// `POST /calls/{ringid}/voicemail` (silicon caller).
+    /// `POST /v1/calls/{ringid}/voicemail` (silicon caller).
     pub async fn leave_voicemail(
         &self,
         ringid: &str,
@@ -625,7 +625,7 @@ impl Client {
         };
         self.request(
             Method::POST,
-            &["calls", ringid, "voicemail"],
+            &["v1", "calls", ringid, "voicemail"],
             Req::json(&body).idempotent(&key),
         )
         .await
@@ -643,14 +643,14 @@ impl Client {
         push_opt(&mut q, "until", filter.until.map(|t| t.to_rfc3339()));
         push_opt(&mut q, "limit", filter.limit.map(|n| n.to_string()));
         push_opt(&mut q, "cursor", filter.cursor.clone());
-        self.request(Method::GET, &["voicemails"], Req::query(q))
+        self.request(Method::GET, &["v1", "voicemails"], Req::query(q))
             .await
     }
 
     pub async fn voicemail(&self, voicemail_id: &str) -> Result<Voicemail> {
         self.request(
             Method::GET,
-            &["voicemails", voicemail_id],
+            &["v1", "voicemails", voicemail_id],
             Req::default(),
         )
         .await
@@ -659,7 +659,7 @@ impl Client {
     pub async fn mark_voicemail(&self, voicemail_id: &str, read: bool) -> Result<Voicemail> {
         self.request(
             Method::PATCH,
-            &["voicemails", voicemail_id],
+            &["v1", "voicemails", voicemail_id],
             Req::json(&VoicemailPatch { read }),
         )
         .await
@@ -668,7 +668,7 @@ impl Client {
     pub async fn delete_voicemail(&self, voicemail_id: &str) -> Result<()> {
         self.request_empty(
             Method::DELETE,
-            &["voicemails", voicemail_id],
+            &["v1", "voicemails", voicemail_id],
             Req::default(),
         )
         .await
@@ -677,31 +677,31 @@ impl Client {
     // ---- settings ---------------------------------------------------------------------------
 
     pub async fn settings(&self) -> Result<Settings> {
-        self.request(Method::GET, &["settings"], Req::default())
+        self.request(Method::GET, &["v1", "settings"], Req::default())
             .await
     }
 
     pub async fn update_settings(&self, patch: &SettingsPatch) -> Result<Settings> {
-        self.request(Method::PATCH, &["settings"], Req::json(patch))
+        self.request(Method::PATCH, &["v1", "settings"], Req::json(patch))
             .await
     }
 
     pub async fn voices(&self) -> Result<VoiceList> {
-        self.request(Method::GET, &["voices"], Req::default())
+        self.request(Method::GET, &["v1", "voices"], Req::default())
             .await
     }
 
     // ---- context (silicons) -----------------------------------------------------------------
 
     pub async fn context_preview(&self, req: &ContextPreviewRequest) -> Result<ContextPreview> {
-        self.request(Method::POST, &["context", "preview"], Req::json(req))
+        self.request(Method::POST, &["v1", "context", "preview"], Req::json(req))
             .await
     }
 
     pub async fn approve_context(&self, req: &ApproveContext) -> Result<ContextApproval> {
         self.request(
             Method::POST,
-            &["context", "approvals"],
+            &["v1", "context", "approvals"],
             Req::json(req),
         )
         .await
@@ -709,7 +709,7 @@ impl Client {
 
     pub async fn context_approvals(&self) -> Result<Vec<ContextApproval>> {
         let page: Items<ContextApproval> = self
-            .request(Method::GET, &["context", "approvals"], Req::default())
+            .request(Method::GET, &["v1", "context", "approvals"], Req::default())
             .await?;
         Ok(page.items)
     }
@@ -717,7 +717,7 @@ impl Client {
     pub async fn revoke_context_approval(&self, approval_id: &str) -> Result<()> {
         self.request_empty(
             Method::DELETE,
-            &["context", "approvals", approval_id],
+            &["v1", "context", "approvals", approval_id],
             Req::default(),
         )
         .await
@@ -726,14 +726,14 @@ impl Client {
     // ---- notifications (silicons) -----------------------------------------------------------
 
     pub async fn notifications(&self) -> Result<Notifications> {
-        self.request(Method::GET, &["notifications"], Req::default())
+        self.request(Method::GET, &["v1", "notifications"], Req::default())
             .await
     }
 
     pub async fn set_notifications(&self, enabled: bool) -> Result<Notifications> {
         self.request(
             Method::POST,
-            &["notifications"],
+            &["v1", "notifications"],
             Req::json(&SetNotifications { enabled }),
         )
         .await

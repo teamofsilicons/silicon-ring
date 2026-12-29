@@ -13,7 +13,7 @@ This directory is its own Cargo workspace (not a member of the root workspace).
 
 - **Sign in** with Silicon Accounts in the system browser (`gtk::UriLauncher`, which goes through
   the OpenURI portal under Flatpak): PKCE plus a loopback redirect on `127.0.0.1:<random port>`
-  (`ring_core::auth::LoopbackReceiver`), then `POST /auth/carbon`. The session token is stored
+  (`ring_core::auth::LoopbackReceiver`), then `POST /v1/auth/carbon`. The session token is stored
   with the Secret Service through oo7 (GNOME Keyring, KWallet, or the secret portal when
   sandboxed), and falls back to `~/.config/com.teamofsilicons.Ring/session.json` (mode 0600)
   when no keyring is reachable.
@@ -28,7 +28,7 @@ This directory is its own Cargo workspace (not a member of the root workspace).
   Decline: through the XDG Notification portal (`call.incoming` category, urgent priority, call
   button purposes) with `gio::Notification` as the fallback. Both use the same app actions.
   Accept is not the default button, so a stray Enter typed into another window cannot answer.
-- **Calls**: the dialer looks people up live (`GET /accounts/{ref}`) and lists recent people;
+- **Calls**: the dialer looks people up live (`GET /v1/accounts/{ref}`) and lists recent people;
   the outgoing screen plays `ringback.wav`; the call screen shows a timer, participants with a
   speaking pulse (from LiveKit active speakers matched to `media_identity`), the live transcript
   (final and interim lines moving up and fading; a final entry replaces the interim line with its
@@ -38,7 +38,7 @@ This directory is its own Cargo workspace (not a member of the root workspace).
   this computer" (`POST /calls/{ringid}/media`); a call moved away shows "Moved to …" (the
   device's name, else a word for its platform). If Ring restarts mid-call while the server says
   this computer still carries the call, it rejoins it the same way within the 30 s grace period.
-- **Video**, when the server's `GET /meta` lists `video`: "Video call" next to
+- **Video**, when the server's `GET /v1/meta` lists `video`: "Video call" next to
   every Call button (for a silicon only when `silicon_video` is listed too), "is video calling" with "Answer without video" in the ringing
   window and its notification, and a camera button next to mute while someone who can see it is on
   the call or ringing. With a silicon on the call, a line says whether it sees the video. With a camera on, everyone is a tile (`src/ui/stage.rs`; people without a camera show
@@ -47,7 +47,7 @@ This directory is its own Cargo workspace (not a member of the root workspace).
   to another corner. The screen stays on while video shows. Video is never recorded. Without video
   the call screen is the one above.
 - **Moving calls.** "Move call" on the call screen lists the account's other devices and asks the
-  chosen one (`POST /calls/{ringid}/handoff`); the call stays here until it is taken there. A
+  chosen one (`POST /v1/calls/{ringid}/handoff`); the call stays here until it is taken there. A
   call offered to this computer shows "Continue your call with … here?", and a notification with
   Take call and Not now when Ring isn't in front. A call that moves here keeps being muted, and its
   camera on, as it was.
@@ -152,7 +152,7 @@ ring-desktop --media-plugins    # list the GStreamer plugins behind the sounds a
 RUST_LOG=ring_desktop=debug ring-desktop
 ```
 
-Every address is in `crates/ring-proto/src/endpoints.rs`. The server's `/meta` names the pages of Ring and
+Every address is in `crates/ring-proto/src/endpoints.rs`. The server's `/v1/meta` names the pages of Ring and
 of Accounts.
 
 Under Xvfb, set `GSK_RENDERER=cairo` to take screenshots (`xwd` cannot see GL-rendered frames

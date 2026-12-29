@@ -16,7 +16,7 @@ CREATE TABLE server_copies (
     seen_at BIGINT NOT NULL
 );
 
--- Open `/ws` sockets. A device is online while one of these is held by a living copy.
+-- Open `/v1/ws` sockets. A device is online while one of these is held by a living copy.
 CREATE TABLE open_sockets (
     socket_id TEXT COLLATE "C" PRIMARY KEY,
     copy_id TEXT COLLATE "C" NOT NULL REFERENCES server_copies(copy_id) ON DELETE CASCADE,

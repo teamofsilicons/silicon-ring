@@ -32,12 +32,12 @@ final class DemoServer: URLProtocol {
     private static func answer(_ request: URLRequest) -> (Int, Data) {
         guard let fixtures, let url = request.url else { return notFound() }
         let parts = url.path.split(separator: "/").map(String.init)
-        guard parts.count <= 3 else { return notFound() }
+        guard parts.first == "v1", parts.count <= 4 else { return notFound() }
         func part(_ index: Int) -> String? { index < parts.count ? parts[index] : nil }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
 
-        switch (request.httpMethod ?? "GET", part(0), part(1), part(2)) {
+        switch (request.httpMethod ?? "GET", part(1), part(2), part(3)) {
         case ("GET", "meta"?, nil, nil):
             return ok(fixtures.meta)
         case ("GET", "me"?, nil, nil):
