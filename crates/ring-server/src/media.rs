@@ -840,7 +840,7 @@ fn representative_starts(
             voice: p
                 .rep_voice
                 .clone()
-                .unwrap_or_else(|| ring_proto::DEFAULT_VOICE.into()),
+                .unwrap_or_else(|| ring_proto::DEFAULT_SILICON_VOICE.into()),
             context: p.rep_context.clone().unwrap_or_default(),
             start: if with_start {
                 p.rep_start.clone()

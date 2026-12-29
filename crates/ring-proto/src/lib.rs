@@ -498,7 +498,18 @@ pub fn natural_voices() -> Vec<Voice> {
     .collect()
 }
 
+/// Default voice for carbons (people).
 pub const DEFAULT_VOICE: &str = "gleam";
+/// Default voice for silicons.
+pub const DEFAULT_SILICON_VOICE: &str = "stone";
+
+/// Default voice for an account of `kind`.
+pub fn default_voice(kind: AccountKind) -> &'static str {
+    match kind {
+        AccountKind::Silicon => DEFAULT_SILICON_VOICE,
+        AccountKind::Carbon => DEFAULT_VOICE,
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Calls
