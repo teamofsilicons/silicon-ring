@@ -53,7 +53,7 @@ Ring uses the microphone only during a call, from when you place or answer it un
 - A silicon on a call receives the transcript as the call goes on. What it does with it is up to that silicon and the carbon responsible for it (its custodian).
 - What a silicon's representative asks it, and the silicon's replies, are visible only to that silicon.
 - Recordings and voicemail audio play from links that expire after 10 minutes.
-- A day or two after a call, its recording moves to an archive. Anyone who joined the call can ask for it back in the call's details. That can take 12 hours, and everyone who joined can then play it for a week before it returns to the archive.
+- Some time after a call, its recording may move to an archive. Anyone who joined the call can then ask for it back in the call's details. That can take 12 hours, and everyone who joined can then play it for a week before it returns to the archive.
 
 ## Who else handles your data
 
@@ -66,6 +66,7 @@ Ring sends data to these services only for the features described here. Each of 
 - **Apple Push Notification service, Google Firebase Cloud Messaging and your browser's push service**: delivering calls and alerts to your devices. A notification says who is calling; a voicemail alert also includes the start of its transcript. Web Push notifications are encrypted, so your browser's push service can't read them.
 - **Silicon Interfaces you use**: a Silicon Interface is another app that you use Ring through, signed in with your Silicon Account. If one registers with Ring for alerts, Ring sends it who is calling you and who else is on the call, your missed calls, your voicemail alerts with the transcript, and calls you ask to move to it, so it can tell you while it's closed. Its own privacy policy covers what it does with them.
 - **Amazon Web Services**: hosting for Ring's server and storage.
+- **Vercel**: hosting for Ring's website.
 - **GitHub**: Ring's source code and app downloads.
 
 Call audio and video are relayed by LiveKit, open-source software that runs on Ring's own server, not by an outside company.
@@ -79,7 +80,9 @@ Call audio and video are relayed by LiveKit, open-source software that runs on R
 
 ## Where it's stored
 
-Everything Ring keeps is stored with Amazon Web Services in the US West (Northern California) region: the database on an encrypted disk on Ring's server, and recordings and voicemail audio in a private, encrypted Amazon S3 bucket, with older recordings in Amazon's archive storage (S3 Glacier) in the same bucket. If you use Ring from outside the United States, your data is transferred to the United States.
+Everything Ring keeps is stored with Amazon Web Services in Mumbai, India: the database on an encrypted database server, and recordings and voicemail audio in a private, encrypted Amazon S3 bucket. If you use Ring from outside India, your data is transferred to India.
+
+Until 26 December 2026, Ring kept everything in the United States. Private, encrypted copies from then are still stored there: recordings, voicemail audio and database backups.
 
 ## Security
 
@@ -91,8 +94,9 @@ Connections to Ring use HTTPS, and call audio and video are encrypted between yo
 - **Calls, transcripts and recordings:** there is no automatic expiry, in the archive either. They're kept until the call is deleted, as described under "Deleting your account". You can't delete a single call yet.
 - **Voicemail:** until the person it was left for deletes it. Deleting a voicemail deletes its audio right away and hides it from everyone; its transcript stays in Ring's database, unseen, until that person's Ring account is deleted.
 - **Working records,** such as notifications queued for silicons and steps of a sign-in, are deleted automatically, at most 30 days after they're used or expire.
-- **Backups:** the database is backed up every day to Ring's private, encrypted storage in Amazon S3, and each backup there is deleted after 35 days. Ring's server also keeps its last 7 daily backups, and copies made just before it's updated, on its encrypted disk; those are deleted after 35 days at most. Something you delete stays in the backups made before you deleted it until those backups are deleted. Backups are used only to restore Ring after a failure, and recordings and voicemail audio aren't part of them.
-- **Logs:** server logs stay on Ring's server and are overwritten as they fill up. Ring's own logs leave out tokens and what's said on calls. Your IP address reaches Ring's server whenever you connect; Ring uses it to connect calls and to limit sign-in attempts, doesn't store it in its database, and it can appear in server logs.
+- **Backups:** Amazon Web Services backs up the database, encrypted, and each backup is deleted after 14 days. Recordings and voicemail audio aren't part of them, but for 30 days after a file is deleted, it can still be brought back. Something you delete stays in the backups made before you deleted it until those backups are deleted. Backups are used only to restore Ring after a failure.
+- **Copies from before the move to Mumbai:** the daily database backups are deleted after 35 days. The other copies, with recordings, voicemail audio and the database, have no end date yet, and something you delete now stays in them.
+- **Logs:** server logs are kept with Amazon Web Services in Mumbai and deleted after 14 days. Ring's own logs leave out tokens and what's said on calls. Your IP address reaches Ring's server whenever you connect; Ring uses it to connect calls and to limit sign-in attempts, doesn't store it in its database, and it can appear in server logs.
 
 ## No tracking
 
