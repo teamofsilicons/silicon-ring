@@ -84,6 +84,7 @@ pub fn build(app: AppState) -> Router {
             post(calls::invite).route_layer(idempotent()),
         )
         .route("/v1/calls/{ringid}/media", post(calls::media))
+        .route("/v1/calls/{ringid}/standby", post(calls::standby))
         .route(
             "/v1/calls/{ringid}/handoff",
             post(calls::offer_handoff).delete(calls::withdraw_handoff),

@@ -23,6 +23,7 @@ tracing-subscriber = { workspace = true, features = ["json"] }
 url.workspace = true
 uuid.workspace = true
 livekit-api.workspace = true
+livekit-protocol = "=0.8.1"
 
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "ws"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }

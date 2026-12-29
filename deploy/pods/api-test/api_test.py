@@ -4,6 +4,8 @@ answering at once, timers, and saved sign-ins that may be used only once.
 
 Everything Ring talks to is a stand-in (stand_ins.py), so nothing leaves the test's network. See run.sh."""
 
+import base64
+import json
 import re
 import sys
 import time
@@ -213,6 +215,7 @@ def two_people_call():
         ("POST", "/v1/calls/{ringid}/leave", {}),
         ("POST", "/v1/calls/{ringid}/invite", {"to": "c:eve"}),
         ("POST", "/v1/calls/{ringid}/media", {}),
+        ("POST", "/v1/calls/{ringid}/standby", {}),
         ("POST", "/v1/calls/{ringid}/handoff", {"device_id": W.eve.device}),
         ("DELETE", "/v1/calls/{ringid}/handoff", None),
         ("GET", "/v1/calls/{ringid}/transcript", None),
@@ -233,6 +236,11 @@ def two_people_call():
     status("call yourself", ring("POST", "/v1/calls", W.ada, {"to": "c:ada"}), 400)
     status("a call to nothing", ring("POST", "/v1/calls", W.ada, {}), 400, 422)
     status("silence it", ring("POST", "/v1/calls/{ringid}/silence", W.bob, {}, ringid=call), 200)
+    standby = ring("POST", "/v1/calls/{ringid}/standby", W.bob, {}, ringid=call)
+    status("standby while ringing", standby, 200)
+    sb_tok = standby.json["media"]["token"].split(".")[1]
+    sb_claims = json.loads(base64.urlsafe_b64decode(sb_tok + "=="))["video"]
+    check("standby token cannot hear or speak and is hidden", sb_claims.get("canSubscribe") is False and sb_claims.get("canPublish") is False and sb_claims.get("hidden") is True, sb_claims)
 
     answers = at_once(
         lambda: ring("POST", "/v1/calls/{ringid}/accept", W.bob, {}, copy=0, ringid=call),

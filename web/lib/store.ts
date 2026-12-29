@@ -1,6 +1,6 @@
 import { ApiError, api, errorMessage, fullTranscript, isUnauthenticated } from './api';
 import { browserDeviceName, callNames, deviceLabel, label, myParticipant } from './format';
-import { CallMedia, type CameraFeed, type MediaStatus } from './media';
+import { CallMedia, type CameraFeed, type EarlyMicrophone, type MediaStatus } from './media';
 import {
   closeNotifications, pushPermission, pushToken, requestNotifications, showPageNotification, unsubscribePush, type PushState,
 } from './push';
@@ -230,6 +230,10 @@ export class RingStore {
   private notified = new Set<string>();
   /** Invitations this tab is answering, so their own "stopped ringing" doesn't read as answered elsewhere. */
   private accepting = new Set<string>();
+  /** Calls whose standby connection is currently being promoted by `accept`. */
+  private acceptingCall = new Set<string>();
+  /** Calls for which this tab has asked for a standby media connection while ringing. */
+  private standbyAsked = new Set<string>();
   private rejoining = new Set<string>();
   private lastSessionCheck = 0;
   private notice: (notice: Notice) => void = () => undefined;
@@ -329,6 +333,8 @@ export class RingStore {
     }
     this.realtime?.stop();
     this.realtime = null;
+    this.standbyAsked.clear();
+    this.media?.dropAllStandby();
     this.media?.disconnect();
     this.releaseMediaLock?.();
     this.releaseMediaLock = null;
@@ -364,6 +370,40 @@ export class RingStore {
 
     if (state.recordingNotice && (state.calls !== previous.calls || state.now !== previous.now || state.media !== previous.media)) {
       queueMicrotask(() => this.dropStaleRecordingNotice());
+    }
+    this.syncStandby(rings);
+  }
+
+  /** Keeps a silent, hidden LiveKit connection warm for each incoming ring so Answer speaks right away. */
+  private syncStandby(rings: IncomingRing[]) {
+    const features = this.state.meta?.features;
+    const supported = !features || features.includes('standby');
+    const wanted = new Set<string>();
+    if (supported && !this.state.media && !this.needsRecordingNotice()) {
+      for (const ring of rings) {
+        wanted.add(ring.call.ringid);
+        if (!this.standbyAsked.has(ring.call.ringid)) {
+          this.standbyAsked.add(ring.call.ringid);
+          void this.prepareStandby(ring.call.ringid, ring.invitation.invitation_id);
+        }
+      }
+    }
+    for (const ringid of Array.from(this.standbyAsked)) {
+      if (!wanted.has(ringid) && !this.acceptingCall.has(ringid)) {
+        this.standbyAsked.delete(ringid);
+        this.media?.dropStandby(ringid);
+      }
+    }
+  }
+
+  private async prepareStandby(ringid: string, invitationId: string) {
+    try {
+      const result = await api.standby(ringid, invitationId);
+      if (!this.standbyAsked.has(ringid) || this.state.media || !result.media) return;
+      this.mediaEngine().prepareStandby(ringid, result.media);
+    } catch {
+      // Older servers or rings that already ended simply fall back to connecting on accept.
+      this.standbyAsked.delete(ringid);
     }
   }
 
@@ -788,7 +828,12 @@ export class RingStore {
   }
 
   /** Joins with a grant, muted or with the camera on as `start` says, else as the call already was in this tab. */
-  private async connectMedia(ringid: string, grant: MediaGrant, start: { muted?: boolean; camera?: boolean } | null = null) {
+  private async connectMedia(
+    ringid: string,
+    grant: MediaGrant,
+    start: { muted?: boolean; camera?: boolean } | null = null,
+    earlyMic?: Promise<EarlyMicrophone | null>,
+  ) {
     const current = this.state.media?.ringid === ringid ? this.state.media : null;
     const muted = start?.muted ?? current?.muted ?? false;
     const camera = (start?.camera ?? current?.camera ?? false) && this.state.calls[ringid]?.state !== 'voicemail';
@@ -803,7 +848,9 @@ export class RingStore {
       };
     });
     try {
-      await this.mediaEngine().connect(grant, { muted, camera });
+      const engine = this.mediaEngine();
+      if (engine.hasStandby(ringid)) await engine.activateStandby(ringid, grant, { muted, camera }, earlyMic);
+      else await engine.connect(grant, { muted, camera }, earlyMic);
     } catch (error) {
       if (this.state.media?.ringid !== ringid) return;
       this.updateMedia({ status: 'disconnected' });
@@ -947,16 +994,31 @@ export class RingStore {
     const current = this.state.media;
     if (current && current.ringid !== ringid) await this.leave(current.ringid);
     if (invitationId) this.accepting.add(invitationId);
+    this.acceptingCall.add(ringid);
+    // Start audio playback inside the Answer gesture and open the microphone in parallel with POST /accept.
+    let earlyMic: Promise<EarlyMicrophone | null> | undefined;
+    if (this.media?.hasStandby(ringid)) {
+      this.media.startStandbyAudio(ringid);
+      earlyMic = this.media.primeMicrophone();
+    }
     let result;
     try {
       result = await api.accept(ringid, invitationId);
+    } catch (error) {
+      if (earlyMic) this.media?.cancelEarlyMicrophone(earlyMic);
+      this.standbyAsked.delete(ringid);
+      this.media?.dropStandby(ringid);
+      throw error;
     } finally {
       if (invitationId) this.accepting.delete(invitationId);
+      this.acceptingCall.delete(ringid);
     }
+    this.standbyAsked.delete(ringid);
     if (invitationId) this.set(state => ({ dismissed: { ...state.dismissed, [invitationId]: true } }));
     this.upsertCall(result.call);
-    // The call screen opens right away and shows "Connecting…" while LiveKit joins.
-    if (result.media) void this.connectMedia(ringid, result.media, { camera: video });
+    // The call screen opens right away; if standby is warm, audio unlocks without a new handshake.
+    if (result.media) void this.connectMedia(ringid, result.media, { camera: video }, earlyMic);
+    else if (earlyMic) this.media?.cancelEarlyMicrophone(earlyMic);
     void this.syncTranscript(ringid);
     return result.call;
   }

@@ -1168,10 +1168,72 @@ pub async fn accept(
         expect_media(&mut tx, ringid, &account.uuid, &grant.identity).await?;
     }
     let data = fx.commit(app, tx, ringid).await?;
+    if !silicon
+        && let Some(grant) = &media
+    {
+        if let Err(error) = app
+            .livekit
+            .unlock_participant(ringid, &grant.identity, true)
+            .await
+        {
+            tracing::warn!(ringid, %error, "could not unlock standby participant; client will connect with grant");
+        }
+        let app2 = app.clone();
+        let room = ringid.to_string();
+        let uuid = account.uuid.clone();
+        let keep = device_id.to_string();
+        app.tasks.spawn(async move {
+            app2.livekit
+                .remove_standby_participants(&room, &uuid, Some(&keep))
+                .await;
+        });
+    }
     tracing::info!(ringid, kind = account.kind.as_str(), "invitation accepted");
     Ok(CallWithMedia {
         call: render(&data, &account.uuid),
         media,
+        handoff: None,
+    })
+}
+
+/// Issues a hidden, locked LiveKit token to a ringing carbon device so its connection is warm
+/// before the person presses Answer. Nothing can be heard or spoken until `accept` unlocks it.
+pub async fn standby(
+    app: &AppState,
+    auth: &Auth,
+    ringid: &str,
+    req: ring_proto::StandbyCall,
+) -> ApiResult<CallWithMedia> {
+    if auth.is_silicon() {
+        return Err(ApiError::forbidden(
+            "Silicons are represented on the server and need no media.",
+        ));
+    }
+    let account = auth.account.clone();
+    let mut conn = app.db.conn().await?;
+    let data = load_for(&mut conn, ringid, &account.uuid).await?;
+    if data.call.state == CallState::Ended {
+        return Err(ApiError::call_ended());
+    }
+    if data.call.state == CallState::Voicemail {
+        return Err(no_longer_ringing());
+    }
+    if data.participant(&account.uuid).is_some_and(|p| p.joined()) {
+        return Err(ApiError::conflict("You are already on this call."));
+    }
+    let _inv = invitation_for(&data, &account.uuid, req.invitation_id.as_deref())?;
+    if crate::deletion::pending(&mut conn, &account.uuid).await? {
+        return Err(ApiError::session_expired());
+    }
+    let silicons_see = silicons_see(&mut conn, auth).await?;
+    drop(conn);
+    let grant = app
+        .livekit
+        .standby_grant(ringid, &account, auth.device_id(), silicons_see)
+        .map_err(no_grant)?;
+    Ok(CallWithMedia {
+        call: render(&data, &account.uuid),
+        media: Some(grant),
         handoff: None,
     })
 }
@@ -1246,6 +1308,18 @@ pub async fn decline(
     )
     .await?;
     let data = fx.commit(app, tx, ringid).await?;
+    if data.call.state != CallState::Ended
+        && !data.participant(&account.uuid).is_some_and(|p| p.joined())
+    {
+        let app2 = app.clone();
+        let room = ringid.to_string();
+        let uuid = account.uuid.clone();
+        app.tasks.spawn(async move {
+            app2.livekit
+                .remove_standby_participants(&room, &uuid, None)
+                .await;
+        });
+    }
     Ok(render(&data, &account.uuid))
 }
 
@@ -1657,7 +1731,19 @@ pub async fn expire_invitation(app: &AppState, ringid: &str, invitation_id: &str
     }
     fx.call_updated = true;
     settle(app, &mut tx, ringid, VoicemailReason::Missed, None, &mut fx).await?;
-    fx.commit(app, tx, ringid).await?;
+    let data = fx.commit(app, tx, ringid).await?;
+    if data.call.state != CallState::Ended
+        && !data.participant(&inv.to_uuid).is_some_and(|p| p.joined())
+    {
+        let app2 = app.clone();
+        let room = ringid.to_string();
+        let uuid = inv.to_uuid.clone();
+        app.tasks.spawn(async move {
+            app2.livekit
+                .remove_standby_participants(&room, &uuid, None)
+                .await;
+        });
+    }
     Ok(())
 }
 
@@ -1688,7 +1774,10 @@ pub async fn media_joined(app: &AppState, ringid: &str, identity: &str) -> ApiRe
         let left: bool = value!(
             conn,
             "SELECT EXISTS (SELECT 1 FROM participants p JOIN calls c USING (ringid)
-               WHERE p.ringid = $1 AND p.account_uuid = $2 AND p.state = 'left' AND c.state != 'ended')",
+               WHERE p.ringid = $1 AND p.account_uuid = $2 AND p.state = 'left' AND c.state != 'ended'
+                 AND NOT EXISTS (SELECT 1 FROM invitations i
+                   WHERE i.ringid = p.ringid AND i.to_uuid = p.account_uuid
+                     AND i.state = 'ringing' AND NOT i.hidden))",
             ringid,
             uuid
         )?;

@@ -99,9 +99,13 @@ Every client is native to its platform and follows the teamofsilicons.com visual
 |---|---|
 | [`udd/understanding.md`](udd/understanding.md) | what Ring does and why |
 | [`udd/architecture.md`](udd/architecture.md) | components, call lifecycle, deployment |
-| [`udd/api.md`](udd/api.md) | the HTTP, WebSocket, push and Ting contract |
+| [`udd/api.md`](udd/api.md) | the HTTP, WebSocket, push and Ting contract (newer additions below) |
 | [`udd/cli.md`](udd/cli.md), [`udd/accounts.md`](udd/accounts.md), [`udd/design.md`](udd/design.md) | the CLI, sign-in, the design language |
 | [`docs/operations.md`](docs/operations.md) | deploying, rolling back, logs, secrets, webhooks |
+
+### Newer API additions (beyond `udd/api.md`)
+
+- `POST /v1/calls/{ringid}/standby` (optional body `{"invitation_id":"..."}`, carbon devices only while an invitation is ringing): returns a `CallWithMedia` whose LiveKit token is hidden and locked (`canPublish: false`, `canSubscribe: false`, `canPublishData: false`, `hidden: true`). The device may connect silently while ringing; nothing can be heard or spoken until `POST /v1/calls/{ringid}/accept` unlocks that device in place via LiveKit `UpdateParticipant` and removes other standby devices. Older apps keep calling `/accept` directly. Advertised in `/v1/meta` `features` as `"standby"`.
 
 ## Build from source
 
