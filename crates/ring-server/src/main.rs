@@ -156,7 +156,6 @@ async fn new_app(config: Config) -> Result<AppState, Box<dyn std::error::Error +
         s3,
         conversions: recordings::Conversions::default(),
         timers: timers::Timers::default(),
-        interfaces: interface::InterfaceTokens::default(),
         stopping: CancellationToken::new(),
         stopping_done: CancellationToken::new(),
         tasks: TaskTracker::new(),

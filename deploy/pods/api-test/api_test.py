@@ -18,7 +18,7 @@ from client import (
 )  # fmt: skip
 
 PASSED, FAILED = [], []
-PUBLIC = {"/healthz", "/readyz", "/v1/meta", "/v1/interface.md", "/v1/voices"}
+PUBLIC = {"/healthz", "/health", "/readyz", "/v1/meta", "/v1/interface.md", "/v1/voices"}
 OWN_CHECK = {"/v1/accounts/webhook"}  # signed by Accounts instead of a sign-in
 OPUS = {"X-Ring-Supports": "opus_audio"}
 
@@ -86,8 +86,10 @@ W = World()
 
 def health():
     for copy in range(len(COPIES)):
-        status(f"copy {copy + 1} is alive", ring("GET", "/healthz", copy=copy), 200)
-        status(f"copy {copy + 1} is ready", ring("GET", "/readyz", copy=copy), 200)
+        for path in ("/healthz", "/health", "/readyz"):
+            answer = ring("GET", path, copy=copy)
+            status(f"copy {copy + 1} {path}", answer, 200)
+            check(f"copy {copy + 1} {path} answers plain ok without version", answer.json == {"status": "ok"}, answer.json)
         for path in ("/internal/media", "/internal/livekit/webhook"):
             answer = send("POST" if "webhook" in path else "GET", COPIES[copy] + path)
             status(f"{path} is not on the public port of copy {copy + 1}", answer, 404)

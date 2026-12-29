@@ -34,7 +34,7 @@ Main groups of addresses:
 
 | Address | What it does | File |
 |---|---|---|
-| `/healthz`, `/v1/meta`, `/v1/interface.md` | health, what this server supports, the guide for Interfaces | `router.rs` |
+| `/healthz`, `/health`, `/readyz`, `/v1/meta`, `/v1/interface.md` | health, readiness, what this server supports, the guide for Interfaces | `router.rs` |
 | `/v1/auth/…`, `/v1/me`, `/v1/session`, `/v1/devices…` | sign-in, sign-out, devices, deleting a Ring account | `sessions.rs`, `deletion.rs` |
 | `/v1/calls…`, `/v1/people/recent` | place, standby (silent pre-connect while ringing), answer, decline, leave, invite, move, list calls | `calls/` |
 | `/v1/calls/{id}/transcript`, `/messages`, `/delegations` | what was said, and talking to a representative | `transcript.rs` |
