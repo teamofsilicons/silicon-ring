@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use livekit_api::access_token::{AccessToken, TokenVerifier, VideoGrants};
 use livekit_api::services::room::{CreateRoomOptions, RoomClient, UpdateParticipantOptions};
-use livekit_protocol::ParticipantPermission;
 use livekit_api::webhooks::WebhookReceiver;
+use livekit_protocol::ParticipantPermission;
 use ring_proto::{Account, MediaGrant, Time, internal::SILICON_VIDEO_ATTRIBUTE};
 
 use crate::config::Config;

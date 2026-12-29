@@ -90,21 +90,26 @@ specification is in [`udd/cli.md`](udd/cli.md).
 
 ## How it fits together
 
-One host behind Caddy runs `ring-server` (the Rust control plane: API, realtime WebSocket, call
-state in SQLite, push and Ting), `ring-media` (server-side LiveKit participants: representatives on
-OpenAI GPT-Live, the recorder, voicemail, Deepgram transcription) and a self-hosted LiveKit SFU.
-Every client is native to its platform and follows the teamofsilicons.com visual style.
+Ring runs in cluster pods from one container image containing three programs: `ring-server` (the
+Rust control plane: HTTP API, realtime WebSocket, call state in Postgres, push and Ting),
+`ring-media` (server-side LiveKit participants: representatives on OpenAI GPT-Live, the recorder,
+voicemail, Deepgram transcription), and a self-hosted LiveKit SFU backed by Valkey. Recordings and
+voicemail audio live in S3. The web app runs on Vercel. Every client is native to its platform and
+follows the teamofsilicons.com visual style. See [`deploy/pods/README.md`](deploy/pods/README.md)
+for how the pods run and update without dropping live calls.
 
 | Read | For |
 |---|---|
 | [`udd/understanding.md`](udd/understanding.md) | what Ring does and why |
-| [`udd/architecture.md`](udd/architecture.md) | components, call lifecycle, deployment |
+| [`udd/architecture.md`](udd/architecture.md) | components, call lifecycle, design trade-offs |
 | [`udd/api.md`](udd/api.md) | the HTTP, WebSocket, push and Ting contract (newer additions below) |
 | [`udd/cli.md`](udd/cli.md), [`udd/accounts.md`](udd/accounts.md), [`udd/design.md`](udd/design.md) | the CLI, sign-in, the design language |
+| [`deploy/pods/README.md`](deploy/pods/README.md) | how Ring runs in pods (multiple copies, LiveKit, recordings) |
 | [`docs/operations.md`](docs/operations.md) | deploying, rolling back, logs, secrets, webhooks |
 
 ### Newer API additions (beyond `udd/api.md`)
 
+- `GET /health`, `GET /healthz`, `GET /readyz`: answer plain `{"status":"ok"}` with no app name or version. `/health` and `/healthz` are liveness checks; `/readyz` checks database readiness (and returns 503 while shutting down).
 - `POST /v1/calls/{ringid}/standby` (optional body `{"invitation_id":"..."}`, carbon devices only while an invitation is ringing): returns a `CallWithMedia` whose LiveKit token is hidden and locked (`canPublish: false`, `canSubscribe: false`, `canPublishData: false`, `hidden: true`). The device may connect silently while ringing; nothing can be heard or spoken until `POST /v1/calls/{ringid}/accept` unlocks that device in place via LiveKit `UpdateParticipant` and removes other standby devices. Older apps keep calling `/accept` directly. Advertised in `/v1/meta` `features` as `"standby"`.
 
 ## Build from source
@@ -128,10 +133,11 @@ when you change the code. [`deploy/`](deploy/README.md) and [`scripts/`](scripts
 ### Run a server locally
 
 ```sh
-cp .env.example .env.local          # fill in values; never commit them
+cp .env.example .env.local          # fill in the values, with RING_BIND=127.0.0.1:8765; never commit them
 livekit-server --dev                # API key devkey, secret "secret"; or --config your-livekit.yaml
 set -a; . ./.env.local; set +a
-cargo run -p silicon-ring-server    # http://127.0.0.1:8765/healthz
+cargo run -p silicon-ring-server -- migrate
+cargo run -p silicon-ring-server -- serve   # http://127.0.0.1:8765/health
 cargo run -p silicon-ring-media
 cd web && npm run dev               # http://localhost:1420, calling http://localhost:8765
 ```
@@ -160,14 +166,22 @@ environment variable, a saved setting, the default.
 An address must be `https`, or `http` to the same computer. Sign-ins belong to the server that
 issued them, so changing it means signing in again.
 
-### Production builds
+### Production builds and deploys
+
+- **Backend and website:** `.github/workflows/backend.yml` builds the container image (`Dockerfile`),
+  runs `deploy/pods/test.sh` (API tests, migration test, and live two-copy call tests), and deploys
+  to staging on push to `staging` or to production (alongside Vercel for `web/`) on push to `main`.
+  See [`docs/operations.md`](docs/operations.md).
+- **CLI and desktop releases:**
 
 ```sh
-scripts/build-linux-server.sh   # ring-server + ring-media for the AL2023 Graviton host → dist/server/
 scripts/build-cli.sh            # ring CLI archives + SHA256SUMS → dist/cli/
 scripts/package-apps.py         # Silicon Apps packages (Linux) → dist/apps/
-deploy/deploy.py release        # ship to the host; see docs/operations.md
 ```
+
+Tagging `v<version>` runs `.github/workflows/release.yml` to build draft release assets. Legacy
+single-host build and deploy scripts (`scripts/build-linux-server.sh`, `deploy/deploy.py`) remain in
+the repository temporarily and are no longer used for production.
 
 ## License
 

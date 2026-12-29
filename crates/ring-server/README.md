@@ -1,6 +1,6 @@
 # ring-server
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 The control plane of Silicon Ring: one Rust program (axum) that owns every account, device, call and
 voicemail, and tells everybody else what to do. The apps, the web app and the `ring` CLI call its HTTP API
@@ -12,15 +12,19 @@ There is no OpenAPI file. The contract is [`udd/api.md`](../../udd/api.md), and 
 
 ## How it works
 
-`main.rs` reads the settings, opens the database (running any new migration), **ends every call left over
-from before the restart**, starts the background workers and listens.
+`main.rs` reads the settings, connects to Postgres (with `ring-server migrate` running SQL
+migrations before `ring-server serve`), starts background workers, and listens on two ports:
+`RING_BIND` (default `0.0.0.0:8080`, public API) and `RING_INTERNAL_BIND` (default `0.0.0.0:8081`,
+cluster-internal `/internal/media` and `/internal/livekit/webhook`). Running calls survive restarts
+and rolling updates across multiple copies.
 
 A request goes through:
 
 1. `router.rs`: the full list of routes, CORS, a 1 MiB body limit, and `Cache-Control: no-store`.
-2. `extract.rs`: who is asking. A bearer token is a Ring session, or an access token that Accounts issued for
-   Ring to a Silicon Interface (`interface.rs`). The web app uses the `ring_session` cookie, and then every
-   change also needs the header `X-Ring-Client: web`.
+2. `extract.rs`: who is asking. A bearer token is a Ring session, or an access token that Accounts
+   issued for Ring to a Silicon Interface (`interface.rs`, checked via `silicon-accounts-client`'s
+   `TokenChecker`). The web app uses the `ring_session` cookie, and then every change also needs
+   the header `X-Ring-Client: web`.
 3. `idempotency.rs`: for creating calls, invites, messages and voicemail, a retry with the same
    `Idempotency-Key` gets the first answer again for 24 hours.
 4. The handler. Failures become the one error shape in `error.rs`.
@@ -34,7 +38,7 @@ Main groups of addresses:
 
 | Address | What it does | File |
 |---|---|---|
-| `/healthz`, `/health`, `/readyz`, `/v1/meta`, `/v1/interface.md` | health, readiness, what this server supports, the guide for Interfaces | `router.rs` |
+| `/healthz`, `/health`, `/readyz`, `/v1/meta`, `/v1/interface.md` | plain `{"status":"ok"}` health/readiness, server features, guide for Interfaces | `router.rs` |
 | `/v1/auth/…`, `/v1/me`, `/v1/session`, `/v1/devices…` | sign-in, sign-out, devices, deleting a Ring account | `sessions.rs`, `deletion.rs` |
 | `/v1/calls…`, `/v1/people/recent` | place, standby (silent pre-connect while ringing), answer, decline, leave, invite, move, list calls | `calls/` |
 | `/v1/calls/{id}/transcript`, `/messages`, `/delegations` | what was said, and talking to a representative | `transcript.rs` |
@@ -44,7 +48,7 @@ Main groups of addresses:
 | `/v1/accounts/{ref}`, `/v1/blocks…`, `/v1/notifications` | look somebody up, block, Ting on or off | `accounts.rs`, `blocks.rs`, `ting.rs` |
 | `/v1/ws` | live events | `realtime.rs` |
 | `/v1/accounts/webhook` | signed events from Silicon Accounts | `hooks.rs` |
-| `/internal/…` | ring-media and LiveKit, on this host only; Caddy never forwards it | `media.rs`, `hooks.rs` |
+| `/internal/…` | ring-media and LiveKit, on `RING_INTERNAL_BIND` (8081) only; never exposed on the public port | `media.rs`, `hooks.rs` |
 
 Workers that run all the time: the Ting outbox and transcript batches, unfinished account deletions, restores
 from the recording archive, compressing the oldest recordings, and an hourly clean-up.
@@ -52,22 +56,25 @@ from the recording archive, compressing the oldest recordings, and an hourly cle
 ## Run and test
 
 ```sh
-cp .env.example .env.local     # at the top of the repository; fill it in, never commit it
+cp .env.example .env.local     # at the top of the repository; fill it in, with RING_BIND=127.0.0.1:8765
 set -a; . ./.env.local; set +a
-cargo run -p silicon-ring-server            # http://127.0.0.1:8765/healthz
-cargo test --locked -p silicon-ring-server  # unit tests; no network needed
+cargo run -p silicon-ring-server -- migrate
+cargo run -p silicon-ring-server -- serve   # http://127.0.0.1:8765/health
+RING_TEST_DATABASE_URL=postgres://... cargo test --locked -p silicon-ring-server
 cargo clippy --locked -p silicon-ring-server --all-targets -- -D warnings
 ```
 
-It needs a LiveKit server and an app secret from Silicon Accounts to start a real call. The release build for
-the host is `scripts/build-linux-server.sh`.
+It needs Postgres, a LiveKit server, and an app secret from Silicon Accounts to start a real call.
+Production builds come from the root `Dockerfile` via `.github/workflows/backend.yml`.
 
 ## Settings and addresses
 
 Everything comes from environment variables, read once in `config.rs`; a missing required one stops the
-program with a clear message. [`.env.example`](../../.env.example) lists and explains each. The ones to know:
+program with a clear message. [`deploy/pod.yaml`](../../deploy/pod.yaml) and [`.env.example`](../../.env.example)
+list and explain each. The ones to know:
 
-- `RING_BIND`, `RING_DATA_DIR`: where it listens and keeps its data.
+- `DATABASE_URL`: direct Postgres connection string (must not pass through a transaction pooler).
+- `RING_BIND`, `RING_INTERNAL_BIND`: public and cluster-internal listen addresses.
 - `SILICON_RING_BACKEND_URL`, `SILICON_RING_URL`: its own address and the web app's. Only that site may call it
   from a browser; `RING_ALLOWED_ORIGINS` adds others.
 - `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_TING_BACKEND_URL`: the other services it calls. The defaults are in
@@ -78,20 +85,22 @@ program with a clear message. [`.env.example`](../../.env.example) lists and exp
 
 ## Where data is kept
 
-- **SQLite**, `ring.sqlite3` in `RING_DATA_DIR` (default `/var/lib/ring`), with its migrations in `db.rs`.
-- **S3**: recordings, voicemail and backups. The database keeps only the file's key.
+- **Postgres**, with SQL migrations in `crates/ring-server/migrations/`.
+- **S3**: recordings, voicemail and greetings. The database keeps only the file's key.
 - Accounts' refresh tokens are encrypted with `RING_ENCRYPTION_KEY`; Ring's own session tokens are stored
   only as hashes.
 
 ## Things that surprise people
 
-- **A restart ends live calls**, and no script checks for them first. See `docs/operations.md`.
+- Multiple copies share Postgres and notify each other via `LISTEN`/`NOTIFY`. On shutdown, open
+  WebSockets close with 1013 so devices reconnect to another copy without dropping live calls.
 - Changing `RING_ENCRYPTION_KEY` signs everybody out.
 - People are keyed by their Accounts `uuid`. `c:alice` can change and is only for finding and showing them.
 - Each sign-in remembers which Accounts issued it. With another Accounts address those sign-ins stop counting, and
   their tokens are never sent to the new one.
 - It serves no pages. The web app runs on Vercel.
-- Never edit a migration that has been released: add a new one at the end of the list.
+- Never edit a migration that has been released: add a new one at the end of the list, and keep
+  schema changes compatible with the currently live server during rollout and rollback.
 - A silicon has no WebSocket ringing: it hears about calls through Ting.
 - A blocked caller sees a normal unanswered call. Code that lists calls or sends events must keep hiding it.
-- The caller's address comes from `X-Forwarded-For` only when the request arrives from this host (Caddy).
+- Open WebSockets rely on Accounts' signed webhook and an hourly session check rather than periodic token polling.

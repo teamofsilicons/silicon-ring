@@ -60,7 +60,12 @@ fn test_access_token(issuer: &str, uuid: &str, jti: &str) -> String {
         "mid": format!("ring:{uuid}"),
         "fid": format!("fam_{uuid}"),
     });
-    jsonwebtoken::encode(&header, &claims, &jsonwebtoken::EncodingKey::from_ed_der(&der)).unwrap()
+    jsonwebtoken::encode(
+        &header,
+        &claims,
+        &jsonwebtoken::EncodingKey::from_ed_der(&der),
+    )
+    .unwrap()
 }
 
 async fn outside(told: Arc<Outside>, request: Request) -> Response {
@@ -139,7 +144,11 @@ async fn outside(told: Arc<Outside>, request: Request) -> Response {
             .nth(1)
             .and_then(|t| t.split('&').next())
             .and_then(|jwt| jwt.split('.').nth(1))
-            .and_then(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(p).ok())
+            .and_then(|p| {
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(p)
+                    .ok()
+            })
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| v["sub"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "two".into())
@@ -499,11 +508,7 @@ async fn health_and_ready_answer_plain_ok_without_version() {
     let app = &stage.copies[0];
     for path in ["/healthz", "/health", "/readyz"] {
         let resp = crate::router::build(app.clone())
-            .oneshot(
-                Request::get(path)
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::get(path).body(axum::body::Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{path}");

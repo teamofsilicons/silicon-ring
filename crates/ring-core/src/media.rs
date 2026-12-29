@@ -147,8 +147,7 @@ impl StandbyMedia {
         if !unlocked {
             let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
             while !unlocked {
-                let Ok(Some(event)) =
-                    tokio::time::timeout_at(deadline, self.events.recv()).await
+                let Ok(Some(event)) = tokio::time::timeout_at(deadline, self.events.recv()).await
                 else {
                     break;
                 };

@@ -136,8 +136,8 @@ pub enum FromMedia {
         /// Whether representatives can see cameras. Absent from older workers.
         #[serde(default)]
         silicon_video: bool,
-        /// Whether it compresses what it stores and takes `audio.convert`. Absent from older
-        /// workers.
+        /// Always true for current workers; kept on the wire for rolling updates with older
+        /// ring-server copies.
         #[serde(default)]
         stores_opus: bool,
     },

@@ -29,17 +29,16 @@ type LkCalls = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// LiveKit's answer to every request, which is protobuf: field 1 is a list of participants, whose
 /// field 2 is their identity. To anything but a question for those it reads as empty.
-async fn livekit(
-    in_room: InRoom,
-    lk_calls: LkCalls,
-    request: Request,
-) -> axum::response::Response {
+async fn livekit(in_room: InRoom, lk_calls: LkCalls, request: Request) -> axum::response::Response {
     let path = request.uri().path().to_owned();
     let req_bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
         .await
         .unwrap_or_default()
         .to_vec();
-    lk_calls.lock().unwrap().push((path.clone(), req_bytes.clone()));
+    lk_calls
+        .lock()
+        .unwrap()
+        .push((path.clone(), req_bytes.clone()));
     let Some(identities) = in_room.lock().unwrap().clone() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -88,9 +87,8 @@ impl Stage {
         let lk_calls: LkCalls = Arc::new(Mutex::new(vec![]));
         let state = in_room.clone();
         let calls_state = lk_calls.clone();
-        let router = axum::Router::new().fallback(move |request: Request| {
-            livekit(state.clone(), calls_state.clone(), request)
-        });
+        let router = axum::Router::new()
+            .fallback(move |request: Request| livekit(state.clone(), calls_state.clone(), request));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -911,7 +909,9 @@ async fn standby_is_inaudible_until_answer_and_handles_two_devices_decline_hando
     tokio::time::sleep(Duration::from_millis(80)).await;
     let calls2 = stage.lk_calls.lock().unwrap().clone();
     assert!(
-        !calls2.iter().any(|(p, _)| p.ends_with("/UpdateParticipant")),
+        !calls2
+            .iter()
+            .any(|(p, _)| p.ends_with("/UpdateParticipant")),
         "decline must never unlock standby"
     );
     assert!(

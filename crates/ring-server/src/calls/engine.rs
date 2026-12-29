@@ -283,8 +283,7 @@ async fn start_recorder(
     data: &CallData,
     fx: &mut Effects,
 ) -> Result<()> {
-    let opus = media::stores_opus(tx).await?;
-    let key = crate::recordings::recording_key(app, opus, &data.call.ringid);
+    let key = crate::recordings::recording_key(app, &data.call.ringid);
     exec!(
         tx,
         "UPDATE calls SET recording_status = 'recording', recording_key = $2 WHERE ringid = $1",
@@ -549,7 +548,6 @@ async fn enter_voicemail(
                     .map(|d| livekit::carbon_identity(caller_uuid, d))
             })
             .unwrap_or_default();
-        let opus = media::stores_opus(tx).await?;
         match app.livekit.voicemail_token(ringid) {
             Ok(token) => fx.media.push(ToMedia::VoicemailStart {
                 ringid: ringid.to_string(),
@@ -559,7 +557,7 @@ async fn enter_voicemail(
                 voice: callee_settings.voice.clone(),
                 max_seconds: ring_proto::VOICEMAIL_MAX_SECONDS,
                 token,
-                s3_key: crate::recordings::voicemail_key(app, opus, &voicemail_id),
+                s3_key: crate::recordings::voicemail_key(app, &voicemail_id),
             }),
             Err(error) => tracing::error!(%error, "could not mint a voicemail token"),
         }
@@ -1168,9 +1166,7 @@ pub async fn accept(
         expect_media(&mut tx, ringid, &account.uuid, &grant.identity).await?;
     }
     let data = fx.commit(app, tx, ringid).await?;
-    if !silicon
-        && let Some(grant) = &media
-    {
+    if !silicon && let Some(grant) = &media {
         if let Err(error) = app
             .livekit
             .unlock_participant(ringid, &grant.identity, true)
@@ -2370,12 +2366,11 @@ pub async fn leave_text_voicemail(
     )
     .await?;
     fx.entry(entry, None);
-    let opus = media::stores_opus(&mut tx).await?;
     fx.media.push(ToMedia::VoicemailSynthesize {
         voicemail_id: voicemail_id.clone(),
         text,
         voice,
-        s3_key: crate::recordings::voicemail_key(app, opus, &voicemail_id),
+        s3_key: crate::recordings::voicemail_key(app, &voicemail_id),
     });
     let after = load(&mut tx, ringid)
         .await?
