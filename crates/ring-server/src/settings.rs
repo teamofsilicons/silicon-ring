@@ -337,11 +337,12 @@ pub async fn voices(
     headers: axum::http::HeaderMap,
 ) -> Json<VoiceList> {
     let default = match session_token(&headers) {
-        Some((token, via_cookie)) => match authenticate_any(&app, &headers, &token, via_cookie).await
-        {
-            Ok(auth) => ring_proto::default_voice(auth.account.kind),
-            Err(_) => ring_proto::DEFAULT_VOICE,
-        },
+        Some((token, via_cookie)) => {
+            match authenticate_any(&app, &headers, &token, via_cookie).await {
+                Ok(auth) => ring_proto::default_voice(auth.account.kind),
+                Err(_) => ring_proto::DEFAULT_VOICE,
+            }
+        }
         None => ring_proto::DEFAULT_VOICE,
     };
     Json(VoiceList {

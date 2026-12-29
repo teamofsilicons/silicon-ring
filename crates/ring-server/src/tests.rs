@@ -737,7 +737,10 @@ async fn silicon_default_voice_and_migration() {
         .unwrap();
     }
 
-    let add_session = async |conn: &mut crate::db::Conn, uuid: &str, device: &str, created_at: i64| {
+    let add_session = async |conn: &mut crate::db::Conn,
+                             uuid: &str,
+                             device: &str,
+                             created_at: i64| {
         exec!(
             conn,
             "INSERT INTO sessions (device_id, token_hash, account_uuid, platform, created_at, last_seen_at, expires_at, signed_in_at)
@@ -750,19 +753,22 @@ async fn silicon_default_voice_and_migration() {
         )
         .unwrap();
     };
-    let add_settings =
-        async |conn: &mut crate::db::Conn, uuid: &str, voice: &str, revision: i64, updated_at: i64| {
-            exec!(
-                conn,
-                "INSERT INTO settings (account_uuid, voice, revision, updated_at)
+    let add_settings = async |conn: &mut crate::db::Conn,
+                              uuid: &str,
+                              voice: &str,
+                              revision: i64,
+                              updated_at: i64| {
+        exec!(
+            conn,
+            "INSERT INTO settings (account_uuid, voice, revision, updated_at)
                  VALUES ($1, $2, $3, $4)",
-                uuid,
-                voice,
-                revision,
-                updated_at
-            )
-            .unwrap();
-        };
+            uuid,
+            voice,
+            revision,
+            updated_at
+        )
+        .unwrap();
+    };
 
     // Never chose: settings created right at sign-in.
     add_session(&mut conn, "si_untouched", "dev_si_untouched", t0).await;
@@ -814,7 +820,11 @@ async fn silicon_default_voice_and_migration() {
 
     let mut conn = stage.app.db.conn().await.unwrap();
     let voice_of = async |conn: &mut crate::db::Conn, uuid: &str| {
-        crate::settings::load(conn, uuid).await.unwrap().settings.voice
+        crate::settings::load(conn, uuid)
+            .await
+            .unwrap()
+            .settings
+            .voice
     };
     assert_eq!(
         voice_of(&mut conn, "si_untouched").await,
@@ -843,8 +853,12 @@ async fn silicon_default_voice_and_migration() {
         ring_proto::DEFAULT_SILICON_VOICE
     );
     assert_eq!(voice_of(&mut conn, "c_new").await, "gleam");
-    crate::settings::ensure_row(&mut conn, "si_new").await.unwrap();
-    crate::settings::ensure_row(&mut conn, "c_new").await.unwrap();
+    crate::settings::ensure_row(&mut conn, "si_new")
+        .await
+        .unwrap();
+    crate::settings::ensure_row(&mut conn, "c_new")
+        .await
+        .unwrap();
     assert_eq!(
         voice_of(&mut conn, "si_new").await,
         ring_proto::DEFAULT_SILICON_VOICE
@@ -878,7 +892,10 @@ async fn silicon_default_voice_and_migration() {
 
     // A migrated silicon who explicitly switches back to gleam keeps gleam across later migrates.
     let patch_req = Request::patch("/v1/settings")
-        .header("authorization", format!("Bearer {}", token("dev_si_untouched")))
+        .header(
+            "authorization",
+            format!("Bearer {}", token("dev_si_untouched")),
+        )
         .header("content-type", "application/json")
         .body(axum::body::Body::from(r#"{"voice":"gleam"}"#))
         .unwrap();
