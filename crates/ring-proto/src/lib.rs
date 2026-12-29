@@ -494,8 +494,7 @@ pub fn natural_voices() -> Vec<Voice> {
 
 /// Default voice for carbons (people).
 pub const DEFAULT_VOICE: &str = "gleam";
-/// Default voice for silicons. Change this single constant to pick another default
-/// (compare `"stone"`, `"meridian"`, and `"vesper"` with `scripts/sample-voices.py`).
+/// Default voice for silicons.
 pub const DEFAULT_SILICON_VOICE: &str = "stone";
 
 /// Default voice for an account of `kind`.

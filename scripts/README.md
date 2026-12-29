@@ -16,7 +16,6 @@ in `.github/workflows/`. Nothing here changes the production host; that is [`dep
 | `apps-install/` | the scripts inside those packages that install the desktop app | |
 | `gen-assets.py` | the sounds and icon pictures in `assets/` | `rsvg-convert` |
 | `gpt-live-harness/` | measures the voice model; see its [README](gpt-live-harness/README.md) | a paid OpenAI key |
-| `sample-voices.py` | speaks one sentence with Stone, Meridian and Vesper to WAV files | your `OPENAI_API_KEY` |
 
 `al2023-toolchain.sh`, `check-linux-binary.sh`, `make-archive.py` and `server-receipt.py` are helpers that the
 build scripts and GitHub call.
