@@ -68,7 +68,7 @@ The MSI, after publishing:
 
 ```powershell
 dotnet tool install --global wix --version 5.0.2
-wix build windows/installer/Ring.wxs -arch x64 -d PublishDir=$PWD\out\Ring -d Version=1.3.0 -o Ring-windows-x64.msi
+wix build windows/installer/Ring.wxs -arch x64 -d PublishDir=$PWD\out\Ring -d Version=1.4.0 -o Ring-windows-x64.msi
 ```
 
 A debug build draws the call screens with made-up people and pictures, saves a screenshot of each
