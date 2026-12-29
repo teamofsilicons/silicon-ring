@@ -142,6 +142,18 @@ impl ApiError {
         .retryable()
     }
 
+    /// No call can start, because LiveKit does not answer. Most apps show the message without the
+    /// hint, so it has to say everything by itself.
+    pub fn no_calls() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            codes::DEPENDENCY_UNAVAILABLE,
+            "Calls aren't working right now. The problem is on our side, not yours.",
+        )
+        .hint("Please try again a little later.")
+        .retryable()
+    }
+
     pub fn rate_limited() -> Self {
         Self::new(
             StatusCode::TOO_MANY_REQUESTS,

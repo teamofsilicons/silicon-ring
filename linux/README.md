@@ -170,7 +170,8 @@ linux/package.sh --no-build     # package an existing build
 Outputs go to `linux/dist/`. The `.deb` is built with `dpkg-deb` and gets its library
 dependencies from `dpkg-shlibdeps`. The AppImage bundles GTK4 and libadwaita with `linuxdeploy`
 and `linuxdeploy-plugin-gtk`, then packs it with `appimagetool` (set `LINUXDEPLOY`,
-`LINUXDEPLOY_PLUGIN_GTK` and `APPIMAGETOOL`; `patchelf` must be installed). `package.sh` puts
+`LINUXDEPLOY_PLUGIN_GTK` and `APPIMAGETOOL`; `patchelf` must be installed). `fetch-tools.sh` fetches
+these three in a fixed version and checks them. `package.sh` puts
 GTK's, libadwaita's and AppStream's libraries back unmodified after linuxdeploy, because its
 patchelf pass moves the resources they embed and GTK then aborts at start-up. With
 `appimagetool` alone it builds an AppImage that uses the system's GTK4 and libadwaita.

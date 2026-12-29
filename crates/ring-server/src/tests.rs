@@ -702,3 +702,41 @@ async fn a_page_of_calls_takes_a_fixed_number_of_queries() {
     assert!((1..=12).contains(&many), "{many} queries");
     stage.end().await;
 }
+
+#[tokio::test]
+async fn call_without_livekit_explains_clearly_and_stores_nothing() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    *stage.in_room.lock().unwrap() = None;
+    let err = engine::create(
+        &stage.app,
+        &stage.on("dev_1").await,
+        CreateCall {
+            to: "c:two".into(),
+            video: false,
+            start: None,
+            context: None,
+            context_mode: None,
+            approval_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(err.code, ring_proto::codes::DEPENDENCY_UNAVAILABLE);
+    assert!(
+        err.message.starts_with("Calls aren't working right now."),
+        "{}",
+        err.message
+    );
+    let mut conn = stage.app.db.conn().await.unwrap();
+    let count: i64 = value!(conn, "SELECT count(*) FROM calls").unwrap();
+    assert_eq!(count, 0);
+    drop(conn);
+
+    *stage.in_room.lock().unwrap() = Some(vec![]);
+    let made = stage.call().await;
+    assert_eq!(made.call.state, ring_proto::CallState::Ringing);
+    stage.end().await;
+}

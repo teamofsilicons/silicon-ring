@@ -419,6 +419,24 @@ def silicon_calls():
     a.close()
 
 
+def no_livekit():
+    """While LiveKit is away, nobody can call. They read why, nothing rings, and nothing stays open."""
+    caller, called, silicon = Person("c:nolivekit", "phone", "ios"), Person("c:wouldring", "phone", "ios"), Person("si:nolivekit")
+    hears = called.listen(1)
+    control(8092, {"down": True})
+    for what, who, body in (("a call", caller, {}), ("a video call", caller, {"video": True}), ("a silicon's call", silicon, {"start": "Hello"}), ("its next one", silicon, {"start": "Hello"})):
+        answer = ring("POST", "/v1/calls", who, {"to": "c:wouldring", **body})
+        status(f"{what} without LiveKit", answer, 503, code="dependency_unavailable")
+        check("and the reason, in words for people", answer.json["error"]["message"].startswith("Calls aren't working right now."), answer)
+    check("no such call is stored", all(not ring("GET", "/v1/calls", who).json["items"] for who in (caller, called, silicon)))
+    check("and nothing rang", not any(m["type"].startswith("call.") for m in hears.messages), hears.messages)
+    control(8092, {"down": False})
+    answer = ring("POST", "/v1/calls", caller, {"to": "c:wouldring"})
+    status("with LiveKit back, a call works", answer, 200, 201)
+    check("and rings", hears.wait("call.incoming"), hears.messages)
+    ring("POST", "/v1/calls/{ringid}/leave", caller, ringid=answer.json["call"]["ringid"])
+
+
 def voicemail():
     ready = until(lambda: [v for v in ring("GET", "/v1/voicemails", W.ada).json["items"] if v["audio_status"] == "ready"], 10)
     listed = ring("GET", "/v1/voicemails", W.ada, query="?unread=true&limit=10")
@@ -628,7 +646,7 @@ def main():
     check("two media workers connect", all(m.status == 101 for m in W.media))
     for part in (
         health, sign_in, website_sign_in, me_and_devices, people, preferences, two_people_call, one_key_one_call,
-        nobody_answers, left_alone, silicon_calls, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
+        nobody_answers, left_alone, silicon_calls, no_livekit, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
         nobody_answered, too_many,
     ):  # fmt: skip
         print(f"- {part.__name__.replace('_', ' ').replace('<lambda>', 'without sign in')}", flush=True)

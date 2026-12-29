@@ -797,7 +797,7 @@ async fn make(app: &AppState, auth: &Auth, new: NewCall) -> ApiResult<CreatedCal
     let silicon = auth.is_silicon();
     if let Err(error) = app.livekit.create_room(&ringid).await {
         tracing::error!(%error, "could not create the LiveKit room");
-        return Err(ApiError::dependency("Ring media"));
+        return Err(ApiError::no_calls());
     }
     let media: Option<MediaGrant> = if silicon {
         None
