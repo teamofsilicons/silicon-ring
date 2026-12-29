@@ -418,6 +418,9 @@ data class OfferHandoff(val deviceId: String)
 data class AcceptCall(val invitationId: String? = null)
 
 @Serializable
+data class StandbyCall(val invitationId: String? = null)
+
+@Serializable
 data class DeclineCall(val invitationId: String? = null, val reason: String? = null, val giveNoReason: Boolean = false)
 
 @Serializable

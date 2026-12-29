@@ -4,6 +4,8 @@ answering at once, timers, and saved sign-ins that may be used only once.
 
 Everything Ring talks to is a stand-in (stand_ins.py), so nothing leaves the test's network. See run.sh."""
 
+import base64
+import json
 import re
 import sys
 import time
@@ -16,7 +18,7 @@ from client import (
 )  # fmt: skip
 
 PASSED, FAILED = [], []
-PUBLIC = {"/healthz", "/readyz", "/v1/meta", "/v1/interface.md", "/v1/voices"}
+PUBLIC = {"/healthz", "/health", "/readyz", "/v1/meta", "/v1/interface.md", "/v1/voices"}
 OWN_CHECK = {"/v1/accounts/webhook"}  # signed by Accounts instead of a sign-in
 OPUS = {"X-Ring-Supports": "opus_audio"}
 
@@ -84,8 +86,10 @@ W = World()
 
 def health():
     for copy in range(len(COPIES)):
-        status(f"copy {copy + 1} is alive", ring("GET", "/healthz", copy=copy), 200)
-        status(f"copy {copy + 1} is ready", ring("GET", "/readyz", copy=copy), 200)
+        for path in ("/healthz", "/health", "/readyz"):
+            answer = ring("GET", path, copy=copy)
+            status(f"copy {copy + 1} {path}", answer, 200)
+            check(f"copy {copy + 1} {path} answers plain ok without version", answer.json == {"status": "ok"}, answer.json)
         for path in ("/internal/media", "/internal/livekit/webhook"):
             answer = send("POST" if "webhook" in path else "GET", COPIES[copy] + path)
             status(f"{path} is not on the public port of copy {copy + 1}", answer, 404)
@@ -213,6 +217,7 @@ def two_people_call():
         ("POST", "/v1/calls/{ringid}/leave", {}),
         ("POST", "/v1/calls/{ringid}/invite", {"to": "c:eve"}),
         ("POST", "/v1/calls/{ringid}/media", {}),
+        ("POST", "/v1/calls/{ringid}/standby", {}),
         ("POST", "/v1/calls/{ringid}/handoff", {"device_id": W.eve.device}),
         ("DELETE", "/v1/calls/{ringid}/handoff", None),
         ("GET", "/v1/calls/{ringid}/transcript", None),
@@ -233,6 +238,11 @@ def two_people_call():
     status("call yourself", ring("POST", "/v1/calls", W.ada, {"to": "c:ada"}), 400)
     status("a call to nothing", ring("POST", "/v1/calls", W.ada, {}), 400, 422)
     status("silence it", ring("POST", "/v1/calls/{ringid}/silence", W.bob, {}, ringid=call), 200)
+    standby = ring("POST", "/v1/calls/{ringid}/standby", W.bob, {}, ringid=call)
+    status("standby while ringing", standby, 200)
+    sb_tok = standby.json["media"]["token"].split(".")[1]
+    sb_claims = json.loads(base64.urlsafe_b64decode(sb_tok + "=="))["video"]
+    check("standby token cannot hear or speak and is hidden", sb_claims.get("canSubscribe") is False and sb_claims.get("canPublish") is False and sb_claims.get("hidden") is True, sb_claims)
 
     answers = at_once(
         lambda: ring("POST", "/v1/calls/{ringid}/accept", W.bob, {}, copy=0, ringid=call),
@@ -417,6 +427,24 @@ def silicon_calls():
     status("revoke it", ring("DELETE", "/v1/context/approvals/{id}", W.scout, id=approval), 200, 204)
     check("it is gone", approval not in str(ring("GET", "/v1/context/approvals", W.scout).json))
     a.close()
+
+
+def no_livekit():
+    """While LiveKit is away, nobody can call. They read why, nothing rings, and nothing stays open."""
+    caller, called, silicon = Person("c:nolivekit", "phone", "ios"), Person("c:wouldring", "phone", "ios"), Person("si:nolivekit")
+    hears = called.listen(1)
+    control(8092, {"down": True})
+    for what, who, body in (("a call", caller, {}), ("a video call", caller, {"video": True}), ("a silicon's call", silicon, {"start": "Hello"}), ("its next one", silicon, {"start": "Hello"})):
+        answer = ring("POST", "/v1/calls", who, {"to": "c:wouldring", **body})
+        status(f"{what} without LiveKit", answer, 503, code="dependency_unavailable")
+        check("and the reason, in words for people", answer.json["error"]["message"].startswith("Calls aren't working right now."), answer)
+    check("no such call is stored", all(not ring("GET", "/v1/calls", who).json["items"] for who in (caller, called, silicon)))
+    check("and nothing rang", not any(m["type"].startswith("call.") for m in hears.messages), hears.messages)
+    control(8092, {"down": False})
+    answer = ring("POST", "/v1/calls", caller, {"to": "c:wouldring"})
+    status("with LiveKit back, a call works", answer, 200, 201)
+    check("and rings", hears.wait("call.incoming"), hears.messages)
+    ring("POST", "/v1/calls/{ringid}/leave", caller, ringid=answer.json["call"]["ringid"])
 
 
 def voicemail():
@@ -628,7 +656,7 @@ def main():
     check("two media workers connect", all(m.status == 101 for m in W.media))
     for part in (
         health, sign_in, website_sign_in, me_and_devices, people, preferences, two_people_call, one_key_one_call,
-        nobody_answers, left_alone, silicon_calls, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
+        nobody_answers, left_alone, silicon_calls, no_livekit, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
         nobody_answered, too_many,
     ):  # fmt: skip
         print(f"- {part.__name__.replace('_', ' ').replace('<lambda>', 'without sign in')}", flush=True)

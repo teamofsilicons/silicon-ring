@@ -1,7 +1,7 @@
 //! Calls from the request to the last timer, on a real Postgres (`db::testing`). LiveKit is a
 //! stand-in that says who is in the room, and ring-media is a row that says it is connected.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,17 +24,53 @@ use crate::{events, media, router, timers};
 /// Who is in every room, or `None` when LiveKit does not answer.
 type InRoom = Arc<Mutex<Option<Vec<String>>>>;
 
+/// Recorded LiveKit Twirp calls: `(path, raw protobuf body)`.
+type LkCalls = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
 /// LiveKit's answer to every request, which is protobuf: field 1 is a list of participants, whose
 /// field 2 is their identity. To anything but a question for those it reads as empty.
-fn livekit(in_room: &InRoom, request: &Request) -> axum::response::Response {
+async fn livekit(
+    in_room: InRoom,
+    lk_calls: LkCalls,
+    locked: Arc<AtomicBool>,
+    request: Request,
+) -> axum::response::Response {
+    let path = request.uri().path().to_owned();
+    let req_bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default()
+        .to_vec();
+    lk_calls
+        .lock()
+        .unwrap()
+        .push((path.clone(), req_bytes.clone()));
     let Some(identities) = in_room.lock().unwrap().clone() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    if path.ends_with("/UpdateParticipant") {
+        let present = identities
+            .iter()
+            .any(|id| req_bytes.windows(id.len()).any(|w| w == id.as_bytes()));
+        if !present {
+            return (
+                StatusCode::NOT_FOUND,
+                [("content-type", "application/json")],
+                r#"{"code":"not_found","msg":"participant does not exist"}"#,
+            )
+                .into_response();
+        }
+    }
     let mut body = Vec::new();
-    if request.uri().path().ends_with("/ListParticipants") {
+    if path.ends_with("/ListParticipants") {
         for identity in identities {
             let mut participant = vec![0x12, identity.len() as u8];
             participant.extend(identity.as_bytes());
+            // Field 11 is what it may do: hear (1), speak (2). Nothing when it is locked.
+            if locked.load(Ordering::Relaxed) {
+                participant.extend([0x5a, 0]);
+            } else {
+                participant.extend([0x5a, 4, 0x08, 1, 0x10, 1]);
+            }
             body.extend([0x0a, participant.len() as u8]);
             body.extend(participant);
         }
@@ -51,6 +87,9 @@ struct Stage {
     test: TestDb,
     app: AppState,
     in_room: InRoom,
+    lk_calls: LkCalls,
+    /// Whether LiveKit says that everybody may neither hear nor speak.
+    locked: Arc<AtomicBool>,
 }
 
 impl Stage {
@@ -58,9 +97,19 @@ impl Stage {
     async fn new() -> Option<Stage> {
         let test = database().await?;
         let in_room: InRoom = Arc::new(Mutex::new(Some(vec![])));
+        let lk_calls: LkCalls = Arc::new(Mutex::new(vec![]));
+        let locked = Arc::new(AtomicBool::new(false));
         let state = in_room.clone();
-        let router = axum::Router::new()
-            .fallback(move |request: Request| async move { livekit(&state, &request) });
+        let locked_state = locked.clone();
+        let calls_state = lk_calls.clone();
+        let router = axum::Router::new().fallback(move |request: Request| {
+            livekit(
+                state.clone(),
+                calls_state.clone(),
+                locked_state.clone(),
+                request,
+            )
+        });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });
@@ -89,7 +138,13 @@ impl Stage {
             .unwrap();
         }
         drop(conn);
-        Some(Stage { test, app, in_room })
+        Some(Stage {
+            test,
+            app,
+            in_room,
+            lk_calls,
+            locked,
+        })
     }
 
     async fn on(&self, device: &str) -> Auth {
@@ -700,6 +755,300 @@ async fn a_page_of_calls_takes_a_fixed_number_of_queries() {
     println!("a page of 50 calls takes {many} queries");
     assert_eq!(few, many);
     assert!((1..=12).contains(&many), "{many} queries");
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn call_without_livekit_explains_clearly_and_stores_nothing() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    *stage.in_room.lock().unwrap() = None;
+    let err = engine::create(
+        &stage.app,
+        &stage.on("dev_1").await,
+        CreateCall {
+            to: "c:two".into(),
+            video: false,
+            start: None,
+            context: None,
+            context_mode: None,
+            approval_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(err.code, ring_proto::codes::DEPENDENCY_UNAVAILABLE);
+    assert!(
+        err.message.starts_with("Calls aren't working right now."),
+        "{}",
+        err.message
+    );
+    let mut conn = stage.app.db.conn().await.unwrap();
+    let count: i64 = value!(conn, "SELECT count(*) FROM calls").unwrap();
+    assert_eq!(count, 0);
+    drop(conn);
+
+    *stage.in_room.lock().unwrap() = Some(vec![]);
+    let made = stage.call().await;
+    assert_eq!(made.call.state, ring_proto::CallState::Ringing);
+    stage.end().await;
+}
+
+fn jwt_claims(jwt: &str) -> serde_json::Value {
+    use base64::Engine as _;
+    let payload = jwt.split('.').nth(1).expect("jwt payload");
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("base64url payload");
+    serde_json::from_slice(&raw).expect("json claims")
+}
+
+#[tokio::test]
+async fn standby_is_inaudible_until_answer_and_handles_two_devices_decline_handoff_and_legacy() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let made = stage.call().await;
+    let ringid = made.call.ringid.clone();
+
+    let post = async |path: &str, device: &str, body: &str| {
+        let req = Request::post(path)
+            .header("authorization", format!("Bearer {}", token(device)))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_owned()))
+            .unwrap();
+        let resp = router::build(stage.app.clone()).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (status, json)
+    };
+
+    // Caller is not a ringing invitee: standby must be refused.
+    let (st, _) = post(&format!("/v1/calls/{ringid}/standby"), "dev_1", "{}").await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Two ringing devices of callee `two` both join in standby while ringing.
+    let (st2, b2) = post(&format!("/v1/calls/{ringid}/standby"), "dev_2", "{}").await;
+    let (st3, b3) = post(&format!("/v1/calls/{ringid}/standby"), "dev_3", "{}").await;
+    assert_eq!(st2, StatusCode::OK, "{b2}");
+    assert_eq!(st3, StatusCode::OK, "{b3}");
+
+    for (dev, body) in [("dev_2", &b2), ("dev_3", &b3)] {
+        let media = &body["media"];
+        assert_eq!(media["identity"], format!("carbon:two:{dev}"));
+        assert!(media["preroll_to"].is_null());
+        let claims = jwt_claims(media["token"].as_str().unwrap());
+        let video = &claims["video"];
+        assert_eq!(video["room"], ringid);
+        assert_eq!(video["roomJoin"], true);
+        // Critical: nothing may be heard or spoken before answer, and device stays hidden.
+        assert_eq!(video["canSubscribe"], false, "standby must not subscribe");
+        assert_eq!(video["canPublish"], false, "standby must not publish");
+        assert_eq!(video["canPublishData"], false, "standby must not send data");
+        assert_eq!(video["hidden"], true, "standby must be hidden");
+    }
+
+    // No UpdateParticipant before accept.
+    assert!(
+        !stage
+            .lk_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p.ends_with("/UpdateParticipant")),
+        "must never unlock before accept"
+    );
+
+    // Both standby devices are now connected in LiveKit.
+    *stage.in_room.lock().unwrap() = Some(vec![
+        "carbon:one:dev_1".into(),
+        "carbon:two:dev_2".into(),
+        "carbon:two:dev_3".into(),
+    ]);
+    stage.lk_calls.lock().unwrap().clear();
+
+    // dev_2 answers: LiveKit unlocks dev_2 and removes non-answering standby dev_3.
+    let (st_acc, b_acc) = post(&format!("/v1/calls/{ringid}/accept"), "dev_2", "{}").await;
+    assert_eq!(st_acc, StatusCode::OK, "{b_acc}");
+    assert_eq!(b_acc["media"]["identity"], "carbon:two:dev_2");
+
+    // Wait briefly for the spawned cleanup of other standby devices.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let calls = stage.lk_calls.lock().unwrap().clone();
+    let updates: Vec<&Vec<u8>> = calls
+        .iter()
+        .filter(|(p, _)| p.ends_with("/UpdateParticipant"))
+        .map(|(_, b)| b)
+        .collect();
+    assert_eq!(updates.len(), 1, "exactly dev_2 unlocked");
+    assert!(
+        updates[0]
+            .windows(b"carbon:two:dev_2".len())
+            .any(|w| w == b"carbon:two:dev_2"),
+        "unlocked identity must be dev_2"
+    );
+    let removes: Vec<&Vec<u8>> = calls
+        .iter()
+        .filter(|(p, _)| p.ends_with("/RemoveParticipant"))
+        .map(|(_, b)| b)
+        .collect();
+    assert!(
+        removes.iter().any(|b| b
+            .windows(b"carbon:two:dev_3".len())
+            .any(|w| w == b"carbon:two:dev_3")),
+        "non-answering standby dev_3 must be removed"
+    );
+
+    // Handoff from dev_2 to dev_3 works cleanly after standby accept.
+    let (st_ho, b_ho) = post(&format!("/v1/calls/{ringid}/media"), "dev_3", "{}").await;
+    assert_eq!(st_ho, StatusCode::OK, "{b_ho}");
+    assert_eq!(b_ho["media"]["identity"], "carbon:two:dev_3");
+    let ho_claims = jwt_claims(b_ho["media"]["token"].as_str().unwrap());
+    assert_eq!(ho_claims["video"]["canSubscribe"], true);
+    assert_eq!(ho_claims["video"]["canPublish"], true);
+
+    // Leave to end call 1.
+    let _ = post(&format!("/v1/calls/{ringid}/leave"), "dev_3", "{}").await;
+
+    // Call 2: decline while two devices are in standby -> never unlocked, both removed.
+    let made2 = stage.call().await;
+    let ringid2 = made2.call.ringid.clone();
+    let (st_s2, _) = post(&format!("/v1/calls/{ringid2}/standby"), "dev_2", "{}").await;
+    assert_eq!(st_s2, StatusCode::OK);
+    *stage.in_room.lock().unwrap() = Some(vec![
+        "carbon:one:dev_1".into(),
+        "carbon:two:dev_2".into(),
+        "carbon:two:dev_3".into(),
+    ]);
+    stage.lk_calls.lock().unwrap().clear();
+    let (st_dec, _) = post(&format!("/v1/calls/{ringid2}/decline"), "dev_2", "{}").await;
+    assert_eq!(st_dec, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let calls2 = stage.lk_calls.lock().unwrap().clone();
+    assert!(
+        !calls2
+            .iter()
+            .any(|(p, _)| p.ends_with("/UpdateParticipant")),
+        "decline must never unlock standby"
+    );
+    assert!(
+        calls2.iter().any(|(p, b)| p.ends_with("/RemoveParticipant")
+            && b.windows(b"carbon:two:dev_2".len())
+                .any(|w| w == b"carbon:two:dev_2")),
+        "decline must remove standby dev_2"
+    );
+    assert!(
+        calls2.iter().any(|(p, b)| p.ends_with("/RemoveParticipant")
+            && b.windows(b"carbon:two:dev_3".len())
+                .any(|w| w == b"carbon:two:dev_3")),
+        "decline must remove standby dev_3"
+    );
+    let _ = post(&format!("/v1/calls/{ringid2}/leave"), "dev_1", "{}").await;
+
+    // Call 3: 1.3.0 app compatibility (never calls /standby, not in LiveKit when /accept runs).
+    let made3 = stage.call().await;
+    let ringid3 = made3.call.ringid.clone();
+    *stage.in_room.lock().unwrap() = Some(vec!["carbon:one:dev_1".into()]);
+    let (st_legacy, b_legacy) = post(&format!("/v1/calls/{ringid3}/accept"), "dev_2", "{}").await;
+    assert_eq!(st_legacy, StatusCode::OK, "{b_legacy}");
+    let legacy_claims = jwt_claims(b_legacy["media"]["token"].as_str().unwrap());
+    assert_eq!(legacy_claims["video"]["canSubscribe"], true);
+    assert_eq!(legacy_claims["video"]["canPublish"], true);
+    assert_eq!(legacy_claims["video"]["hidden"], serde_json::Value::Null);
+
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn only_the_device_that_answered_stays_in_the_room() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let app = &stage.app;
+    let ringid = stage.call().await.call.ringid;
+    let timers = async |like: &str| -> i64 {
+        let mut conn = app.db.conn().await.unwrap();
+        value!(conn, "SELECT count(*) FROM timers WHERE name LIKE $1", like).unwrap()
+    };
+    let remove = async |identity: &str| -> bool {
+        stage.lk_calls.lock().unwrap().clear();
+        engine::remove_from_room(app, &ringid, identity)
+            .await
+            .unwrap();
+        let calls = stage.lk_calls.lock().unwrap();
+        calls.iter().any(|(p, _)| p.ends_with("/RemoveParticipant"))
+    };
+
+    // Waiting while it rings is what the device is there for.
+    engine::media_joined(app, &ringid, "carbon:two:dev_2")
+        .await
+        .unwrap();
+    assert_eq!(timers("remove:%").await, 0);
+
+    stage.accept(&ringid, "dev_2").await.unwrap();
+    assert_eq!(timers("grace:%:two").await, 1);
+    // The other device's connection arrives late: it goes, and the one that answered is still watched.
+    engine::media_joined(app, &ringid, "carbon:two:dev_3")
+        .await
+        .unwrap();
+    assert_eq!(timers("grace:%:two").await, 1);
+    assert_eq!(timers("remove:%dev_3").await, 1);
+    assert!(remove("carbon:two:dev_3").await);
+    engine::media_joined(app, &ringid, "carbon:two:dev_2")
+        .await
+        .unwrap();
+    assert_eq!(timers("grace:%:two").await, 0);
+    assert_eq!(timers("remove:%dev_2").await, 0);
+    assert!(!remove("carbon:two:dev_2").await);
+    stage.end().await;
+}
+
+#[tokio::test]
+async fn who_left_and_is_called_again_hears_nothing_with_the_old_token() {
+    let Some(stage) = Stage::new().await else {
+        return;
+    };
+    let app = &stage.app;
+    let ringid = stage.call().await.call.ringid;
+    stage.accept(&ringid, "dev_2").await.unwrap();
+    let mut conn = app.db.conn().await.unwrap();
+    exec!(
+        conn,
+        "UPDATE participants SET state = 'left', left_at = 1 WHERE account_uuid = 'two'"
+    )
+    .unwrap();
+    exec!(
+        conn,
+        "UPDATE invitations SET state = 'ringing', expires_at = ring_now() + 60000 WHERE to_uuid = 'two'"
+    )
+    .unwrap();
+    drop(conn);
+    let two = "carbon:two:dev_2";
+    *stage.in_room.lock().unwrap() = Some(vec!["carbon:one:dev_1".into(), two.into()]);
+    let removed = async || {
+        stage.lk_calls.lock().unwrap().clear();
+        engine::media_joined(app, &ringid, two).await.unwrap();
+        let mut conn = app.db.conn().await.unwrap();
+        let due: i64 = value!(
+            conn,
+            "SELECT count(*) FROM timers WHERE name LIKE 'remove:%dev_2'"
+        )
+        .unwrap();
+        assert_eq!(due, 1);
+        engine::remove_from_room(app, &ringid, two).await.unwrap();
+        let calls = stage.lk_calls.lock().unwrap();
+        calls.iter().any(|(p, _)| p.ends_with("/RemoveParticipant"))
+    };
+    // With the token for waiting it may stay, with the one from before it may not.
+    stage.locked.store(true, Ordering::Relaxed);
+    assert!(!removed().await);
+    stage.locked.store(false, Ordering::Relaxed);
+    assert!(removed().await);
     stage.end().await;
 }
 

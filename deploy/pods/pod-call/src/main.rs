@@ -125,6 +125,9 @@ fn share(samples: &[i16], hz: f64) -> f64 {
 /// Two people at once leave half of the sound to each.
 const HEARD: f64 = 0.2;
 
+/// So many windows without a tone are a hole that the recording's codec made, and not a gap.
+const HOLE: u32 = 4;
+
 /// When somebody was heard.
 #[derive(Default)]
 struct Hearing {
@@ -549,15 +552,26 @@ async fn listen(url: &str, tones: &[&str]) -> Result<()> {
     for tone in tones {
         let hz: f64 = tone.parse()?;
         let mut hearing = Hearing::default();
+        let mut holes = 0;
         for window in samples.chunks(RATE as usize / 10) {
             // Is this person there at all? The recording's codec is made for voices. After a long
-            // silence it leaves holes of 20 ms in a steady tone, but none in speech.
+            // silence it leaves holes in a steady tone, but none in speech.
             let there = window
                 .chunks(RATE as usize / 50)
                 .any(|part| share(part, hz) > HEARD);
+            let gap = hearing.gap;
+            if there && hearing.windows > 0 && gap <= HOLE {
+                holes += gap;
+            }
             hearing.note(there);
         }
-        println!("{tone} Hz: {}", hearing.summary());
+        // Somebody who is back after less than half a second was there all the time.
+        hearing.windows += holes;
+        println!(
+            "{tone} Hz: {}, {:.1} s of it in short holes",
+            hearing.summary(),
+            (WINDOW * holes).as_secs_f64()
+        );
     }
     Ok(())
 }

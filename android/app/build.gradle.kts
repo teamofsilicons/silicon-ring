@@ -1,4 +1,5 @@
 import groovy.json.JsonSlurper
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -52,6 +53,17 @@ val releaseKey: ReleaseKey? = run {
     )
 }
 
+// Optional local dev backend URL for Debug builds: read from gitignored `android/local.properties`
+// (`ring.devBackendUrl=http://<lan-ip>:8765`) or `RING_DEV_BACKEND_URL`, defaulting to the emulator host.
+val devBackendUrl: String = run {
+    val props = Properties()
+    File(rootDir, "local.properties").takeIf { it.isFile }?.inputStream()?.use(props::load)
+    val raw = props.getProperty("ring.devBackendUrl")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("RING_DEV_BACKEND_URL")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "http://10.0.2.2:8765"
+    raw.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 android {
     namespace = "com.teamofsilicons.ring"
     compileSdk = 36
@@ -82,7 +94,7 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField("String", "DEV_BACKEND_URL", "\"http://192.168.29.75:8765\"")
+            buildConfigField("String", "DEV_BACKEND_URL", "\"$devBackendUrl\"")
         }
         release {
             // Release builds use the address in data/Endpoints.kt.

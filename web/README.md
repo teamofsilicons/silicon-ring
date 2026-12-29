@@ -36,7 +36,7 @@ page, so changing one needs no new build, and hands them to the browser in `<met
 | `SILICON_RING_URL` | `https://ring.teamofsilicons.com`; `http://localhost:1420` in development | this site |
 | `SILICON_ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Accounts' pages, until `/v1/meta` names them |
 | `RING_LIVEKIT_PUBLIC_URL` | Ring's server | where calls connect, when that is another address |
-| `RING_MEDIA_ORIGINS` | Ring's S3 bucket | where recordings and voicemails play from, space-separated |
+| `RING_MEDIA_ORIGINS` | none: recordings and voicemails do not play | the address of the bucket they play from, space-separated |
 
 The browser calls Ring's server itself, for the API, the realtime socket and the audio and video of a call. Nothing
 of that passes through the site. Sign-in opens `/v1/auth/web/start` on the server, Accounts returns to

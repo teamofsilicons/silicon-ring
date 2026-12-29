@@ -509,7 +509,7 @@ async fn delete_data(
 fn audio_files(app: &AppState, voicemails: Vec<(String, Option<String>)>) -> Vec<String> {
     voicemails
         .into_iter()
-        .map(|(id, key)| key.unwrap_or_else(|| voicemail_key(app, true, &id)))
+        .map(|(id, key)| key.unwrap_or_else(|| voicemail_key(app, &id)))
         .collect()
 }
 

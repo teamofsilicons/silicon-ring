@@ -15,7 +15,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ring_proto::{Account, AccountKind, endpoints};
-use silicon_accounts_client::{AccountForApp, AccountsClient, AppClient, Secret, TokenResponse};
+use silicon_accounts_client::{
+    AccountForApp, AccountsClient, AppClient, Secret, TokenChecker, TokenResponse,
+};
 use sqlx::FromRow;
 use tokio::sync::Mutex;
 use url::Url;
@@ -41,6 +43,7 @@ const REFRESH_TRIES: u32 = 5;
 
 pub struct Accounts {
     client: AccountsClient,
+    checker: TokenChecker,
     app_id: String,
     secret: String,
     /// The sign-in page when Accounts has not said: from the environment, else a guess.
@@ -78,11 +81,17 @@ impl Accounts {
         });
         let page = Url::parse(&format!("{pages}/authorize"))
             .map_err(|_| "the Silicon Accounts address is not valid".to_string())?;
+        let checker = TokenChecker::new(
+            client.clone(),
+            &config.accounts_app_id,
+            &config.accounts_app_secret,
+        );
         Ok(Accounts {
             page,
             page_is_set: config.accounts_pages_url.is_some(),
             asked: Mutex::new(None),
             client,
+            checker,
             app_id: config.accounts_app_id.clone(),
             secret: config.accounts_app_secret.clone(),
             allow_insecure_http: config.allow_insecure_http,
@@ -93,15 +102,12 @@ impl Accounts {
         self.client.as_app(&self.app_id, &self.secret)
     }
 
-    pub fn app_id(&self) -> &str {
-        &self.app_id
+    pub fn checker(&self) -> &TokenChecker {
+        &self.checker
     }
 
-    /// The keys Accounts signs access tokens with.
-    pub async fn jwks(
-        &self,
-    ) -> std::result::Result<silicon_accounts_client::Jwks, silicon_accounts_client::Error> {
-        self.client.jwks().await
+    pub fn app_id(&self) -> &str {
+        &self.app_id
     }
 
     /// Where people sign in. Accounts serves its pages on another address than its API and says

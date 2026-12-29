@@ -8,6 +8,23 @@ import type { MediaGrant } from './types';
 
 export type MediaStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
+export interface EarlyMicrophone {
+  track: LocalAudioTrack;
+  preroll: Preroll | null;
+}
+
+/** How long an answered call waits for LiveKit to let the ready room in, before it joins the usual way. */
+const UNLOCK_WAIT_MS = 700;
+
+interface StandbyEntry {
+  room: Room;
+  identity: string;
+  unlocked: Promise<boolean>;
+  resolveUnlocked: (ok: boolean) => void;
+  /** The room is not kept ready any more: it was let go, or it became the call. */
+  over: () => void;
+}
+
 /** A camera that is on in the room and whose picture has arrived here. */
 export interface CameraFeed {
   /** Whose it is, as in a participant's media_identity. */
@@ -82,6 +99,9 @@ export class CallMedia {
   private switching: Promise<void> | null = null;
   private cameras: CameraFeed[] = [];
   private preroll: Preroll | null = null;
+  private readonly standby = new Map<string, StandbyEntry>();
+  /** Counts up whenever the call here is over, so that a room that gets ready late does not open the microphone. */
+  private turn = 0;
   private readonly sink: HTMLDivElement;
 
   constructor(private readonly handlers: MediaHandlers) {
@@ -98,13 +118,85 @@ export class CallMedia {
     return this.room?.localParticipant.identity ?? null;
   }
 
-  async connect(grant: MediaGrant, start: { muted: boolean; camera: boolean }) {
-    this.disconnect();
-    this.leaving = false;
-    const { muted } = start;
-    this.muted = muted;
-    this.camera = start.camera;
-    const room = new Room({
+  hasStandby(ringid: string) {
+    return this.standby.has(ringid);
+  }
+
+  /**
+   * Pre-connects to LiveKit while a call rings, hidden and unable to hear or speak until accepted. Resolves once the
+   * room is not kept ready any more.
+   */
+  prepareStandby(ringid: string, grant: MediaGrant): Promise<void> {
+    this.dropStandby(ringid);
+
+    const room = this.createRoom();
+    let resolveUnlocked: (ok: boolean) => void = () => undefined;
+    const unlocked = new Promise<boolean>(resolve => {
+      resolveUnlocked = resolve;
+    });
+    let over: () => void = () => undefined;
+    const kept = new Promise<void>(resolve => {
+      over = resolve;
+    });
+    const entry: StandbyEntry = {
+      over,
+      room,
+      identity: grant.identity,
+      unlocked,
+      resolveUnlocked,
+    };
+    room
+      .on(RoomEvent.ParticipantPermissionsChanged, (_prev, participant: Participant) => {
+        if (participant.isLocal && participant.permissions?.canPublish) resolveUnlocked(true);
+      })
+      .on(RoomEvent.Disconnected, () => {
+        resolveUnlocked(false);
+        if (this.standby.get(ringid) === entry) this.takeStandby(ringid);
+      });
+    // Nothing is attached to `this.sink` until `activateStandby` promotes this room after `accept`.
+    room
+      .connect(grant.url, grant.token, { autoSubscribe: true })
+      .then(() => {
+        if (room.localParticipant.permissions?.canPublish) resolveUnlocked(true);
+      })
+      .catch(() => {
+        resolveUnlocked(false);
+        if (this.standby.get(ringid) === entry) this.takeStandby(ringid);
+      });
+    this.standby.set(ringid, entry);
+    return kept;
+  }
+
+  private takeStandby(ringid: string) {
+    const entry = this.standby.get(ringid);
+    this.standby.delete(ringid);
+    entry?.over();
+    return entry;
+  }
+
+  /** Must run inside the Answer click gesture so audio playback is unblocked on the standby room. */
+  startStandbyAudio(ringid: string) {
+    void this.standby.get(ringid)?.room.startAudio();
+  }
+
+  /** Starts capturing the microphone as soon as the person clicks Answer, in parallel with POST /accept. */
+  primeMicrophone(): Promise<EarlyMicrophone | null> {
+    return this.startMicrophone();
+  }
+
+  dropStandby(ringid: string) {
+    const entry = this.takeStandby(ringid);
+    if (!entry) return;
+    entry.resolveUnlocked(false);
+    void entry.room.disconnect(true);
+  }
+
+  dropAllStandby() {
+    for (const ringid of Array.from(this.standby.keys())) this.dropStandby(ringid);
+  }
+
+  private createRoom() {
+    return new Room({
       // Cameras arrive no larger than the tiles that show them, and nobody sends sizes that nobody watches.
       adaptiveStream: true,
       dynacast: true,
@@ -119,21 +211,26 @@ export class CallMedia {
         videoCodec: 'vp8', videoEncoding: VideoPresets.h720.encoding, simulcast: true, backupCodec: false,
       },
     });
-    this.room = room;
+  }
+
+  private attachRoomHandlers(room: Room) {
     room
       .on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
+        if (this.room !== room) return;
         // A camera is attached by the tile that shows it (`showCamera`).
         if (track.kind === Track.Kind.Audio) this.sink.appendChild(track.attach());
         else this.updateCameras(room);
       })
       .on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
+        if (this.room !== room) return;
         if (track.kind === Track.Kind.Audio) for (const element of track.detach()) element.remove();
         else this.updateCameras(room);
       })
       .on(RoomEvent.TrackMuted, (publication: TrackPublication, participant: Participant) => {
+        if (this.room !== room) return;
         this.updateCameras(room);
         // LiveKit mutes a camera that ended (unplugged, or its permission taken back) once it can't restart it.
-        if (participant.isLocal && publication.source === Track.Source.Camera && this.wantsCamera() && !this.switching && this.room === room) {
+        if (participant.isLocal && publication.source === Track.Source.Camera && this.wantsCamera() && !this.switching) {
           this.camera = false;
           this.handlers.onCameraError('Your camera stopped. Turn it on again to go on with video.');
         }
@@ -142,13 +239,17 @@ export class CallMedia {
       .on(RoomEvent.LocalTrackPublished, () => this.updateCameras(room))
       .on(RoomEvent.LocalTrackUnpublished, () => this.updateCameras(room))
       .on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
-        this.handlers.onSpeakers(speakers.map(speaker => speaker.identity));
+        if (this.room === room) this.handlers.onSpeakers(speakers.map(speaker => speaker.identity));
       })
       .on(RoomEvent.AudioPlaybackStatusChanged, () => {
-        this.handlers.onAudioBlocked(!room.canPlaybackAudio);
+        if (this.room === room) this.handlers.onAudioBlocked(!room.canPlaybackAudio);
       })
-      .on(RoomEvent.Reconnecting, () => this.handlers.onStatus('reconnecting'))
-      .on(RoomEvent.Reconnected, () => this.handlers.onStatus('connected'))
+      .on(RoomEvent.Reconnecting, () => {
+        if (this.room === room) this.handlers.onStatus('reconnecting');
+      })
+      .on(RoomEvent.Reconnected, () => {
+        if (this.room === room) this.handlers.onStatus('connected');
+      })
       .on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
         if (this.room !== room) return;
         this.room = null;
@@ -159,12 +260,69 @@ export class CallMedia {
         if (reason === DisconnectReason.PARTICIPANT_REMOVED || reason === DisconnectReason.DUPLICATE_IDENTITY) this.handlers.onRemoved();
         else this.handlers.onLost();
       });
+  }
+
+  /**
+   * Promotes an already-connected standby room after `accept` unlocked its permissions, avoiding
+   * a second WebRTC handshake. Falls back to a normal `connect` when the room was not ready in time.
+   */
+  async activateStandby(
+    ringid: string,
+    grant: MediaGrant,
+    start: { muted: boolean; camera: boolean },
+    earlyMic?: Promise<EarlyMicrophone | null>,
+  ) {
+    const entry = this.takeStandby(ringid);
+    this.disconnect();
+    // Set before waiting: a mute or a camera button pressed meanwhile counts.
+    this.leaving = false;
+    this.muted = start.muted;
+    this.camera = start.camera;
+    const turn = this.turn;
+
+    // A room that is still being joined missed the unlocking, and will never be let in with its token.
+    const unlocked = entry?.identity === grant.identity && entry.room.state === ConnectionState.Connected
+      && (Boolean(entry.room.localParticipant.permissions?.canPublish)
+        || (await Promise.race([entry.unlocked, new Promise<boolean>(resolve => setTimeout(() => resolve(false), UNLOCK_WAIT_MS))])));
+
+    const over = this.turn !== turn;
+    if (!entry || over || !unlocked || entry.room.state !== ConnectionState.Connected) {
+      void entry?.room.disconnect(true);
+      if (!over) await this.connect(grant, { muted: this.muted, camera: this.camera }, earlyMic);
+      else if (earlyMic) this.cancelEarlyMicrophone(earlyMic);
+      return;
+    }
+
+    const room = entry.room;
+    this.room = room;
+    this.attachRoomHandlers(room);
+    for (const participant of room.remoteParticipants.values()) {
+      for (const pub of participant.audioTrackPublications.values()) {
+        if (pub.track) this.sink.appendChild(pub.track.attach());
+      }
+    }
+    this.updateCameras(room);
+    this.handlers.onStatus('connected');
+    this.handlers.onAudioBlocked(!room.canPlaybackAudio);
+    const starting = earlyMic ?? (!this.muted && grant.preroll_to ? this.startMicrophone() : Promise.resolve(null));
+    await this.finishPublish(room, grant, starting);
+  }
+
+  async connect(grant: MediaGrant, start: { muted: boolean; camera: boolean }, earlyMic?: Promise<EarlyMicrophone | null>) {
+    this.disconnect();
+    this.leaving = false;
+    const { muted } = start;
+    this.muted = muted;
+    this.camera = start.camera;
+    const room = this.createRoom();
+    this.room = room;
+    this.attachRoomHandlers(room);
 
     this.handlers.onStatus('connecting');
     // The microphone starts while the room is joined rather than after: what it hears meanwhile (often the first words
     // after answering) is the pre-roll, which ring-media puts in front of the published track. Joining does not wait
     // for it, nor for a permission prompt.
-    const starting = !muted && grant.preroll_to ? this.startMicrophone() : Promise.resolve(null);
+    const starting = earlyMic ?? (!muted && grant.preroll_to ? this.startMicrophone() : Promise.resolve(null));
     try {
       await room.connect(grant.url, grant.token, { autoSubscribe: true });
     } catch (error) {
@@ -177,6 +335,10 @@ export class CallMedia {
     }
     this.handlers.onStatus('connected');
     this.handlers.onAudioBlocked(!room.canPlaybackAudio);
+    await this.finishPublish(room, grant, starting);
+  }
+
+  private async finishPublish(room: Room, grant: MediaGrant, starting: Promise<EarlyMicrophone | null>) {
     const early = await starting;
     if (this.room !== room) {
       this.stopMicrophone(early);
@@ -192,6 +354,10 @@ export class CallMedia {
         }
         await room.localParticipant.publishTrack(early.track, { source: Track.Source.Microphone });
         early.preroll?.published(room);
+      } else if (early) {
+        early.preroll?.stop();
+        if (this.muted) await early.track.mute();
+        await room.localParticipant.publishTrack(early.track, { source: Track.Source.Microphone });
       } else {
         await room.localParticipant.setMicrophoneEnabled(!this.muted);
       }
@@ -202,6 +368,11 @@ export class CallMedia {
     }
     // After the microphone, so the voice never waits for the camera or its permission prompt.
     if (this.room === room) void this.applyCamera();
+  }
+
+  /** Stops an early microphone if `accept` failed before connecting. */
+  cancelEarlyMicrophone(starting: Promise<EarlyMicrophone | null>) {
+    void starting.then(early => this.stopMicrophone(early));
   }
 
   /** The microphone track, already listening for the pre-roll; null when it cannot start yet (the published
@@ -349,6 +520,7 @@ export class CallMedia {
   }
 
   disconnect() {
+    this.turn += 1;
     this.preroll?.stop();
     this.preroll = null;
     const room = this.room;
@@ -365,6 +537,7 @@ export class CallMedia {
 
   dispose() {
     document.removeEventListener('visibilitychange', this.applyCamera);
+    this.dropAllStandby();
     this.disconnect();
     this.sink.remove();
   }

@@ -80,6 +80,16 @@ void ring_string_free(char *s);
 RingMedia *ring_media_connect(const char *url, const char *token, const char *options_json,
                               ring_media_event_cb callback, void *ctx);
 
+/*
+ * Pre-connects silently to a ringing call's LiveKit room (hidden, locked standby token).
+ * ring_media_connect promotes the warm connection automatically when the same room is answered.
+ */
+int32_t ring_media_standby(const char *url, const char *token, const char *room,
+                           const char *identity);
+
+/* Drops a standby connection for room, or all standby connections when room is NULL. */
+int32_t ring_media_standby_drop(const char *room);
+
 /* Mutes (non-zero) or unmutes (0) the microphone. Works while connecting. */
 int32_t ring_media_set_muted(RingMedia *media, int32_t muted);
 

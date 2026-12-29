@@ -568,6 +568,20 @@ struct AcceptCall: Encodable, Sendable {
     }
 }
 
+/// `POST /v1/calls/{ringid}/standby`.
+struct StandbyCall: Encodable, Sendable {
+    var invitationID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case invitationID = "invitation_id"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(invitationID, forKey: .invitationID)
+    }
+}
+
 struct CallWithMedia: Decodable, Sendable {
     var call: Call
     var media: MediaGrant?

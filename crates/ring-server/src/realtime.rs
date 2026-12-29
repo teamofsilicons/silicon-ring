@@ -25,7 +25,6 @@ use crate::util::new_id;
 const CHANNEL_CAPACITY: usize = 512;
 const PING_EVERY: Duration = Duration::from_secs(20);
 const IDLE_LIMIT: Duration = Duration::from_secs(90);
-const INTROSPECT_EVERY: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug)]
 struct Outbound {
@@ -149,6 +148,24 @@ impl Hub {
 
     pub fn open_sockets(&self) -> Vec<String> {
         self.open().keys().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub fn test_watch(&self, uuid: &str, device_id: &str) -> broadcast::Receiver<(String, bool)> {
+        let sock = new_id("test_sock_");
+        self.open()
+            .insert(sock, (uuid.to_string(), device_id.to_string()));
+        let mut rx = self.subscribe(uuid);
+        let (tx, out_rx) = broadcast::channel(16);
+        let target = device_id.to_string();
+        tokio::spawn(async move {
+            while let Ok(msg) = rx.recv().await {
+                if msg.device.as_deref().is_none_or(|d| d == target) {
+                    let _ = tx.send((msg.frame.to_string(), msg.close));
+                }
+            }
+        });
+        out_rx
     }
 
     /// Has the next beat remove closed sockets from Postgres.
@@ -307,8 +324,6 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
 
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
-    let mut introspect = tokio::time::interval(INTROSPECT_EVERY);
-    introspect.tick().await;
     let mut last_inbound = Instant::now();
 
     while alive {
@@ -355,12 +370,6 @@ async fn serve(app: AppState, socket: WebSocket, account: ring_proto::Account, d
             _ = async { drop(listening.wait_for(|now| *now != heard_since).await) } => {
                 let _ = sink.send(Message::Close(Some(reconnect()))).await;
                 break;
-            },
-            _ = introspect.tick() => {
-                if !check_live(&app, &device_id, &uuid).await || crate::sessions::over(&app, &device_id).await {
-                    say_over(&mut sink).await;
-                    break;
-                }
             },
         }
     }

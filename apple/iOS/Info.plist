@@ -84,20 +84,14 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 #ifdef RING_DEBUG
+	<key>RingDevBackendURL</key>
+	<string>$(RING_DEV_BACKEND_URL)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Ring connects to a Ring server on your local network during development.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
-		<key>NSExceptionDomains</key>
-		<dict>
-			<key>192.168.29.75</key>
-			<dict>
-				<key>NSExceptionAllowsInsecureHTTPLoads</key>
-				<true/>
-			</dict>
-		</dict>
 	</dict>
 #endif
 </dict>

@@ -57,6 +57,7 @@ extension AppModel {
         if currentDevice?.ringEnabled == false { return }
         rings[ring.invitationID] = ring
         scheduleExpiry(for: ring)
+        prepareStandby(for: ring)
         #if DEBUG
         DevHooks.ringPresented(ring, model: self)
         #endif
@@ -72,6 +73,7 @@ extension AppModel {
         guard rings[ring.invitationID] == nil else { return }
         rings[ring.invitationID] = ring
         scheduleExpiry(for: ring)
+        prepareStandby(for: ring)
         #if DEBUG
         DevHooks.ringPresented(ring, model: self)
         #endif
@@ -91,6 +93,22 @@ extension AppModel {
         inAppRingIDs.removeAll { $0 == ring.invitationID }
         stopRingtoneIfIdle()
         callSystem?.stopRinging(ring, cause: cause)
+        Task { await media.dropStandby(ring.ringid) }
+    }
+
+    /// Pre-connects silently while `ring` is ringing so Answer unlocks immediately.
+    private func prepareStandby(for ring: IncomingRing) {
+        guard activeCall?.isLive != true, !needsRecordingNotice else { return }
+        if let features = meta?.features, !features.contains("standby") { return }
+        let ringid = ring.ringid
+        let invitationID = ring.invitationID
+        Task {
+            guard let result = try? await api.standby(ringid, invitationID: invitationID),
+                  let grant = result.media,
+                  rings[invitationID] != nil,
+                  activeCall?.isLive != true else { return }
+            media.prepareStandby(ringid: ringid, grant: grant)
+        }
     }
 
     /// Stops the ringtone once nothing rings here any more: no in-app ring, and no pending ring the
@@ -164,6 +182,7 @@ extension AppModel {
             Task { await join(session, grant: grant) }
             return true
         } catch {
+            await media.dropStandby(ring.ringid)
             if let error = error as? RingError, error.code == "invitation_not_ringing" || error.code == "invitation_expired" {
                 show("That call is no longer ringing.", style: .error)
             } else {
@@ -370,7 +389,7 @@ extension AppModel {
         explainMicrophoneDenied()
         DevLog.log("join \(session.ringid) audioActive=\(audioActive) mic=\(AVAudioApplication.shared.recordPermission.rawValue)")
         do {
-            try await media.connect(grant, muted: session.muted, held: session.waitsForNotice)
+            try await media.connect(grant, muted: session.muted, held: session.waitsForNotice, ringid: session.ringid)
             DevLog.log("joined \(session.ringid)")
             guard activeCall === session, session.isLive else {
                 await media.disconnect()
@@ -590,6 +609,7 @@ extension AppModel {
         }
         activeCall = nil
         Tones.shared.stopAll()
+        await media.dropAllStandby()
         await media.disconnect()
     }
 
