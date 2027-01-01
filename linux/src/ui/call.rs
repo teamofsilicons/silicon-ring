@@ -1,137 +1,33 @@
-//! The call screen: outgoing ringing, voicemail recording and the live call, with the transcript
-//! moving up and fading as it goes. With a camera on, the video takes the middle and the
-//! transcript shrinks to its last two lines (`stage`).
+//! The call screen: outgoing ringing, voicemail recording and the live call, with the people in the
+//! middle. With a camera on or a screen shared, the video takes their place (`stage`). What is being
+//! said does not show here: people read it in the call's details once the call is over.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
 use ring_core::media::{self, AudioDevice, MediaState};
 use ring_core::video::Frame;
 use ring_proto::{
-    Account, AccountKind, Call, CallState, Device, EntryKind, InvitationState, ParticipantState,
-    TranscriptEntry,
+    Account, AccountKind, Call, CallState, Device, InvitationState, ParticipantState,
 };
 
 use crate::app::App;
 use crate::runtime;
 use crate::ui::dialer;
 use crate::ui::recording;
-use crate::ui::stage::{Caption, SelfView, Stage};
+use crate::ui::stage::{SelfView, Stage};
 use crate::ui::widgets;
 use crate::{APP_ID, frames};
 
 const CAMERA_ON: &str = "Turn the camera off";
 const CAMERA_OFF: &str = "Turn the camera on";
 
-const MAX_LINES: usize = 300;
-/// Lines of the transcript over the video.
-const CAPTIONS: usize = 2;
-
-/// How one transcript entry reads: an optional speaker label and the text. Events (joins,
-/// declines, …) have no speaker and render as a muted pixel line.
-pub fn describe_entry(entry: &TranscriptEntry, me: &str) -> Option<(Option<String>, String)> {
-    let actor = entry
-        .actor
-        .as_ref()
-        .map(|a| {
-            if a.uuid == me {
-                "You".to_string()
-            } else {
-                a.label().to_string()
-            }
-        })
-        .unwrap_or_default();
-    let text = entry.text.clone().unwrap_or_default();
-    let data_str = |key: &str| {
-        entry
-            .data
-            .get(key)
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    };
-    Some(match entry.kind {
-        EntryKind::Speech => (Some(actor), text),
-        EntryKind::CallStarted => (None, "Call started".into()),
-        EntryKind::Answered => match entry.data.get("after_ms").and_then(|v| v.as_u64()) {
-            Some(ms) => (
-                None,
-                format!("Answered after {}", widgets::format_duration(ms)),
-            ),
-            None => (None, "Answered".into()),
-        },
-        EntryKind::Joined => (None, format!("{actor} joined")),
-        EntryKind::Left => (None, format!("{actor} left")),
-        EntryKind::Invited => {
-            let invitee = entry
-                .data
-                .get("invitee")
-                .and_then(|v| serde_json::from_value::<Account>(v.clone()).ok());
-            match invitee {
-                Some(invitee) => (None, format!("{actor} invited {}", invitee.label())),
-                None => (None, format!("{actor} invited someone")),
-            }
-        }
-        EntryKind::Declined => match data_str("reason").filter(|r| !r.is_empty()) {
-            Some(reason) => (None, format!("{actor} declined · {reason}")),
-            None => (None, format!("{actor} declined")),
-        },
-        EntryKind::Missed => (None, format!("{actor} didn't answer")),
-        EntryKind::Busy => (None, format!("{actor} was busy")),
-        EntryKind::Voicemail => (None, "Voicemail left".into()),
-        EntryKind::CallEnded => (None, "Call ended".into()),
-        EntryKind::Note => (None, text),
-        EntryKind::Delegation | EntryKind::Thinking | EntryKind::Commentary => return None,
-    })
-}
-
-pub fn entry_widget(speaker: Option<&str>, text: &str, partial: bool) -> (gtk::Box, gtk::Label) {
-    let line = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    line.add_css_class("transcript-line");
-    let body = gtk::Label::builder()
-        .label(text)
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .selectable(false)
-        .build();
-    match speaker {
-        Some(speaker) => {
-            let name = gtk::Label::builder()
-                .label(speaker.to_uppercase())
-                .xalign(0.0)
-                .build();
-            name.add_css_class("speaker");
-            line.append(&name);
-            body.add_css_class("text");
-        }
-        None => {
-            line.add_css_class("event");
-            body.set_label(&text.to_uppercase());
-        }
-    }
-    if partial {
-        line.add_css_class("partial");
-    }
-    line.append(&body);
-    (line, body)
-}
-
 struct Tile {
     frame: gtk::Box,
     muted: gtk::Image,
-}
-
-/// An interim speech line: one speech-to-text segment until its final entry replaces it.
-struct Partial {
-    segment_id: String,
-    speaker: String,
-    name: String,
-    revealer: gtk::Revealer,
-    label: gtk::Label,
 }
 
 #[derive(Default)]
@@ -140,16 +36,9 @@ struct ViewState {
     me: String,
     local_identity: Option<String>,
     tiles: HashMap<String, Tile>,
-    lines: BTreeMap<u64, gtk::Revealer>,
-    /// Interim lines, oldest first.
-    partials: Vec<Partial>,
-    /// Segments whose final entry has landed, so a late interim cannot bring them back.
-    finished_segments: HashSet<String>,
     remote_muted: HashMap<String, bool>,
-    /// The last final speech lines, for the captions: `seq`, speaker, text.
-    spoken: VecDeque<(u64, String, String)>,
-    /// LiveKit identities whose camera is on, this device's own aside.
-    cameras: HashSet<String>,
+    /// What others show, by LiveKit identity: their camera (false) or their screen (true).
+    cameras: HashMap<String, bool>,
     /// This device's own camera is on.
     own_camera: bool,
     /// The server knows about cameras and moving calls (`Meta.features`).
@@ -171,22 +60,15 @@ struct Inner {
     move_call: gtk::MenuButton,
     asking: adw::Banner,
     people: gtk::FlowBox,
-    /// What the people scroll in when there are more than fit.
-    people_row: gtk::ScrolledWindow,
     voicemail_note: gtk::Box,
-    /// The stage and the transcript, beside or above each other.
-    panes: gtk::Box,
+    /// The people and the note, in the middle while the stage is not there.
+    talk: gtk::Box,
     stage: Stage,
-    /// The people, the note and the panes: what the self view lies over without a stage.
+    /// The people, the note and the stage: what the self view lies over without a stage.
     middle: gtk::Overlay,
     self_view: SelfView,
-    /// Under the video: what silicons get of it, and the Transcript button.
-    video_foot: gtk::Box,
+    /// Under the video: what silicons get of it.
     silicon_note: gtk::Label,
-    read: gtk::ToggleButton,
-    transcript: gtk::Box,
-    transcript_pane: gtk::Overlay,
-    scroller: gtk::ScrolledWindow,
     controls: gtk::Box,
     mute: gtk::ToggleButton,
     camera: gtk::ToggleButton,
@@ -313,55 +195,24 @@ impl CallView {
         voicemail_note.append(&widgets::pixel("Leave a message after the beep"));
         voicemail_note.set_visible(false);
 
-        let transcript = gtk::Box::new(gtk::Orientation::Vertical, 14);
-        transcript.set_valign(gtk::Align::End);
-        transcript.set_margin_top(72);
-        transcript.set_margin_bottom(12);
-        let transcript_clamp = adw::Clamp::builder()
-            .maximum_size(640)
-            .child(&transcript)
-            .build();
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&transcript_clamp)
-            .build();
-        let fade = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        fade.add_css_class("transcript-fade");
-        fade.set_valign(gtk::Align::Start);
-        fade.set_height_request(88);
-        fade.set_can_target(false);
-        let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&scroller));
-        overlay.add_overlay(&fade);
-        overlay.set_vexpand(true);
-
         // Video
         let stage = Stage::new();
         stage.root().set_visible(false);
-        let panes = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        panes.append(stage.root());
-        panes.append(&overlay);
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        body.append(&people_row);
-        body.append(&voicemail_note);
-        body.append(&panes);
+        let talk = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        talk.set_vexpand(true);
+        talk.set_valign(gtk::Align::Center);
+        talk.append(&people_row);
+        talk.append(&voicemail_note);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body.append(&talk);
+        body.append(stage.root());
         let middle = gtk::Overlay::builder().child(&body).build();
         let self_view = SelfView::new();
         self_view.lie_over(&middle);
-        stage.keep_captions_clear_of(&self_view);
 
         let silicon_note = widgets::label("", &["muted"]);
-        silicon_note.set_hexpand(true);
-        let read = gtk::ToggleButton::with_label("Transcript");
-        read.add_css_class("flat");
-        read.set_tooltip_text(Some("Show the whole transcript"));
-        read.set_halign(gtk::Align::End);
-        read.set_hexpand(true);
-        let video_foot = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        video_foot.append(&silicon_note);
-        video_foot.append(&read);
-        video_foot.set_visible(false);
+        silicon_note.set_halign(gtk::Align::Center);
+        silicon_note.set_visible(false);
 
         // Controls
         let mute = gtk::ToggleButton::builder()
@@ -456,7 +307,7 @@ impl CallView {
         column.set_margin_end(16);
         column.append(&status_line);
         column.append(&middle);
-        column.append(&video_foot);
+        column.append(&silicon_note);
         column.append(&controls);
 
         let root = adw::ToolbarView::new();
@@ -464,7 +315,7 @@ impl CallView {
         root.add_top_bar(&asking);
         root.set_content(Some(&column));
 
-        let view = CallView(Rc::new(Inner {
+        CallView(Rc::new(Inner {
             root,
             status,
             timer,
@@ -474,18 +325,12 @@ impl CallView {
             move_call,
             asking,
             people,
-            people_row,
             voicemail_note,
-            panes,
+            talk,
             stage,
             middle,
             self_view,
-            video_foot,
             silicon_note,
-            read: read.clone(),
-            transcript,
-            transcript_pane: overlay,
-            scroller,
             controls,
             mute,
             camera,
@@ -499,36 +344,21 @@ impl CallView {
             done_box,
             state: RefCell::default(),
             timer_source: RefCell::default(),
-        }));
-        let weak = Rc::downgrade(&view.0);
-        read.connect_toggled(move |_| {
-            if let Some(inner) = weak.upgrade() {
-                CallView(inner).arrange();
-            }
-        });
-        view
+        }))
     }
 
     pub fn root(&self) -> &adw::ToolbarView {
         &self.0.root
     }
 
-    /// On a narrow window the transcript goes under the video, and the controls move together.
+    /// On a narrow window the controls move together.
     pub fn adapt(&self, breakpoint: &adw::Breakpoint) {
-        breakpoint.add_setter(
-            &self.0.panes,
-            "orientation",
-            Some(&gtk::Orientation::Vertical.to_value()),
-        );
         breakpoint.add_setter(&self.0.controls, "spacing", Some(&10.to_value()));
     }
 
     fn clear(&self) {
         if let Some(source) = self.0.timer_source.take() {
             source.remove();
-        }
-        while let Some(child) = self.0.transcript.first_child() {
-            self.0.transcript.remove(&child);
         }
         self.0.people.remove_all();
         self.0.timer.set_label("");
@@ -539,7 +369,6 @@ impl CallView {
         self.show_camera(false);
         self.set_asking(None);
         self.0.move_call.set_visible(false);
-        self.0.read.set_active(false);
         {
             let mut state = self.0.state.borrow_mut();
             *state = ViewState {
@@ -550,7 +379,6 @@ impl CallView {
             };
         }
         self.0.stage.set_people(&[]);
-        self.0.stage.set_captions(&[]);
         self.arrange();
     }
 
@@ -806,7 +634,10 @@ impl CallView {
             source.remove();
         }
         self.0.state.borrow_mut().ended = true;
+        let removed = call.state != CallState::Ended
+            && (call.participants.iter()).any(|p| p.account.uuid == me && p.removed);
         let text = match (call.answered_at, call.ended_at) {
+            _ if removed => "REMOVED FROM THE CALL".into(),
             (Some(start), Some(end)) => format!(
                 "CALL ENDED · {}",
                 widgets::format_duration((end.millis() - start.millis()).max(0) as u64)
@@ -958,15 +789,15 @@ impl CallView {
         }
     }
 
-    /// Someone else's camera went on or off.
-    pub fn set_remote_camera(&self, identity: &str, on: bool) {
+    /// What someone shows: nothing, their camera (false) or their screen (true).
+    pub fn set_remote_camera(&self, identity: &str, shows: Option<bool>) {
         {
             let mut state = self.0.state.borrow_mut();
             if state.local_identity.as_deref() == Some(identity) {
                 return;
             }
-            if on {
-                state.cameras.insert(identity.to_string());
+            if let Some(screen) = shows {
+                state.cameras.insert(identity.to_string(), screen);
             } else {
                 state.cameras.remove(identity);
             }
@@ -997,16 +828,17 @@ impl CallView {
         }
     }
 
-    /// The accounts whose camera is on. My other devices' cameras are not among them.
-    fn cameras_of_others(&self) -> Vec<String> {
+    /// The accounts whose camera is on, and whether it is their screen that shows. My other
+    /// devices' cameras are not among them.
+    fn cameras_of_others(&self) -> HashMap<String, bool> {
         let (identities, me) = {
             let state = self.0.state.borrow();
             (state.cameras.clone(), state.me.clone())
         };
         identities
             .iter()
-            .filter_map(|identity| self.uuid_for_identity(identity))
-            .filter(|uuid| *uuid != me)
+            .filter_map(|(identity, screen)| Some((self.uuid_for_identity(identity)?, *screen)))
+            .filter(|(uuid, _)| *uuid != me)
             .collect()
     }
 
@@ -1029,21 +861,10 @@ impl CallView {
                 }),
             )
         };
-        let reading = self.0.read.is_active();
-        let opens = !self.0.transcript_pane.get_visible() && (!video || reading);
 
-        self.0.people_row.set_visible(!video);
+        self.0.talk.set_visible(!video);
         self.0.stage.root().set_visible(video);
-        self.0.video_foot.set_visible(video);
-        self.0.silicon_note.set_visible(silicon);
-        self.0.transcript_pane.set_visible(!video || reading);
-        if opens {
-            self.scroll_to_end();
-        }
-        self.0.transcript_pane.set_hexpand(!video);
-        self.0
-            .transcript_pane
-            .set_size_request(if video { 300 } else { -1 }, -1);
+        self.0.silicon_note.set_visible(video && silicon);
         // One line over the video, so it keeps the height.
         self.0.status_line.set_orientation(if video {
             gtk::Orientation::Horizontal
@@ -1056,33 +877,9 @@ impl CallView {
         } else {
             &self.0.middle
         });
-        self.refresh_captions();
         if let Some(app) = App::try_get() {
             app.keep_awake(self.shows_video());
         }
-    }
-
-    /// The last two lines of speech over the video, unless the whole transcript is open.
-    fn refresh_captions(&self) {
-        if !self.0.stage.root().get_visible() || self.0.read.is_active() {
-            self.0.stage.set_captions(&[]);
-            return;
-        }
-        let state = self.0.state.borrow();
-        let interim = state.partials.iter().map(|partial| {
-            let speaker = partial.name.clone();
-            (speaker, partial.label.text().to_string())
-        });
-        let lines: Vec<Caption> = state
-            .spoken
-            .iter()
-            .map(|(_, speaker, text)| (speaker.clone(), text.clone()))
-            .chain(interim)
-            .map(|(speaker, text)| Caption { speaker, text })
-            .collect();
-        self.0
-            .stage
-            .set_captions(&lines[lines.len().saturating_sub(CAPTIONS)..]);
     }
 
     /// "Asking Shubham's Mac… Cancel", while another device is asked to take the call.
@@ -1091,209 +888,6 @@ impl CallView {
             self.0.asking.set_title(&format!("Asking {device}\u{2026}"));
         }
         self.0.asking.set_revealed(device.is_some());
-    }
-
-    // ---- transcript -------------------------------------------------------------------------------
-
-    fn near_bottom(&self) -> bool {
-        let adj = self.0.scroller.vadjustment();
-        adj.value() + adj.page_size() >= adj.upper() - 48.0
-    }
-
-    fn scroll_to_end(&self) {
-        let scroller = self.0.scroller.clone();
-        // After the slide-in so the final height is known.
-        glib::timeout_add_local_once(Duration::from_millis(260), move || {
-            let adj = scroller.vadjustment();
-            adj.set_value(adj.upper() - adj.page_size());
-        });
-    }
-
-    /// Wraps a line so it slides in, or shows at once when `animate` is false.
-    fn reveal(widget: &gtk::Box, animate: bool) -> gtk::Revealer {
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideUp)
-            .transition_duration(if animate { 220 } else { 0 })
-            .child(widget)
-            .build();
-        if animate {
-            let r = revealer.clone();
-            glib::idle_add_local_once(move || r.set_reveal_child(true));
-        } else {
-            revealer.set_reveal_child(true);
-        }
-        revealer
-    }
-
-    /// A live entry: it slides in, and the view follows it when it was at the end.
-    pub fn add_entry(&self, entry: &TranscriptEntry) {
-        let stick = self.near_bottom();
-        if self.insert_entry(entry, true) && stick {
-            self.scroll_to_end();
-        }
-    }
-
-    /// Entries loaded at once (joining a call in progress): no slide-in, then the end in view.
-    pub fn add_backlog(&self, entries: &[TranscriptEntry]) {
-        let stick = self.near_bottom();
-        let mut added = false;
-        for entry in entries {
-            added |= self.insert_entry(entry, false);
-        }
-        if added && stick {
-            self.scroll_to_end();
-        }
-    }
-
-    /// Places an entry by `seq`; false when it was already shown or has nothing to show.
-    fn insert_entry(&self, entry: &TranscriptEntry, animate: bool) -> bool {
-        let me = self.0.state.borrow().me.clone();
-        if self.0.state.borrow().lines.contains_key(&entry.seq) {
-            return false;
-        }
-        let Some((speaker, text)) = describe_entry(entry, &me) else {
-            return false;
-        };
-        if entry.kind == EntryKind::Speech && text.trim().is_empty() {
-            return false;
-        }
-        if entry.kind == EntryKind::Speech {
-            self.finish_partial(entry);
-        }
-        let (line, _) = entry_widget(speaker.as_deref(), &text, false);
-        let revealer = Self::reveal(&line, animate);
-        {
-            let mut state = self.0.state.borrow_mut();
-            if let (EntryKind::Speech, Some(speaker)) = (entry.kind, speaker) {
-                let at = state.spoken.partition_point(|(seq, ..)| *seq < entry.seq);
-                state.spoken.insert(at, (entry.seq, speaker, text));
-                while state.spoken.len() > CAPTIONS {
-                    state.spoken.pop_front();
-                }
-            }
-            let previous = state
-                .lines
-                .range(..entry.seq)
-                .next_back()
-                .map(|(_, w)| w.clone());
-            let next_exists = state.lines.range(entry.seq..).next().is_some();
-            match (previous, next_exists) {
-                (Some(previous), true) => self
-                    .0
-                    .transcript
-                    .insert_child_after(&revealer, Some(&previous)),
-                (None, true) => self.0.transcript.prepend(&revealer),
-                _ => {
-                    self.0.transcript.append(&revealer);
-                    // Live partial lines stay below the final ones, in the order they began.
-                    for partial in &state.partials {
-                        self.0.transcript.reorder_child_after(
-                            &partial.revealer,
-                            self.0.transcript.last_child().as_ref(),
-                        );
-                    }
-                }
-            }
-            state.lines.insert(entry.seq, revealer);
-            while state.lines.len() > MAX_LINES {
-                if let Some((_, oldest)) = state.lines.pop_first() {
-                    self.0.transcript.remove(&oldest);
-                }
-            }
-        }
-        self.refresh_captions();
-        true
-    }
-
-    /// Removes the interim line a final speech entry replaces: the one with its `segment_id`,
-    /// or that speaker's newest when the entry carries none. That speaker's older interim lines
-    /// go too, since their segments can no longer be finalised out of order.
-    fn finish_partial(&self, entry: &TranscriptEntry) {
-        let segment = entry
-            .data
-            .get("segment_id")
-            .and_then(|v| v.as_str())
-            .filter(|id| !id.is_empty());
-        let mut state = self.0.state.borrow_mut();
-        if let Some(id) = segment {
-            if state.finished_segments.len() >= 1024 {
-                state.finished_segments.clear();
-            }
-            state.finished_segments.insert(id.to_string());
-        }
-        let index = match (segment, entry.actor.as_ref()) {
-            (Some(id), _) => state.partials.iter().position(|p| p.segment_id == id),
-            (None, Some(actor)) => state.partials.iter().rposition(|p| p.speaker == actor.uuid),
-            (None, None) => None,
-        };
-        let Some(index) = index else { return };
-        let speaker = state.partials[index].speaker.clone();
-        let mut position = 0;
-        state.partials.retain(|p| {
-            let keep = position > index || (position < index && p.speaker != speaker);
-            position += 1;
-            if !keep {
-                self.0.transcript.remove(&p.revealer);
-            }
-            keep
-        });
-    }
-
-    /// Interim speech, muted until the final entry for its segment replaces it.
-    pub fn partial(&self, speaker: &Account, segment_id: &str, text: &str) {
-        let text = text.trim();
-        if text.is_empty() {
-            return;
-        }
-        // Without a segment id, one interim line per speaker.
-        let segment_id = if segment_id.is_empty() {
-            format!("speaker:{}", speaker.uuid)
-        } else {
-            segment_id.to_string()
-        };
-        let me = self.0.state.borrow().me.clone();
-        if self
-            .0
-            .state
-            .borrow()
-            .finished_segments
-            .contains(&segment_id)
-        {
-            return;
-        }
-        let stick = self.near_bottom();
-        let existing = self
-            .0
-            .state
-            .borrow()
-            .partials
-            .iter()
-            .find(|p| p.segment_id == segment_id)
-            .map(|p| p.label.clone());
-        match existing {
-            Some(label) => label.set_label(text),
-            None => {
-                let name = if speaker.uuid == me {
-                    "You".to_string()
-                } else {
-                    speaker.label().to_string()
-                };
-                let (line, label) = entry_widget(Some(&name), text, true);
-                let revealer = Self::reveal(&line, true);
-                self.0.transcript.append(&revealer);
-                self.0.state.borrow_mut().partials.push(Partial {
-                    segment_id,
-                    speaker: speaker.uuid.clone(),
-                    name,
-                    revealer,
-                    label,
-                });
-            }
-        }
-        self.refresh_captions();
-        if stick {
-            self.scroll_to_end();
-        }
     }
 }
 

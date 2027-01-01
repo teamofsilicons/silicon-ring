@@ -1,8 +1,6 @@
 package com.teamofsilicons.ring.ui.call
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
@@ -27,9 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,12 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -71,7 +61,6 @@ import com.teamofsilicons.ring.call.AudioRoute
 import com.teamofsilicons.ring.call.CallPhase
 import com.teamofsilicons.ring.call.CallUi
 import com.teamofsilicons.ring.call.CameraTrouble
-import com.teamofsilicons.ring.call.TranscriptLine
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.components.Avatar
@@ -258,9 +247,9 @@ private fun CallerIdentity(account: Account, nameColor: Color, idColor: Color, n
 
 /**
  * Outgoing, voicemail and in-call screen. Paper in light mode, ink in dark mode. A call that went
- * on before this device agreed to the recording notice shows the notice over the people and the
- * transcript, with the microphone off until it is answered ([onAgreeToNotice]). With anyone's
- * camera on, the people and the transcript give way to the [VideoStage].
+ * on before this device agreed to the recording notice shows the notice over the people, with the
+ * microphone off until it is answered ([onAgreeToNotice]). With anyone's camera on or screen shared,
+ * the people give way to the [VideoStage].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -317,15 +306,14 @@ fun ActiveCallScreen(
 
         val heldForNotice = ui.waitsForNotice && ui.phase != CallPhase.Ended
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // Under the recording notice the people and the transcript are out of reach, for
-            // TalkBack too.
+            // Under the recording notice the people are out of reach, for TalkBack too.
             Column(
                 Modifier.fillMaxSize().then(if (heldForNotice) Modifier.clearAndSetSemantics {} else Modifier),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (ui.phase == CallPhase.Active && ui.showsVideo) {
                     Spacer(Modifier.height(12.dp))
-                    VideoStage(ui, graph, ui.onCall, Modifier.weight(1f).fillMaxWidth()) { Transcript(ui.transcript, it) }
+                    VideoStage(ui, graph, ui.onCall, Modifier.weight(1f).fillMaxWidth())
                     RingingOthers(ui)
                     if (ui.siliconListens) {
                         Text(
@@ -337,10 +325,9 @@ fun ActiveCallScreen(
                         )
                     }
                 } else if (ui.phase == CallPhase.Active) {
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.weight(1f))
                     Participants(ui)
-                    Spacer(Modifier.height(12.dp))
-                    Transcript(ui.transcript, Modifier.weight(1f).fillMaxWidth())
+                    Spacer(Modifier.weight(1f))
                 } else {
                     Spacer(Modifier.weight(1f))
                     val ringing = ui.phase == CallPhase.Calling || ui.phase == CallPhase.Ringing || ui.phase == CallPhase.Connecting
@@ -364,7 +351,7 @@ fun ActiveCallScreen(
             // Your own video while the call rings out; the stage has it once someone answers.
             if (ui.phase != CallPhase.Active) ui.selfCamera?.let { SelfView(it, ui.ringid, graph) }
             // A call that went on before this device agreed to the recording notice: the notice
-            // covers the people and the transcript, and the controls stay in reach below it.
+            // covers the people, and the controls stay in reach below it.
             if (heldForNotice) {
                 RecordingNoticeOverCall(
                     onAgree = onAgreeToNotice,
@@ -446,9 +433,9 @@ private fun Participants(ui: CallUi) {
     val c = Ring.colors
     val people = ui.onCall
     val size: Dp = when (people.size) {
-        1 -> 88.dp
-        2 -> 72.dp
-        else -> 56.dp
+        1 -> 120.dp
+        2 -> 88.dp
+        else -> 64.dp
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), modifier = Modifier.fillMaxWidth()) {
         people.take(4).forEach { person ->
@@ -481,52 +468,6 @@ private fun RingingOthers(ui: CallUi) {
     if (invited.isNotEmpty()) {
         Spacer(Modifier.height(8.dp))
         PixelLabel("Ringing " + invited.joinToString(", ") { it.to.label }, color = Ring.colors.textMuted)
-    }
-}
-
-/** The live transcript: new lines enter at the bottom, move up and fade toward the top. */
-@Composable
-private fun Transcript(lines: List<TranscriptLine>, modifier: Modifier) {
-    val c = Ring.colors
-    val state = rememberLazyListState()
-    LaunchedEffect(lines.size, lines.lastOrNull()?.text) {
-        // Item 0 is the top spacer, so the newest line sits at index lines.size.
-        if (lines.isNotEmpty()) state.animateScrollToItem(lines.size)
-    }
-    if (lines.isEmpty()) {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            Text("The transcript appears here as people speak.", style = RingType.bodySmall, color = c.textMuted, textAlign = TextAlign.Center)
-        }
-        return
-    }
-    LazyColumn(
-        state = state,
-        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
-        modifier = modifier
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color.Black, 1f to Color.Black),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
-    ) {
-        item { Spacer(Modifier.height(120.dp)) }
-        items(lines, key = { it.key }) { line ->
-            val alpha by animateFloatAsState(if (line.final) 1f else 0.6f, tween(150), label = "interim")
-            // No fade-out: a line that goes away is replaced in place, and a fading copy would
-            // overlap whatever takes its slot.
-            Column(Modifier.fillMaxWidth().animateItem(fadeOutSpec = null)) {
-                if (line.system) {
-                    PixelLabel(line.text, color = c.textMuted)
-                } else {
-                    PixelLabel(line.speaker?.label ?: "Someone", color = c.textMuted)
-                    Spacer(Modifier.height(2.dp))
-                    Text(line.text, style = RingType.transcript, color = if (line.final) c.foreground else c.textMuted.copy(alpha = alpha))
-                }
-            }
-        }
     }
 }
 

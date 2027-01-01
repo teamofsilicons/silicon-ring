@@ -13,18 +13,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -34,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,9 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -54,7 +46,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -65,7 +56,6 @@ import com.teamofsilicons.ring.AppGraph
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.CallUi
 import com.teamofsilicons.ring.call.OwnCamera
-import com.teamofsilicons.ring.call.TranscriptLine
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.ui.components.Avatar
 import com.teamofsilicons.ring.ui.components.RingIcon
@@ -86,59 +76,25 @@ private val tileShape = RoundedCornerShape(16.dp)
 private val scrim = MarkColors.ink.copy(alpha = 0.72f)
 
 /**
- * The people on a call with a camera on: a tile for each, this device's own camera in a corner,
- * and the last two lines of the transcript over the bottom. [transcript] opens in full below
- * (beside, on a wide screen) with the Transcript button.
+ * The people on a call with a camera on or a screen shared: a tile for each, and this device's own
+ * camera in a corner.
  */
 @Composable
-fun VideoStage(ui: CallUi, graph: AppGraph, people: List<Account>, modifier: Modifier, transcript: @Composable (Modifier) -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
+fun VideoStage(ui: CallUi, graph: AppGraph, people: List<Account>, modifier: Modifier) {
     BoxWithConstraints(modifier) {
-        val wide = maxWidth > maxHeight
-        // One place for the stage whether or not the transcript is open, so that the videos in it
-        // are only resized and not set up again.
-        Stage(
-            ui, graph, people, open,
-            onTranscript = { open = !open },
-            modifier = when {
-                !open -> Modifier.fillMaxSize()
-                wide -> Modifier.fillMaxHeight().fillMaxWidth(0.57f)
-                else -> Modifier.fillMaxWidth().fillMaxHeight(0.5f)
-            },
-        )
-        if (open) {
-            transcript(if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(0.41f) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.5f))
-        }
-    }
-}
-
-@Composable
-private fun Stage(ui: CallUi, graph: AppGraph, people: List<Account>, transcriptOpen: Boolean, onTranscript: () -> Unit, modifier: Modifier) {
-    var footer by remember { mutableIntStateOf(0) }
-    val footerHeight = with(LocalDensity.current) { footer.toDp() }
-    BoxWithConstraints(modifier) {
-        Tiles(ui, graph, people, footerHeight)
-        // Above the captions and the names in the last row.
-        ui.selfCamera?.let { SelfView(it, ui.ringid, graph, bottomInset = footerHeight + 24.dp) }
-        Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { footer = it.height }.padding(8.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(Modifier.weight(1f)) { if (!transcriptOpen) Captions(ui.transcript) }
-            TranscriptButton(transcriptOpen, onTranscript)
-        }
+        Tiles(ui, graph, people)
+        // Above the names in the last row.
+        ui.selfCamera?.let { SelfView(it, ui.ringid, graph, bottomInset = 24.dp) }
     }
 }
 
 /** One fills the space, two to four share it, and more than that scroll. */
 @Composable
-private fun BoxWithConstraintsScope.Tiles(ui: CallUi, graph: AppGraph, people: List<Account>, footer: Dp) {
+private fun BoxWithConstraintsScope.Tiles(ui: CallUi, graph: AppGraph, people: List<Account>) {
     val wide = maxWidth > maxHeight
     if (people.size > 4) {
         LazyVerticalGrid(
             GridCells.Fixed(if (wide) 3 else 2),
-            contentPadding = PaddingValues(bottom = footer),
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
             modifier = Modifier.fillMaxSize(),
@@ -149,12 +105,11 @@ private fun BoxWithConstraintsScope.Tiles(ui: CallUi, graph: AppGraph, people: L
     }
     val rows = if (people.size == 2 && !wide) people.map { listOf(it) } else people.chunked(2)
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
-        rows.forEachIndexed { index, row ->
+        rows.forEach { row ->
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 row.forEach { person ->
                     key(person.uuid) {
-                        // Names in the last row stay clear of the captions.
-                        Tile(ui, graph, person, Modifier.weight(1f).fillMaxSize(), nameInset = if (index == rows.lastIndex) footer else 0.dp)
+                        Tile(ui, graph, person, Modifier.weight(1f).fillMaxSize())
                     }
                 }
             }
@@ -162,11 +117,12 @@ private fun BoxWithConstraintsScope.Tiles(ui: CallUi, graph: AppGraph, people: L
     }
 }
 
-/** Someone on the call: their video, or their avatar while their camera is off or on its way. */
+/** Someone on the call: their video or the screen they share, or their avatar while their camera is off or on its way. */
 @Composable
-private fun Tile(ui: CallUi, graph: AppGraph, person: Account, modifier: Modifier, nameInset: Dp = 0.dp) {
+private fun Tile(ui: CallUi, graph: AppGraph, person: Account, modifier: Modifier) {
     val c = Ring.colors
-    val track = ui.cameras[person.uuid]
+    val shown = ui.cameras[person.uuid]
+    val track = shown?.track
     val speaking = person.uuid in ui.speaking
     BoxWithConstraints(
         modifier
@@ -178,7 +134,7 @@ private fun Tile(ui: CallUi, graph: AppGraph, person: Account, modifier: Modifie
         // Under the video too: there is nothing to draw until its first frame, and again for a
         // moment after Ring comes back to the front.
         Avatar(person, min(min(maxWidth, maxHeight) * 0.4f, 120.dp))
-        if (track != null) Video(track, mirrored = false, ui.ringid, graph, Modifier.fillMaxSize())
+        if (track != null) Video(track, mirrored = false, ui.ringid, graph, Modifier.fillMaxSize(), whole = shown.screen)
         Text(
             person.label,
             style = RingType.bodySmall,
@@ -187,7 +143,7 @@ private fun Tile(ui: CallUi, graph: AppGraph, person: Account, modifier: Modifie
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 8.dp, end = 8.dp, bottom = if (nameInset > 0.dp) nameInset else 8.dp)
+                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(scrim)
                 .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -278,48 +234,10 @@ fun BoxWithConstraintsScope.SelfView(camera: OwnCamera, ringid: String, graph: A
     }
 }
 
-/** The last two things said, over the bottom of the video. */
-@Composable
-private fun Captions(lines: List<TranscriptLine>) {
-    val last = lines.filter { !it.system }.takeLast(2)
-    if (last.isEmpty()) return
-    val twoLines = with(LocalDensity.current) { (RingType.bodySmall.lineHeight * 2).toDp() }
-    Column(
-        Modifier.widthIn(max = 560.dp).clip(RoundedCornerShape(12.dp)).background(scrim).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        last.forEach { line ->
-            Text(
-                "${line.speaker?.label ?: "Someone"}: ${line.text}",
-                style = RingType.bodySmall,
-                color = if (line.final) MarkColors.cream else MarkColors.cream.copy(alpha = 0.75f),
-                // Of something long, the end: that is what is being said now.
-                modifier = Modifier.heightIn(max = twoLines).clipToBounds().wrapContentHeight(Alignment.Bottom, unbounded = true),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TranscriptButton(open: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(18.dp)
-    Text(
-        "Transcript",
-        style = RingType.button,
-        color = if (open) MarkColors.ink else MarkColors.cream,
-        modifier = Modifier
-            .clip(shape)
-            .background(if (open) MarkColors.cream else scrim)
-            .border(1.dp, MarkColors.cream.copy(alpha = 0.25f), shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { stateDescription = if (open) "Open" else "Closed" }
-            .padding(horizontal = 14.dp, vertical = 9.dp),
-    )
-}
-
 /**
  * Draws [track], cropped at most as far as WebRTC's balanced scaling goes, so a landscape camera on
- * a tall screen stays recognisable. [onAspect] tells of the video's shape, from its first frame on.
+ * a tall screen stays recognisable, and not at all when it is to show [whole]. [onAspect] tells of
+ * the video's shape, from its first frame on.
  */
 @Composable
 private fun Video(
@@ -328,12 +246,14 @@ private fun Video(
     ringid: String,
     graph: AppGraph,
     modifier: Modifier,
+    whole: Boolean = false,
     onAspect: (Float) -> Unit = {},
 ) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         var aspect by remember(track) { mutableStateOf<Float?>(null) }
         val size = aspect?.let {
-            RendererCommon.getDisplaySize(RendererCommon.ScalingType.SCALE_ASPECT_BALANCED, it, constraints.maxWidth, constraints.maxHeight)
+            val scaling = if (whole) RendererCommon.ScalingType.SCALE_ASPECT_FIT else RendererCommon.ScalingType.SCALE_ASPECT_BALANCED
+            RendererCommon.getDisplaySize(scaling, it, constraints.maxWidth, constraints.maxHeight)
         }
         val fit = if (size == null) Modifier.fillMaxSize() else with(LocalDensity.current) { Modifier.size(size.x.toDp(), size.y.toDp()) }
         key(track) {

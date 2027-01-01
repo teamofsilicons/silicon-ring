@@ -16,7 +16,7 @@ import com.teamofsilicons.ring.call.CallMedia
 import com.teamofsilicons.ring.call.CallMove
 import com.teamofsilicons.ring.call.CallPhase
 import com.teamofsilicons.ring.call.CallUi
-import com.teamofsilicons.ring.call.TranscriptLine
+import com.teamofsilicons.ring.call.Shown
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.data.Appearance
 import com.teamofsilicons.ring.data.Call
@@ -135,7 +135,7 @@ class DesignCatalogActivity : ComponentActivity() {
             speaking = setOf(people.first().uuid),
             video = true,
             canUseCamera = true,
-            cameras = people.filter { !it.isSilicon }.associate { it.uuid to null },
+            cameras = people.filter { !it.isSilicon }.associate { it.uuid to Shown(null) },
             siliconListens = people.any { it.isSilicon },
             canMove = true,
         )
@@ -167,13 +167,6 @@ class DesignCatalogActivity : ComponentActivity() {
             silenced = false,
             muted = phase == CallPhase.Voicemail,
             speaking = setOf(scout.uuid),
-            transcript = listOf(
-                TranscriptLine("1", scout, "Hi Shubham, it's Scout. I looked into the launch dates you asked about.", true, false),
-                TranscriptLine("2", me, "Great, what did you find?", true, false),
-                TranscriptLine("3", null, "Alice joined", true, true),
-                TranscriptLine("4", scout, "The venue is free on the 24th, and the press list is ready.", true, false),
-                TranscriptLine("5", me, "Let's lock the 24th then and send", false, false),
-            ),
             answeredAt = now.minusSeconds(187),
             route = null,
             routes = emptyList(),

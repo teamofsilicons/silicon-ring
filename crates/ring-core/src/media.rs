@@ -81,10 +81,13 @@ pub enum MediaEvent {
         identity: String,
         muted: bool,
     },
-    /// A participant's camera went on or off, this device's own included.
+    /// A participant's camera went on or off, this device's own included, or they started or
+    /// stopped sharing their `screen`. Their pictures are of the screen for as long as they share it.
     Camera {
         identity: String,
         on: bool,
+        /// What shows is their screen: show it whole, and never mirrored.
+        screen: bool,
     },
 }
 
@@ -258,6 +261,7 @@ impl CallMedia {
             )));
         }
 
+        let mut shown = Shown::default();
         if already_connected {
             for participant in room.remote_participants().into_values() {
                 let identity = participant.identity().to_string();
@@ -270,12 +274,11 @@ impl CallMedia {
                             identity: identity.clone(),
                             muted: publication.is_muted(),
                         });
-                    } else if publication.source() == TrackSource::Camera && !publication.is_muted()
-                    {
-                        let _ = tx.send(MediaEvent::Camera {
-                            identity: identity.clone(),
-                            on: true,
-                        });
+                    } else if let Some(screen) = picture(publication.source()) {
+                        let on = !publication.is_muted();
+                        if let Some(event) = shown.set(publication.sid(), &identity, screen, on) {
+                            let _ = tx.send(event);
+                        }
                     }
                 }
             }
@@ -287,6 +290,7 @@ impl CallMedia {
                 room_events,
                 room.local_participant().identity().to_string(),
                 options.frames,
+                shown,
                 tx.clone(),
             )),
             tokio::spawn(report_local_level(track.clone(), muted.clone(), tx)),
@@ -478,10 +482,10 @@ async fn forward_events(
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
     local: String,
     frames: Option<FrameSink>,
+    mut shown: Shown,
     tx: mpsc::UnboundedSender<MediaEvent>,
 ) {
     let mut present: HashSet<String> = HashSet::new();
-    let mut cameras: HashMap<TrackSid, String> = HashMap::new();
     let mut watching = video::Watching::default();
     while let Some(event) = events.recv().await {
         let mut out = Vec::new();
@@ -490,7 +494,7 @@ async fn forward_events(
                 track: RemoteTrack::Video(track),
                 publication,
                 participant,
-            } if publication.source() == TrackSource::Camera => {
+            } if picture(publication.source()).is_some() => {
                 if let Some(sink) = &frames {
                     watching.start(
                         participant.identity().to_string(),
@@ -502,6 +506,7 @@ async fn forward_events(
             }
             RoomEvent::TrackUnsubscribed { publication, .. }
             | RoomEvent::TrackUnpublished { publication, .. } => watching.stop(&publication.sid()),
+            RoomEvent::TrackMuted { .. } | RoomEvent::TrackUnmuted { .. } => watching.choose(),
             // Nothing draws the video, so do not pay for it.
             RoomEvent::TrackPublished { publication, .. }
                 if frames.is_none() && publication.kind() == TrackKind::Video =>
@@ -517,7 +522,7 @@ async fn forward_events(
                 .for_each(|publication| publication.set_subscribed(false)),
             _ => {}
         }
-        camera_change(&event, &local, &mut cameras, &mut out);
+        camera_change(&event, &local, &mut shown, &mut out);
         match event {
             RoomEvent::Connected {
                 participants_with_tracks,
@@ -606,28 +611,64 @@ async fn forward_events(
     }));
 }
 
-/// Reports whose camera an event turned on or off. A camera is on while a camera track is
-/// published and not muted. `live` holds those tracks with their owners: a camera that is
-/// replaced announces the new track before the old one ends, and must not look switched off.
-fn camera_change(
-    event: &RoomEvent,
-    local: &str,
-    live: &mut HashMap<TrackSid, String>,
-    out: &mut Vec<MediaEvent>,
-) {
-    let mut set = |sid: TrackSid, identity: String, on: bool| {
-        let was_on = live.values().any(|owner| *owner == identity);
+/// Whether a track of this source is a picture, and if so whether it is a shared screen.
+fn picture(source: TrackSource) -> Option<bool> {
+    match source {
+        TrackSource::Camera => Some(false),
+        TrackSource::Screenshare => Some(true),
+        _ => None,
+    }
+}
+
+/// Who shows a picture now. A camera or a shared screen is on while its track is published and not
+/// muted. The tracks are held with their owners: a camera that is replaced announces the new track
+/// before the old one ends, and must not look switched off.
+#[derive(Default)]
+struct Shown(HashMap<TrackSid, (String, bool)>);
+
+impl Shown {
+    /// What `identity` shows: nothing, or a picture that is their screen or not. The screen counts
+    /// for somebody who has their camera on too.
+    fn of(&self, identity: &str) -> Option<bool> {
+        self.0
+            .values()
+            .filter(|(owner, _)| owner == identity)
+            .map(|(_, screen)| *screen)
+            .max()
+    }
+
+    /// Takes in that a track went on or off, and says what that changed.
+    fn set(&mut self, sid: TrackSid, identity: &str, screen: bool, on: bool) -> Option<MediaEvent> {
+        let before = self.of(identity);
         if on {
-            live.insert(sid, identity.clone());
+            self.0.insert(sid, (identity.to_owned(), screen));
         } else {
-            live.remove(&sid);
+            self.0.remove(&sid);
         }
-        let is_on = live.values().any(|owner| *owner == identity);
-        if was_on != is_on {
-            out.push(MediaEvent::Camera {
-                identity,
-                on: is_on,
-            });
+        self.changed(identity, before)
+    }
+
+    fn forget(&mut self, identity: &str) -> Option<MediaEvent> {
+        let before = self.of(identity);
+        self.0.retain(|_, (owner, _)| owner != identity);
+        self.changed(identity, before)
+    }
+
+    fn changed(&self, identity: &str, before: Option<bool>) -> Option<MediaEvent> {
+        let now = self.of(identity);
+        (now != before).then(|| MediaEvent::Camera {
+            identity: identity.to_owned(),
+            on: now.is_some(),
+            screen: now.unwrap_or_default(),
+        })
+    }
+}
+
+/// Reports whose camera or screen an event turned on or off.
+fn camera_change(event: &RoomEvent, local: &str, shown: &mut Shown, out: &mut Vec<MediaEvent>) {
+    let mut set = |sid: TrackSid, source: TrackSource, identity: &str, on: bool| {
+        if let Some(screen) = picture(source) {
+            out.extend(shown.set(sid, identity, screen, on));
         }
     };
     match event {
@@ -636,64 +677,59 @@ fn camera_change(
         } => {
             for (participant, publications) in participants_with_tracks {
                 for publication in publications {
-                    if publication.source() == TrackSource::Camera && !publication.is_muted() {
-                        set(publication.sid(), participant.identity().to_string(), true);
-                    }
+                    set(
+                        publication.sid(),
+                        publication.source(),
+                        participant.identity().as_str(),
+                        !publication.is_muted(),
+                    );
                 }
             }
         }
         RoomEvent::TrackPublished {
             publication,
             participant,
-        } if publication.source() == TrackSource::Camera => set(
+        } => set(
             publication.sid(),
-            participant.identity().to_string(),
+            publication.source(),
+            participant.identity().as_str(),
             !publication.is_muted(),
         ),
         RoomEvent::TrackUnpublished {
             publication,
             participant,
-        } if publication.source() == TrackSource::Camera => {
-            set(publication.sid(), participant.identity().to_string(), false);
+        } => set(
+            publication.sid(),
+            publication.source(),
+            participant.identity().as_str(),
+            false,
+        ),
+        RoomEvent::LocalTrackPublished { publication, .. } => {
+            set(publication.sid(), publication.source(), local, true);
         }
-        RoomEvent::LocalTrackPublished { publication, .. }
-            if publication.source() == TrackSource::Camera =>
-        {
-            set(publication.sid(), local.to_owned(), true);
-        }
-        RoomEvent::LocalTrackUnpublished { publication, .. }
-            if publication.source() == TrackSource::Camera =>
-        {
-            set(publication.sid(), local.to_owned(), false);
+        RoomEvent::LocalTrackUnpublished { publication, .. } => {
+            set(publication.sid(), publication.source(), local, false);
         }
         RoomEvent::TrackMuted {
             participant,
             publication,
-        } if publication.source() == TrackSource::Camera => {
-            set(publication.sid(), participant.identity().to_string(), false);
-        }
+        } => set(
+            publication.sid(),
+            publication.source(),
+            participant.identity().as_str(),
+            false,
+        ),
         RoomEvent::TrackUnmuted {
             participant,
             publication,
-        } if publication.source() == TrackSource::Camera => {
-            set(publication.sid(), participant.identity().to_string(), true);
-        }
+        } => set(
+            publication.sid(),
+            publication.source(),
+            participant.identity().as_str(),
+            true,
+        ),
         RoomEvent::ParticipantDisconnected(participant) => {
-            let identity = participant.identity().to_string();
-            let tracks: Vec<TrackSid> = live
-                .iter()
-                .filter(|(_, owner)| **owner == identity)
-                .map(|(sid, _)| sid.clone())
-                .collect();
-            for sid in &tracks {
-                live.remove(sid);
-            }
-            if !tracks.is_empty() {
-                out.push(MediaEvent::Camera {
-                    identity,
-                    on: false,
-                });
-            }
+            out.extend(shown.forget(participant.identity().as_str()));
         }
         _ => {}
     }
@@ -735,5 +771,40 @@ async fn report_local_level(
         if tx.send(MediaEvent::LocalLevel { level }).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_counts_before_the_camera_of_the_same_person() {
+        let sid = |id: &str| TrackSid::try_from(id.to_owned()).unwrap();
+        let event = |on, screen| {
+            Some(MediaEvent::Camera {
+                identity: "carbon:a:1".into(),
+                on,
+                screen,
+            })
+        };
+        let mut shown = Shown::default();
+        let mut set = |id, screen, on| shown.set(sid(id), "carbon:a:1", screen, on);
+        assert_eq!(set("TR_camera", false, true), event(true, false));
+        assert_eq!(set("TR_screen", true, true), event(true, true));
+        // The camera behind the screen changes nothing that shows.
+        assert_eq!(set("TR_camera", false, false), None);
+        assert_eq!(set("TR_camera", false, true), None);
+        assert_eq!(set("TR_screen", true, false), event(true, false));
+        // A camera that is replaced announces the new track first.
+        assert_eq!(set("TR_other", false, true), None);
+        assert_eq!(set("TR_camera", false, false), None);
+        assert_eq!(set("TR_other", false, false), event(false, false));
+
+        shown.set(sid("TR_screen"), "carbon:a:1", true, true);
+        shown.set(sid("TR_b"), "carbon:b:1", false, true);
+        assert_eq!(shown.forget("carbon:a:1"), event(false, false));
+        assert_eq!(shown.forget("carbon:a:1"), None);
+        assert_eq!(shown.of("carbon:b:1"), Some(false));
     }
 }

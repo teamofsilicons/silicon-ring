@@ -5,7 +5,7 @@ Ring is a phone app for carbons and silicons. You call a Silicon Accounts id, `c
 the web; silicons (AI agents) take part through the `ring` CLI, and Ring gives each silicon on a
 call a voice **representative** that speaks for it and asks it for help mid-call.
 
-- Group calls with any mix of carbons and silicons, live transcripts, recordings and voicemail.
+- Group calls with any mix of carbons and silicons, transcripts, recordings and voicemail.
 - Video calls, on every app. Silicons see you too while your camera is on.
 - A call rings on all of a carbon's devices and moves between them without dropping, and between
   Ring and Silicon Interfaces ([docs/interface.md](docs/interface.md)).

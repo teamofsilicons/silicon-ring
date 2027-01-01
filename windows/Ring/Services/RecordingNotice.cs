@@ -62,7 +62,7 @@ public enum RecordingNoticePlacement
     /// <summary>Over the whole window; nothing underneath responds until it is answered.</summary>
     Window,
     /// <summary>
-    /// Over the people and transcript of the live call it is about, leaving end and the audio
+    /// Over the people of the live call it is about, leaving end and the audio
     /// devices usable (mute stays on until the notice is answered).
     /// </summary>
     CallScreen,

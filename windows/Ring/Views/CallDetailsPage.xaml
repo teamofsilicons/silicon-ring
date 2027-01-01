@@ -118,7 +118,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock x:Name="TimelineEmpty" Style="{StaticResource RingSecondaryTextStyle}" Text="Nothing was said on this call." Visibility="Collapsed" />
+                    <TextBlock x:Name="TimelineEmpty" Style="{StaticResource RingSecondaryTextStyle}" Visibility="Collapsed" />
                 </StackPanel>
             </Border>
         </StackPanel>

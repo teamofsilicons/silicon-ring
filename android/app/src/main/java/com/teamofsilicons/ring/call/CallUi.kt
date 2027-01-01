@@ -4,7 +4,6 @@ import androidx.core.telecom.CallEndpointCompat
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.data.Call
 import com.teamofsilicons.ring.data.DeviceRef
-import io.livekit.android.room.track.VideoTrack
 import java.time.Instant
 
 enum class CallPhase {
@@ -21,14 +20,6 @@ enum class CallPhase {
     Voicemail,
     Ended,
 }
-
-data class TranscriptLine(
-    val key: String,
-    val speaker: Account?,
-    val text: String,
-    val final: Boolean,
-    val system: Boolean,
-)
 
 data class AudioRoute(val endpoint: CallEndpointCompat) {
     val type: Int get() = endpoint.type
@@ -81,7 +72,6 @@ data class CallUi(
     val silenced: Boolean,
     val muted: Boolean,
     val speaking: Set<String>,
-    val transcript: List<TranscriptLine>,
     val answeredAt: Instant?,
     val route: AudioRoute?,
     val routes: List<AudioRoute>,
@@ -105,8 +95,8 @@ data class CallUi(
     val cameraTrouble: CameraTrouble? = null,
     /** This device's own camera, while it is running. */
     val selfCamera: OwnCamera? = null,
-    /** Who else has a camera on, by account uuid; the track is null until its video arrives. */
-    val cameras: Map<String, VideoTrack?> = emptyMap(),
+    /** Who else has a camera on or shares a screen, by account uuid; the track is null until its video arrives. */
+    val cameras: Map<String, Shown> = emptyMap(),
     /** A silicon is on the call: it hears it and does not see it. */
     val siliconListens: Boolean = false,
     /** ...and can see this device's camera. */

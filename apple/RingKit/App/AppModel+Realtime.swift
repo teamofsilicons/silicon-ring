@@ -42,14 +42,6 @@ extension AppModel {
         case .handoffWithdrawn(let ringid, let by):
             handoffWithdrawn(ringid: ringid, by: by)
 
-        case .transcriptEntry(let ringid, let entry):
-            guard let session = activeCall, session.ringid == ringid else { return }
-            session.add(entry)
-
-        case .transcriptPartial(let ringid, let speaker, let segmentID, let text):
-            guard let session = activeCall, session.ringid == ringid, session.isLive else { return }
-            session.addPartial(speaker: speaker, segmentID: segmentID, text: text)
-
         case .voicemailReceived(let voicemail), .voicemailUpdated(let voicemail):
             upsert(voicemail)
 

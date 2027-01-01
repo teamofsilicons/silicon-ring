@@ -458,9 +458,15 @@ pub mod features {
     /// Ringing carbon devices can pre-connect silently via `POST /v1/calls/{ringid}/standby`
     /// and unlock in place on `POST /v1/calls/{ringid}/accept`.
     pub const STANDBY: &str = "standby";
+    /// `POST /v1/calls/{ringid}/remove`, and `removed` on a participant.
+    pub const REMOVE: &str = "remove";
+    /// `POST /v1/calls/{ringid}/join`.
+    pub const JOIN: &str = "join";
+    /// Media grants that may publish a screen in place of a camera.
+    pub const SCREEN_SHARE: &str = "screen_share";
 
     /// What every server of this version does.
-    pub const ALL: [&str; 7] = [
+    pub const ALL: [&str; 10] = [
         VIDEO,
         HANDOFF,
         INTERFACE_DEVICES,
@@ -468,6 +474,9 @@ pub mod features {
         OPUS_AUDIO,
         RECORDING_ARCHIVE,
         STANDBY,
+        REMOVE,
+        JOIN,
+        SCREEN_SHARE,
     ];
 }
 
@@ -630,6 +639,9 @@ pub struct RepresentativeInfo {
 pub struct Participant {
     pub account: Account,
     pub state: ParticipantState,
+    /// They are `left` because somebody took them off the call. Absent from older servers.
+    #[serde(default)]
+    pub removed: bool,
     pub joined_at: Time,
     pub left_at: Option<Time>,
     pub invited_by: Option<Account>,
@@ -691,8 +703,8 @@ pub struct Call {
     pub invitations: Vec<Invitation>,
     pub recording: RecordingSummary,
     pub voicemail_id: Option<String>,
-    /// Started as a video call, or someone turned a camera on during it. Absent from older
-    /// servers. Who has a camera on right now is in the LiveKit room, like who is muted.
+    /// Started as a video call, or someone turned a camera on during it (a shared screen is not
+    /// one). Absent from older servers. Who has a camera on right now is in the LiveKit room, like who is muted.
     #[serde(default)]
     pub video: bool,
 }
@@ -789,7 +801,7 @@ pub struct AcceptCall {
     pub approval_id: Option<String>,
 }
 
-/// Response of accept and `POST /v1/calls/{ringid}/media`.
+/// Response of accept, join and `POST /v1/calls/{ringid}/media`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallWithMedia {
     pub call: Call,
@@ -859,6 +871,12 @@ pub struct StandbyCall {
 /// `POST /v1/calls/{ringid}/invite`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InviteToCall {
+    pub to: String,
+}
+
+/// `POST /v1/calls/{ringid}/remove`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoveFromCall {
     pub to: String,
 }
 
@@ -962,6 +980,11 @@ impl TranscriptEntry {
     /// For `speech`: the id of the `transcript.partial` segment this entry finalises, when given.
     pub fn segment_id(&self) -> Option<&str> {
         self.data.get("segment_id").and_then(|v| v.as_str())
+    }
+
+    /// For `left`: who took the actor off the call, when they did not leave by themselves.
+    pub fn removed_by(&self) -> Option<Account> {
+        serde_json::from_value(self.data.get("removed_by")?.clone()).ok()
     }
 }
 

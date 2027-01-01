@@ -5,7 +5,6 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Ring.Controls"
     xmlns:views="using:Ring.Views"
-    xmlns:vm="using:Ring.ViewModels"
     FontFamily="{StaticResource RingSansFont}">
     <Grid>
         <ScrollViewer
@@ -23,39 +22,6 @@
             Style="{StaticResource RingPixelLabelStyle}"
             Text="WAITING FOR OTHERS…"
             Visibility="{x:Bind Call.WaitingVisibility, Mode=OneWay}" />
-
-        <!-- The last two lines of the transcript, above the names. -->
-        <Border
-            MaxWidth="560"
-            MaxHeight="112"
-            Margin="16,0,16,48"
-            Padding="14,8"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Bottom"
-            Background="{StaticResource RingOnVideoFillBrush}"
-            CornerRadius="8"
-            IsHitTestVisible="False"
-            Visibility="{x:Bind Call.CaptionsVisibility, Mode=OneWay}">
-            <ItemsControl VerticalAlignment="Bottom" ItemsSource="{x:Bind Call.Captions, Mode=OneWay}">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:TranscriptLine">
-                        <StackPanel Margin="0,2" Orientation="Vertical" Spacing="1">
-                            <TextBlock
-                                FontSize="10"
-                                Foreground="{StaticResource RingOnVideoTextBrush}"
-                                Opacity="0.7"
-                                Style="{StaticResource RingPixelLabelStyle}"
-                                Text="{x:Bind Speaker}" />
-                            <TextBlock
-                                Foreground="{StaticResource RingOnVideoTextBrush}"
-                                Opacity="{x:Bind TextOpacity, Mode=OneWay}"
-                                Style="{StaticResource RingBodyTextStyle}"
-                                Text="{x:Bind Text, Mode=OneWay}" />
-                        </StackPanel>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </Border>
 
         <views:SelfView
             x:Name="Own"

@@ -1,6 +1,6 @@
 # Ring for Linux
 
-Last updated: 2026-12-26
+Last updated: 2027-01-01
 
 The native Linux app for Silicon Ring: Rust, GTK4 (`gtk4` 0.11) and libadwaita (0.9), on top of
 `ring-core` (HTTP API, realtime WebSocket, LiveKit call audio through libwebrtc's PulseAudio/ALSA
@@ -30,21 +30,20 @@ This directory is its own Cargo workspace (not a member of the root workspace).
   Accept is not the default button, so a stray Enter typed into another window cannot answer.
 - **Calls**: the dialer looks people up live (`GET /v1/accounts/{ref}`) and lists recent people;
   the outgoing screen plays `ringback.wav`; the call screen shows a timer, participants with a
-  speaking pulse (from LiveKit active speakers matched to `media_identity`), the live transcript
-  (final and interim lines moving up and fading; a final entry replaces the interim line with its
-  `segment_id`), mute with a level meter, the microphone and
-  speaker in use (see Limitations), add person, and hang up. Voicemail recording shows "Leave a message after the beep"
-  and a Done button. Calls on another of your devices show "On a call with … on iPhone · Switch to
-  this computer" (`POST /calls/{ringid}/media`); a call moved away shows "Moved to …" (the
+  speaking pulse (from LiveKit active speakers matched to `media_identity`), mute with a level meter,
+  the microphone and speaker in use (see Limitations), add person, and hang up. What is being said
+  does not show during a call; its details have it once the call is over. Voicemail recording shows
+  "Leave a message after the beep" and a Done button. Calls on another of your devices show "On a call
+  with … on iPhone · Switch to this computer" (`POST /calls/{ringid}/media`); a call moved away shows "Moved to …" (the
   device's name, else a word for its platform). If Ring restarts mid-call while the server says
   this computer still carries the call, it rejoins it the same way within the 30 s grace period.
 - **Video**, when the server's `GET /v1/meta` lists `video`: "Video call" next to
   every Call button (for a silicon only when `silicon_video` is listed too), "is video calling" with "Answer without video" in the ringing
   window and its notification, and a camera button next to mute while someone who can see it is on
   the call or ringing. With a silicon on the call, a line says whether it sees the video. With a camera on, everyone is a tile (`src/ui/stage.rs`; people without a camera show
-  their avatar), the transcript shrinks to its last two lines over the video, and **Transcript**
-  opens the whole one beside it (under it in a narrow window). The mirrored self view can be dragged
-  to another corner. The screen stays on while video shows. Video is never recorded. Without video
+  their avatar). Somebody's shared screen takes the place of their camera and shows whole. The mirrored
+  self view can be dragged to another corner. The screen stays on while video shows. Video is never
+  recorded. Without video
   the call screen is the one above.
 - **Moving calls.** "Move call" on the call screen lists the account's other devices and asks the
   chosen one (`POST /v1/calls/{ringid}/handoff`); the call stays here until it is taken there. A

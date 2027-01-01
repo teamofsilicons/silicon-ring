@@ -117,17 +117,13 @@ internal static class SelfTest
         call.Phase = CallPhase.Active;
         call.Status = "ON CALL";
         call.Timer = "0:42";
-        call.Transcript.Add(Line("1", Me, "Can you see the garden from there?", isInterim: false));
-        call.Transcript.Add(Line("2", Alice, "Yes, the roses are out already.", isInterim: false));
-        call.Transcript.Add(Line("3", Me, "I'll be there on Sunday", isInterim: true));
         call.RaiseVideoChanged();
         shot = await ShootAsync(root, "2-one-camera");
         CheckHalves(shot, root, alice.Feed, mirrored: false, "a camera shows the right way round");
         CheckHalves(shot, root, call.Self, mirrored: true, "own camera is mirrored");
         Check("one camera fills the space", SurfaceOf(root, alice.Feed)?.ActualWidth > root.ActualWidth - 100, Size(SurfaceOf(root, alice.Feed)));
-        Check("the last two lines are the captions", call.Captions.Select(l => l.Key).SequenceEqual(["2", "3"]), string.Join(", ", call.Captions.Select(l => l.Key)));
 
-        // Four people: an upright phone, someone without a camera, a silicon; the transcript is open.
+        // Four people: an upright phone, someone without a camera, a silicon.
         var bea = Peer(Carbon("bea", "Bea"));
         bea.Feed = pictures.Add(720, 1280);
         var silicon = Peer(new Account { Uuid = "silicon", Id = "si:gardener", Kind = AccountKind.Silicon, DisplayName = "Gardener" });
@@ -137,7 +133,6 @@ internal static class SelfTest
         call.Peers.Add(silicon);
         call.Peers.Add(chen);
         alice.IsSpeaking = true;
-        call.IsReading = true;
         call.RaiseVideoChanged();
         shot = await ShootAsync(root, "3-four-people");
         CheckHalves(shot, root, alice.Feed, mirrored: false, "a camera in a grid");
@@ -151,7 +146,6 @@ internal static class SelfTest
             more.Feed = pictures.Add(640, 360);
             call.Peers.Add(more);
         }
-        call.IsReading = false;
         call.RaiseVideoChanged();
         await ShootAsync(root, "4-many-people");
         Check("people beyond the space scroll", Find<ScrollViewer>(root, s => s.Content is TilesPanel) is { ScrollableHeight: > 100 },
@@ -258,9 +252,6 @@ internal static class SelfTest
     private static Account Carbon(string uuid, string name) => new() { Uuid = uuid, Id = $"c:{uuid}", DisplayName = name };
 
     private static CallPeer Peer(Account account) => new(account) { MediaIdentity = account.Uuid };
-
-    private static TranscriptLine Line(string key, Account speaker, string text, bool isInterim) =>
-        new(key, Format.Pixel(speaker.Label), text, isInterim, isSystem: false, speaker.Uuid);
 
     private static Call CallWith(Account other) => new()
     {

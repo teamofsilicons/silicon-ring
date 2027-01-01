@@ -453,16 +453,16 @@ struct InCallView: View {
                     CallVideoView(session: session)
                         .transition(.opacity)
                 } else {
-                    TranscriptView(lines: session.visibleLines, myUUID: session.myUUID)
-                        .frame(maxWidth: 720)
+                    avatars
                         .frame(maxHeight: .infinity)
-                        .padding(.horizontal, 20)
+                        // A little above the middle, where a face is looked for.
+                        .padding(.bottom, 48)
                 }
             }
             .animation(.smooth(duration: 0.25), value: session.showsVideo)
             // A call that connected before this device agreed to the recording notice: the notice
-            // covers the people and the transcript, and end stays in reach below it. The
-            // microphone stays off until it is answered.
+            // covers the people, and end stays in reach below it. The microphone stays off until it
+            // is answered.
             .overlay {
                 if let request = recordingNotice {
                     RecordingNoticeView(request: request, placement: .callScreen)
@@ -496,7 +496,7 @@ struct InCallView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 0) {
             HStack {
                 Button {
                     withAnimation(.smooth) { session.minimized = true }
@@ -526,9 +526,6 @@ struct InCallView: View {
                     .frame(width: 44, height: 44)
             }
             .padding(.horizontal, 8)
-
-            // With a camera on, the tiles show the people.
-            if !session.showsVideo { avatars }
         }
         .padding(.top, 8)
         .padding(.bottom, 12)
@@ -631,72 +628,5 @@ struct CameraButton: View {
                         kind: session.cameraOn ? .toggled : .normal, size: size, onMoment: false) { model.toggleCamera() }
             .disabled(session.waitsForNotice)
             .accessibilityValue(session.cameraOn ? "On" : "Off")
-    }
-}
-
-/// The live transcript: lines enter at the bottom, move up, and fade toward the top.
-struct TranscriptView: View {
-    var lines: [TranscriptLine]
-    var myUUID: String
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Spacer(minLength: 120)
-                    if lines.isEmpty {
-                        Text("The transcript appears here as people speak.")
-                            .font(RingFont.ui(15))
-                            .foregroundStyle(Palette.textMuted)
-                            .frame(maxWidth: .infinity)
-                    }
-                    ForEach(lines) { line in
-                        lineView(line)
-                            .id(line.id)
-                            .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(.smooth(duration: 0.35), value: lines.map(\.id))
-            }
-            .scrollIndicators(.hidden)
-            .defaultScrollAnchor(.bottom)
-            .mask(
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .black.opacity(0.35), location: 0.18),
-                    .init(color: .black, location: 0.45),
-                    .init(color: .black, location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            )
-            .onChange(of: lines.last?.id) { _, _ in
-                withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .onChange(of: lines.last?.text) { _, _ in
-                proxy.scrollTo("bottom", anchor: .bottom)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func lineView(_ line: TranscriptLine) -> some View {
-        switch line.style {
-        case .event:
-            Text(line.text)
-                .pixelLabel(11)
-                .frame(maxWidth: .infinity, alignment: .center)
-        case .speech, .partial:
-            VStack(alignment: .leading, spacing: 4) {
-                Text(line.speaker.map { $0.uuid == myUUID ? "You" : $0.label } ?? "Someone")
-                    .pixelLabel(11)
-                Text(line.text)
-                    .font(RingFont.ui(Metrics.isTouch ? 17 : 18))
-                    .lineSpacing(4)
-                    .foregroundStyle(line.style == .partial ? Palette.textMuted : Palette.foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-        }
     }
 }

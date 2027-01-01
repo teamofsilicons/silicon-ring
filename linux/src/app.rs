@@ -906,22 +906,8 @@ impl App {
                 self.handoff_offered(&call, offer);
             }
             Event::CallHandoffWithdrawn { ringid, by } => self.handoff_withdrawn(&ringid, &by),
-            Event::TranscriptEntry { ringid, entry, .. } => {
-                if self.active_ringid().as_deref() == Some(ringid.as_str()) {
-                    self.window().call.add_entry(&entry);
-                }
-            }
-            Event::TranscriptPartial {
-                ringid,
-                speaker,
-                segment_id,
-                text,
-                ..
-            } => {
-                if self.active_ringid().as_deref() == Some(ringid.as_str()) {
-                    self.window().call.partial(&speaker, &segment_id, &text);
-                }
-            }
+            // People read what was said in the call's details, once the call is over.
+            Event::TranscriptEntry { .. } | Event::TranscriptPartial { .. } => {}
             Event::VoicemailReceived { voicemail } => {
                 self.notify_voicemail(&voicemail);
                 self.window().home.voicemail.upsert(voicemail);
@@ -1556,46 +1542,11 @@ impl App {
         if let Some(grant) = media {
             self.connect_media(grant);
         }
-        self.load_transcript(&call.ringid);
         if call.state == CallState::Ended {
             self.end_local_call(Some(call), true);
         } else if held {
             self.show_recording_notice_over_call();
         }
-    }
-
-    fn load_transcript(&self, ringid: &str) {
-        const PAGE: u32 = 200;
-        const KEEP: usize = 120;
-        let client = self.client();
-        let app = self.clone();
-        let ringid = ringid.to_string();
-        glib::spawn_future_local(async move {
-            let id = ringid.clone();
-            // Pages run oldest first; a call joined late (a rejoin after a restart, a handoff)
-            // only shows its latest lines.
-            let latest = runtime::run(async move {
-                let mut latest = std::collections::VecDeque::new();
-                let mut after = 0;
-                for _ in 0..50 {
-                    let page = client.transcript(&id, after, Some(PAGE)).await?;
-                    let more = page.items.len() >= PAGE as usize && page.next_after_seq > after;
-                    latest.extend(page.items);
-                    latest.drain(..latest.len().saturating_sub(KEEP));
-                    if !more {
-                        break;
-                    }
-                    after = page.next_after_seq;
-                }
-                Ok::<_, ring_core::Error>(latest)
-            })
-            .await;
-            if let Ok(mut entries) = latest
-                && app.active_ringid().as_deref() == Some(ringid.as_str())
-            {
-                app.window().call.add_backlog(entries.make_contiguous());
-            }
-        });
     }
 
     /// Ringback while an outgoing call rings; the connect tick when it is answered.
@@ -2068,7 +2019,11 @@ impl App {
             MediaEvent::ActiveSpeakers { identities } => view.set_speaking(&identities),
             MediaEvent::LocalLevel { level } => view.set_level(level),
             MediaEvent::RemoteMuted { identity, muted } => view.set_remote_muted(&identity, muted),
-            MediaEvent::Camera { identity, on } => view.set_remote_camera(&identity, on),
+            MediaEvent::Camera {
+                identity,
+                on,
+                screen,
+            } => view.set_remote_camera(&identity, on.then_some(screen)),
             MediaEvent::ParticipantJoined { .. } | MediaEvent::ParticipantLeft { .. } => {}
         }
     }

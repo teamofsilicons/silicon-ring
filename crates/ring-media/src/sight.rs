@@ -1,6 +1,7 @@
-//! What a representative sees: the cameras people share with silicons, as one picture for
-//! GPT-Live, which takes a single video track. With more than one camera on, each gets a tile,
-//! and GPT-Live is told whose is where.
+//! What a representative sees: the cameras and screens people share with silicons, as one picture
+//! for GPT-Live, which takes a single video track. With more than one camera on, each gets a tile,
+//! and GPT-Live is told whose is where. While somebody shares a screen it sees only that: in a tile
+//! beside the cameras nobody could read it.
 
 use std::{
     sync::{Arc, Mutex},
@@ -22,7 +23,8 @@ use crate::{
 
 /// How often GPT-Live gets a picture. It samples what it is sent; more would only cost.
 pub const PICTURE_EVERY: Duration = Duration::from_millis(500);
-/// A camera without a new frame for this long is not live any more.
+/// A camera without a new frame for this long is not live any more. A screen sends none while
+/// nothing on it changes, so what it showed last still counts.
 const STALE: Duration = Duration::from_secs(5);
 /// Who is where must stay the same this long before GPT-Live is told, so that switching between
 /// a phone's cameras is not reported as one going off and another coming on.
@@ -35,8 +37,10 @@ const MAX_TILES: usize = 9;
 
 type Latest = Arc<Mutex<Option<(BoxVideoFrame, Instant)>>>;
 
+/// A camera, or a screen in place of one.
 struct Camera {
     sid: TrackSid,
+    screen: bool,
     identity: String,
     publication: RemoteTrackPublication,
     muted: bool,
@@ -56,15 +60,16 @@ impl Drop for Camera {
 pub struct Sight {
     /// In the order they were turned on.
     cameras: Vec<Camera>,
-    /// Accounts whose camera is on in an app that does not share it with silicons.
-    unshared: Vec<String>,
+    /// Accounts whose camera is on, or screen is shared (`true`), in an app that does not show it to
+    /// silicons.
+    unshared: Vec<(String, bool)>,
     /// What GPT-Live was last told, and what it should be told once that has settled.
     told: String,
     next: Option<(String, Instant)>,
 }
 
 impl Sight {
-    /// Follows the room's cameras.
+    /// Follows the room's cameras and screens.
     pub fn follow(&mut self, event: &RoomEvent) {
         match event {
             RoomEvent::TrackSubscribed {
@@ -77,6 +82,7 @@ impl Sight {
                 self.remove(&publication.sid());
                 self.cameras.push(Camera {
                     sid: publication.sid(),
+                    screen: publication.source() == TrackSource::Screenshare,
                     identity: participant.identity().to_string(),
                     publication: publication.clone(),
                     muted: publication.is_muted(),
@@ -109,25 +115,34 @@ impl Sight {
         }
     }
 
-    /// Notes whose cameras are on but not shared, so that GPT-Live can say why it can't see them.
+    /// Notes whose cameras or screens are on but not shown to silicons, so that GPT-Live can say why
+    /// it can't see them.
     pub fn note_unshared(&mut self, room: &Room) {
         self.unshared = room
             .remote_participants()
             .into_values()
             .filter(|p| !shares_camera(p))
-            .filter(|p| {
-                p.track_publications()
-                    .into_values()
-                    .any(|t| t.kind() == TrackKind::Video && !t.is_muted())
+            .filter_map(|p| {
+                let shown = |screen: bool| {
+                    p.track_publications().into_values().any(|t| {
+                        t.kind() == TrackKind::Video
+                            && !t.is_muted()
+                            && (t.source() == TrackSource::Screenshare) == screen
+                    })
+                };
+                let screen = shown(true);
+                if !screen && !shown(false) {
+                    return None;
+                }
+                Some((carbon_account(p.identity().as_str())?.to_owned(), screen))
             })
-            .filter_map(|p| carbon_account(p.identity().as_str()).map(str::to_owned))
             .collect();
         self.unshared.sort();
     }
 
-    /// The picture as it is now, or None when no camera is on.
+    /// The picture as it is now, or None when there is nothing to see.
     pub fn picture(&mut self, roster: &Roster) -> Option<I420Buffer> {
-        let on: Vec<usize> = (0..self.cameras.len())
+        let mut on: Vec<usize> = (0..self.cameras.len())
             .filter(|&i| {
                 let camera = &self.cameras[i];
                 let fresh = camera
@@ -135,17 +150,19 @@ impl Sight {
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .is_some_and(|(_, at)| at.elapsed() < STALE);
+                    .is_some_and(|(_, at)| still_counts(camera.screen, at.elapsed()));
                 // While a call moves between someone's devices, only the one carrying it counts.
                 !camera.muted && fresh && roster.audible(&camera.identity)
             })
-            .take(MAX_TILES)
             .collect();
+        let screen = on.iter().any(|&i| self.cameras[i].screen);
+        on.retain(|&i| self.cameras[i].screen == screen);
+        on.truncate(MAX_TILES);
         let names: Vec<String> = on
             .iter()
             .map(|&i| name(roster, &self.cameras[i].identity))
             .collect();
-        let text = describe_view(&names, &self.unshared_names(roster));
+        let text = describe_view(&names, screen, &self.unshared_names(roster));
         if self.next.as_ref().is_none_or(|(next, _)| *next != text) {
             self.next = Some((text, Instant::now()));
         }
@@ -178,7 +195,10 @@ impl Sight {
     fn unshared_names(&self, roster: &Roster) -> Vec<String> {
         self.unshared
             .iter()
-            .map(|uuid| account_name(roster, uuid))
+            .map(|(uuid, screen)| {
+                let what = if *screen { "screen" } else { "camera" };
+                format!("the {what} of {}", account_name(roster, uuid))
+            })
             .collect()
     }
 
@@ -191,8 +211,8 @@ impl Sight {
         self.told = next.clone();
         Some(match self.told.as_str() {
             "" => {
-                "No camera is on any more. You see nothing now, and what you saw last may be out \
-                   of date."
+                "No camera or screen is on any more. You see nothing now, and what you saw last may \
+                   be out of date."
                     .to_owned()
             }
             text => text.to_owned(),
@@ -203,6 +223,11 @@ impl Sight {
     pub fn forget_told(&mut self) {
         self.told.clear();
     }
+}
+
+/// Whether a picture that is this old still shows what is there.
+fn still_counts(screen: bool, age: Duration) -> bool {
+    screen || age < STALE
 }
 
 async fn read(track: RtcVideoTrack, latest: Latest) {
@@ -256,9 +281,14 @@ fn place(i: usize, n: usize) -> String {
     format!("{row} {column}")
 }
 
-fn describe_view(names: &[String], unshared: &[String]) -> String {
+fn describe_view(names: &[String], screens: bool, unshared: &[String]) -> String {
     let mut text = match names {
         [] => String::new(),
+        [one] if screens => {
+            format!(
+                "You now see the screen that {one} is sharing. No camera is shown to you meanwhile."
+            )
+        }
         [one] => format!("You now see live video from one camera: {one}."),
         many => {
             let tiles: Vec<_> = many
@@ -266,8 +296,9 @@ fn describe_view(names: &[String], unshared: &[String]) -> String {
                 .enumerate()
                 .map(|(i, name)| format!("{}: {name}", place(i, many.len())))
                 .collect();
+            let what = if screens { "shared screens" } else { "cameras" };
             format!(
-                "You now see live video from {} cameras, one picture with a tile for each. {}.",
+                "You now see live video from {} {what}, one picture with a tile for each. {}.",
                 many.len(),
                 tiles.join("; ")
             )
@@ -278,9 +309,9 @@ fn describe_view(names: &[String], unshared: &[String]) -> String {
             text.push(' ');
         }
         text.push_str(&format!(
-            "The camera of {} is on for the others, but the app they are using does not show it to \
-             you. If they ask why you can't see them, say so, and that the newest version of Ring does.",
-            unshared.join(" or ")
+            "The others can see {}, but the app used for that does not show it to you. If someone asks \
+             why you can't see it, say so, and that the newest version of Ring does.",
+            unshared.join(" and ")
         ));
     }
     text
@@ -474,12 +505,30 @@ mod tests {
     #[test]
     fn the_view_is_described() {
         let names = ["Alice (c:alice)".to_owned(), "Bob (c:bob)".to_owned()];
-        assert_eq!(describe_view(&[], &[]), "");
+        assert_eq!(describe_view(&[], false, &[]), "");
         assert_eq!(
-            describe_view(&names[..1], &[]),
+            describe_view(&names[..1], false, &[]),
             "You now see live video from one camera: Alice (c:alice)."
         );
-        assert!(describe_view(&names, &[]).ends_with("left: Alice (c:alice); right: Bob (c:bob)."));
-        assert!(describe_view(&[], &names[1..]).starts_with("The camera of Bob (c:bob) is on"));
+        assert!(
+            describe_view(&names, false, &[])
+                .ends_with("left: Alice (c:alice); right: Bob (c:bob).")
+        );
+        assert!(
+            describe_view(&names[..1], true, &[])
+                .starts_with("You now see the screen that Alice (c:alice) is sharing.")
+        );
+        assert!(describe_view(&names, true, &[]).contains("from 2 shared screens"));
+        assert!(
+            describe_view(&[], false, &["the screen of Bob (c:bob)".to_owned()])
+                .starts_with("The others can see the screen of Bob (c:bob), but")
+        );
+    }
+
+    #[test]
+    fn a_screen_on_which_nothing_moves_is_still_seen() {
+        assert!(still_counts(false, STALE - Duration::from_millis(1)));
+        assert!(!still_counts(false, STALE));
+        assert!(still_counts(true, Duration::from_secs(3600)));
     }
 }

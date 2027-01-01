@@ -12,6 +12,8 @@ mod deletion;
 mod error;
 mod events;
 mod extract;
+#[cfg(test)]
+mod group_tests;
 mod hooks;
 mod idempotency;
 mod interface;

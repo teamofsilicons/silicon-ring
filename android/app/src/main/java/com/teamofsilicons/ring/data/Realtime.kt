@@ -43,8 +43,6 @@ sealed interface RingEvent {
     /** [by] is the device that took the offer back or turned it down. */
     data class HandoffWithdrawn(val ringid: String, val by: DeviceRef?) : RingEvent
     data class CallEnded(val call: Call) : RingEvent
-    data class Transcript(val ringid: String, val entry: TranscriptEntry) : RingEvent
-    data class TranscriptPartial(val ringid: String, val speaker: Account, val segmentId: String, val text: String) : RingEvent
     data class VoicemailReceived(val voicemail: Voicemail) : RingEvent
     data class VoicemailUpdated(val voicemail: Voicemail) : RingEvent
     /** A recording this account asked for is back from the archive. */
@@ -88,18 +86,13 @@ internal fun parseEvent(text: String): RingEvent? {
         "call.handoff_withdrawn" -> RingEvent.HandoffWithdrawn(str("ringid"), optional("by", DeviceRef.serializer()))
         "call.ended" -> RingEvent.CallEnded(call())
         "recording.restored" -> RingEvent.RecordingRestored(str("ringid"))
-        "transcript.entry" -> RingEvent.Transcript(str("ringid"), RingJson.decodeFromJsonElement(TranscriptEntry.serializer(), data.getValue("entry")))
-        "transcript.partial" -> RingEvent.TranscriptPartial(
-            str("ringid"),
-            RingJson.decodeFromJsonElement(Account.serializer(), data.getValue("speaker")),
-            str("segment_id"),
-            str("text"),
-        )
         "voicemail.received" -> RingEvent.VoicemailReceived(RingJson.decodeFromJsonElement(Voicemail.serializer(), data.getValue("voicemail")))
         "voicemail.updated" -> RingEvent.VoicemailUpdated(RingJson.decodeFromJsonElement(Voicemail.serializer(), data.getValue("voicemail")))
         "device.updated" -> RingEvent.DeviceUpdated(RingJson.decodeFromJsonElement(Device.serializer(), data.getValue("device")))
         "session.revoked" -> RingEvent.SessionRevoked
-        else -> null // pong, delegation.* (silicons only) and anything newer
+        // pong, delegation.* (silicons only), anything newer, and transcript.*: people read what was
+        // said on the call's own page, once the call is over.
+        else -> null
     }
 }
 

@@ -1,6 +1,6 @@
 # Ring for iPhone, iPad and Mac
 
-Last updated: 2026-12-29
+Last updated: 2027-01-01
 
 Native SwiftUI apps for carbons. One xcodegen project builds two targets from shared code:
 

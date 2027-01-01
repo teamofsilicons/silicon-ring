@@ -123,8 +123,8 @@ fun RecordingNoticeDialog(action: RecordingNotice.Action, onAgree: () -> Unit, o
 
 /**
  * Over a call that went on before this device agreed, with its microphone held: covers the people
- * and the transcript and leaves the controls below it usable. "Agree and continue" turns the
- * microphone on; "Not now" ends the call.
+ * and leaves the controls below it usable. "Agree and continue" turns the microphone on; "Not now"
+ * ends the call.
  */
 @Composable
 fun RecordingNoticeOverCall(onAgree: () -> Unit, onNotNow: () -> Unit, modifier: Modifier = Modifier) {

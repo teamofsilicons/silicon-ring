@@ -400,7 +400,6 @@ extension AppModel {
             #endif
             // Not awaited: the system may be asking for the camera.
             Task { await restoreCallCamera() }
-            await loadTranscript(session)
         } catch {
             DevLog.log("join failed \(session.ringid): \(error)")
             // Another join took over the room (CallMedia.connect): not a failure of this call.
@@ -435,11 +434,6 @@ extension AppModel {
     func explainMicrophoneDenied() {
         guard AVAudioApplication.shared.recordPermission == .denied, notice?.message != Self.microphoneDenied else { return }
         show(Self.microphoneDenied, style: .error)
-    }
-
-    private func loadTranscript(_ session: CallSession) async {
-        guard let entries = try? await api.fullTranscript(session.ringid) else { return }
-        for entry in entries { session.add(entry) }
     }
 
     /// LiveKit gave up on the room; rejoin within the server's grace period if the call is still on.
@@ -509,7 +503,7 @@ extension AppModel {
                 // This account left: another device hung up, or the server removed it.
                 session.phase = .ended
                 session.endedAt = Date()
-                session.endSummary = "Call ended"
+                session.endSummary = mine.removed == true ? "Removed from the call" : "Call ended"
             }
         }
         if before != .active && session.phase == .active {

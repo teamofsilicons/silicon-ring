@@ -2,9 +2,12 @@ import AVFoundation
 import Foundation
 import LiveKit
 
-/// A camera that is on. Its track follows once this device has subscribed to it.
+/// A camera that is on, or a screen that somebody shares. Its track follows once this device has
+/// subscribed to it.
 struct CameraFeed {
     var track: VideoTrack?
+    /// Somebody's screen, which shows whole.
+    var isScreen = false
 }
 
 /// This device's own camera while it runs.
@@ -32,7 +35,8 @@ final class CallMedia: NSObject {
     var onLost: (() -> Void)?
     /// The microphone could not start for lack of access (true), or has started since (false).
     var onMicrophoneUnavailable: ((Bool) -> Void)?
-    /// The cameras that are on, by LiveKit identity, without this device's own.
+    /// The cameras that are on and the screens that are shared, one picture for each LiveKit identity,
+    /// without this device's own.
     var onCameras: (([String: CameraFeed]) -> Void)?
     /// This device's camera started, or was flipped; nil once it is off.
     var onLocalCamera: ((LocalCamera?) -> Void)?
@@ -624,13 +628,15 @@ final class CallMedia: NSObject {
     }
 
     /// Whose camera is on right now, from the room itself, so the order events arrive in never matters.
+    /// Somebody who shares their screen is seen by that.
     private func refreshCameras() {
         guard let room else { return }
         var cameras: [String: CameraFeed] = [:]
         for participant in room.remoteParticipants.values {
+            let on = participant.videoTracks.filter { !$0.isMuted }
             guard let identity = participant.identity?.stringValue,
-                  let camera = participant.videoTracks.first(where: { $0.source == .camera && !$0.isMuted }) else { continue }
-            cameras[identity] = CameraFeed(track: camera.track as? VideoTrack)
+                  let shown = on.first(where: { $0.source == .screenShareVideo }) ?? on.first(where: { $0.source == .camera }) else { continue }
+            cameras[identity] = CameraFeed(track: shown.track as? VideoTrack, isScreen: shown.source == .screenShareVideo)
         }
         onCameras?(cameras)
     }

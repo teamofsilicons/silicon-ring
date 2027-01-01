@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.SystemClock
 import android.telecom.DisconnectCause
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -17,7 +16,6 @@ import com.teamofsilicons.ring.data.Call
 import com.teamofsilicons.ring.data.CallState
 import com.teamofsilicons.ring.data.Device
 import com.teamofsilicons.ring.data.DeviceRef
-import com.teamofsilicons.ring.data.EntryKind
 import com.teamofsilicons.ring.data.HandedOff
 import com.teamofsilicons.ring.data.HandoffOffer
 import com.teamofsilicons.ring.data.Invitation
@@ -29,7 +27,6 @@ import com.teamofsilicons.ring.data.RingEvent
 import com.teamofsilicons.ring.data.RingRepository
 import com.teamofsilicons.ring.data.RingingStoppedReason
 import com.teamofsilicons.ring.data.ServerFeature
-import com.teamofsilicons.ring.data.TranscriptEntry
 import com.teamofsilicons.ring.data.parseInstant
 import com.teamofsilicons.ring.ui.call.CallActivity
 import io.livekit.android.events.DisconnectReason
@@ -44,7 +41,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
-import java.util.TreeMap
 
 /**
  * Every call on this device: incoming rings, the outgoing or active call, Telecom registration,
@@ -115,14 +111,6 @@ class CallController(
             is RingEvent.Handoff -> onHandoff(event.ringid, event.deviceId, event.device)
             is RingEvent.HandoffOffered -> onOffered(event.call, event.offer)
             is RingEvent.HandoffWithdrawn -> onOfferWithdrawn(event.ringid, event.by)
-            is RingEvent.Transcript -> runtimes[event.ringid]?.let {
-                it.addEntry(event.entry)
-                publish()
-            }
-            is RingEvent.TranscriptPartial -> runtimes[event.ringid]?.let {
-                it.addPartial(event.speaker, event.segmentId, event.text)
-                publish()
-            }
             is RingEvent.VoicemailReceived -> CallNotifications.voicemail(context, event.voicemail.voicemailId, event.voicemail.from, event.voicemail.transcript)
             is RingEvent.RecordingRestored -> CallNotifications.recordingRestored(context, event.ringid, emptyList())
             else -> Unit
@@ -278,7 +266,8 @@ class CallController(
             CallState.ACTIVE -> when {
                 mine != null && mine.joined && mine.device != null && myDevice != null && mine.device.deviceId != myDevice ->
                     moveAway(rt, mine.device.label)
-                mine != null && !mine.joined && rt.phase != CallPhase.Connecting -> end(rt, DisconnectCause.LOCAL, "CALL ENDED")
+                mine != null && !mine.joined && rt.phase != CallPhase.Connecting ->
+                    if (mine.removed) end(rt, DisconnectCause.REMOTE, "REMOVED FROM THE CALL") else end(rt, DisconnectCause.LOCAL, "CALL ENDED")
                 rt.phase == CallPhase.Calling || rt.phase == CallPhase.Ringing -> {
                     tones.stopRingback()
                     tones.connected()
@@ -614,7 +603,6 @@ class CallController(
             }
             rt.phase = CallPhase.Active
             tones.connected()
-            loadTranscript(rt)
             publish()
         }
     }
@@ -981,7 +969,6 @@ class CallController(
                 if (rt.phase != CallPhase.Ended) end(rt, DisconnectCause.ERROR, "COULD NOT CONNECT")
             } else {
                 if (rt.phase == CallPhase.Connecting) rt.phase = CallPhase.Active
-                loadTranscript(rt)
             }
             publish()
         }
@@ -1075,13 +1062,6 @@ class CallController(
             leave(rt.ringid)
         }
         publish()
-    }
-
-    private suspend fun loadTranscript(rt: Runtime) {
-        runCatching { api.fullTranscript(rt.ringid) }.onSuccess { entries ->
-            entries.forEach { rt.addEntry(it) }
-            publish()
-        }
     }
 
     private var movedAwayClear: Job? = null
@@ -1278,11 +1258,6 @@ class CallController(
         var endedText: String? = null
         var telecom: TelecomCall? = null
         var media: CallMedia? = null
-        val entries = TreeMap<Long, TranscriptEntry>()
-        // Interim speech by segment id (or "speaker:<uuid>" when a partial has none), oldest
-        // first; a segment's final entry replaces its line.
-        private val partials = LinkedHashMap<String, Partial>()
-        private val finalSegments = LinkedHashSet<String>()
         val jobs = mutableListOf<Job>()
         private var mediaObserved = false
 
@@ -1341,32 +1316,6 @@ class CallController(
 
         fun moveFailed(text: String) = setMove(CallMove.Failed(text), clearAfter = TROUBLE_MS)
 
-        fun addEntry(entry: TranscriptEntry) {
-            entries[entry.seq] = entry
-            if (entry.kind != EntryKind.SPEECH) return
-            val speaker = entry.actor?.uuid
-            val segment = entry.segmentId
-            if (segment != null) {
-                finalSegments += segment
-                if (finalSegments.size > 400) finalSegments.remove(finalSegments.first())
-                if (partials.remove(segment) == null && speaker != null) partials.remove(speakerKey(speaker))
-                return
-            }
-            // No segment id: the final replaces the newest interim line of its speaker.
-            speaker ?: return
-            partials.entries.lastOrNull { it.value.speaker.uuid == speaker }?.let { partials.remove(it.key) }
-        }
-
-        fun addPartial(speaker: Account, segmentId: String, text: String) {
-            // A partial that arrives after its segment's final would otherwise linger.
-            if (segmentId in finalSegments) return
-            val key = segmentId.ifEmpty { speakerKey(speaker.uuid) }
-            // Updating a segment keeps its place, so two people talking at once do not swap lines.
-            if (text.isBlank()) partials.remove(key) else partials[key] = Partial(speaker, text, SystemClock.elapsedRealtime())
-        }
-
-        private fun speakerKey(uuid: String) = "speaker:$uuid"
-
         fun observeTelecom() {
             val telecom = telecom ?: return
             jobs += scope.launch { telecom.endpoints.collect { publish() } }
@@ -1424,7 +1373,6 @@ class CallController(
                 silenced = silenced,
                 muted = muted,
                 speaking = speakingUuids,
-                transcript = transcriptLines(),
                 answeredAt = parseInstant(call?.answeredAt),
                 route = route,
                 routes = routes,
@@ -1441,8 +1389,8 @@ class CallController(
                 // Without this person's own other device, which stays in the room for a moment
                 // after the call moved here.
                 cameras = buildMap {
-                    media?.cameras?.value?.forEach { (identity, track) ->
-                        identityToUuid(identity, call)?.takeIf { it != me }?.let { put(it, track) }
+                    media?.cameras?.value?.forEach { (identity, shown) ->
+                        identityToUuid(identity, call)?.takeIf { it != me }?.let { put(it, shown) }
                     }
                 },
                 siliconListens = call?.joined()?.any { it.account.isSilicon } == true,
@@ -1461,42 +1409,7 @@ class CallController(
                 else -> null
             }
         }
-
-        private fun transcriptLines(): List<TranscriptLine> {
-            val finals = entries.values.mapNotNull { e ->
-                val who = e.actor?.label ?: "Someone"
-                when (e.kind) {
-                    // Keyed by segment so the final takes the place of its interim line in the list.
-                    EntryKind.SPEECH -> e.text?.takeIf { it.isNotBlank() }?.let {
-                        TranscriptLine(e.segmentId?.let { id -> "g:$id" } ?: "s${e.seq}", e.actor, it, final = true, system = false)
-                    }
-                    EntryKind.JOINED -> TranscriptLine("s${e.seq}", null, "$who joined", final = true, system = true)
-                    EntryKind.LEFT -> TranscriptLine("s${e.seq}", null, "$who left", final = true, system = true)
-                    EntryKind.INVITED -> {
-                        val invitee = e.dataElement("invitee")?.let {
-                            runCatching { com.teamofsilicons.ring.data.RingJson.decodeFromJsonElement(Account.serializer(), it).label }.getOrNull()
-                        }
-                        TranscriptLine("s${e.seq}", null, if (invitee != null) "$who invited $invitee" else "$who invited someone", final = true, system = true)
-                    }
-                    EntryKind.DECLINED -> TranscriptLine(
-                        "s${e.seq}", null,
-                        e.dataString("reason")?.let { "$who declined: $it" } ?: "$who declined",
-                        final = true, system = true,
-                    )
-                    else -> null
-                }
-            }
-            // An interim line whose final never came (the speaker dropped) fades out after a while.
-            val now = SystemClock.elapsedRealtime()
-            val interim = partials.filter { now - it.value.at < PARTIAL_TTL_MS }
-                .map { (key, p) -> TranscriptLine(if (key.startsWith("speaker:")) "p:$key" else "g:$key", p.speaker, p.text, final = false, system = false) }
-            // The list is keyed: a repeated key (a server repeating a segment id) would crash it.
-            val used = HashSet<String>()
-            return (finals + interim).takeLast(80).mapIndexed { i, line -> if (used.add(line.key)) line else line.copy(key = "${line.key}#$i") }
-        }
     }
-
-    private class Partial(val speaker: Account, val text: String, val at: Long)
 
     private companion object {
         const val TAG = "RingCalls"
@@ -1505,7 +1418,6 @@ class CallController(
         /** How long a device has to take a call it was offered. */
         val OFFER_TIME: Duration = Duration.ofSeconds(60)
         const val TROUBLE_MS = 8_000L
-        const val PARTIAL_TTL_MS = 30_000L
         const val MOVED_SOMEWHERE = "MOVED TO ANOTHER DEVICE"
     }
 }

@@ -1,6 +1,6 @@
 # Ring web app
 
-Last updated: 2026-12-26
+Last updated: 2027-01-01
 
 The carbon web client for Silicon Ring at `https://ring.teamofsilicons.com`: a Next.js 16 App Router site that
 runs on Vercel, built on [Silicon UI](https://ui.teamofsilicons.com) (`@teamofsilicons/silicon-ui`), with call audio and video through
@@ -71,9 +71,9 @@ headers.
 | `lib/addresses.ts`, `proxy.ts` | every address the site uses, and the Content-Security-Policy that allows them |
 | `lib/api.ts` | REST client: `/v1` on Ring's server, cookies, `X-Ring-Client: web` on every mutation, typed `ApiError` |
 | `lib/realtime.ts` | the `/v1/ws` socket with jittered reconnect, 25 s pings and a dead-socket check |
-| `lib/store.ts` | session, live calls, transcripts, offers to move a call between devices, and the one call this tab carries audio (and video) for; reconciles with `GET /v1/calls?state=ringing,active,voicemail` on every (re)connect |
-| `lib/media.ts` | LiveKit room per call: one microphone track, at most one camera track (VP8, simulcast, 720p at 30 fps), every remote audio track, active speakers and cameras by identity |
-| `components/ring/video-stage.tsx` | the call screen while any camera is on: tiles, your own mirrored view, captions. With every camera off the screen is the audio one |
+| `lib/store.ts` | session, live calls, offers to move a call between devices, and the one call this tab carries audio (and video) for; reconciles with `GET /v1/calls?state=ringing,active,voicemail` on every (re)connect |
+| `lib/media.ts` | LiveKit room per call: one microphone track, at most one camera track (VP8, simulcast, 720p at 30 fps), every remote audio track, active speakers, cameras and shared screens by identity. This app shows a screen that somebody shares and shares none itself |
+| `components/ring/video-stage.tsx` | the call screen while any camera is on: tiles with cameras and shared screens (a screen whole, a camera filling its tile), and your own mirrored view. With every camera off the screen is the audio one |
 | `components/ring/move-call.tsx` | Move call (asks another of your devices to take the call) and the card that offers one here. `/call?id=…&action=take` takes a call from a notification |
 | `lib/sounds.ts` | ringback and ringtone loops, unlocked on the first gesture |
 | `lib/recording-notice.ts`, `components/ring/recording-notice.tsx` | the call-recording notice, as in the native 1.0.1 apps: once after sign-in, and before placing, answering, switching or rejoining a call until this browser agrees (`localStorage['ring.recordingNotice.version']`; sign-out clears only the "offered" mark). The store holds those actions until it is answered, so no call joins here before agreeing (an automatic rejoin after a reload waits for Rejoin call instead); "Recorded · Transcribed" shows on the call screens |
@@ -109,7 +109,7 @@ Silicon UI's rules allow a marked, isolated exception while the library change i
 `eslint.config.mjs` exempts only `components/ring/exceptions/**` from the guardrails.
 
 Things the library also lacks, built as screen layout from tokens rather than as components: the app shell
-(sidebar and bottom tabs), the full-screen incoming-call sheet, list rows, the live transcript, and avatar halos.
+(sidebar and bottom tabs), the full-screen incoming-call sheet, list rows, and avatar halos.
 `ToastStack` also has no bottom offset, so `components/ring/toasts.tsx` holds it `contained` in a fixed frame that
 ends above whatever the screen pins to the bottom edge (tab bar, call controls). These should go upstream too (see the
 Ring build report).

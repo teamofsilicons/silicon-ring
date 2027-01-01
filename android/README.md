@@ -1,6 +1,6 @@
 # Ring for Android
 
-Last updated: 2026-12-29
+Last updated: 2027-01-01
 
 Kotlin + Jetpack Compose, one module (`:app`), `com.teamofsilicons.ring`, minSdk 26, target 36.
 Calls ring through FCM high-priority data messages and Jetpack Telecom (`core-telecom`), with a

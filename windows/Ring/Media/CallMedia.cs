@@ -21,6 +21,9 @@ public sealed class MediaEvent
     public double Level { get; init; }
     public bool Muted { get; init; }
     public bool On { get; init; }
+
+    /// <summary>What the camera event is about is a shared screen.</summary>
+    public bool Screen { get; init; }
 }
 
 public static class MediaEventTypes

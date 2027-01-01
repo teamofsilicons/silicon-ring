@@ -246,12 +246,10 @@ menubutton.call-control > button {{ min-width: 56px; min-height: 56px; padding: 
 .call-control.hangup:hover {{ background-color: shade(@ring_danger, 1.08); }}
 .control-label {{ font-size: 12px; color: @ring_text_muted; }}
 
-/* Transcript: lines move up and fade toward the top */
+/* Transcript, in a call's details */
 .transcript-line .speaker {{ font-family: "{pixel}", monospace; font-size: 11px; letter-spacing: 0.5px; color: @ring_text_muted; }}
 .transcript-line .text {{ font-size: 17px; }}
-.transcript-line.partial .text {{ color: @ring_text_muted; }}
 .transcript-line.event {{ font-family: "{pixel}", monospace; font-size: 11px; color: @ring_text_muted; }}
-.transcript-fade {{ background-image: linear-gradient(to bottom, @ring_background 0%, alpha(@ring_background, 0) 100%); }}
 
 /* Banners (handoff, return to call, reconnecting) are beige */
 banner > revealer > widget, banner > revealer > widget:backdrop {{ background-color: @ring_beige; color: @ring_foreground; }}
@@ -303,8 +301,6 @@ banner > revealer > widget, banner > revealer > widget:backdrop {{ background-co
 .tile-name {{ margin: 10px; padding: 4px 10px; border-radius: 9999px; background-color: @ring_surface; color: @ring_foreground; font-size: 13px; }}
 .tile.camera .tile-name {{ background-color: rgba(24,24,24,0.72); color: #FFFDF9; }}
 .tile.camera .tile-name .badge.silicon {{ background-color: rgba(91,143,217,0.16); color: #8DB2EC; border-color: rgba(91,143,217,0.35); }}
-.captions {{ padding: 10px 14px; border-radius: 12px; background-color: rgba(24,24,24,0.76); color: #FFFDF9; font-size: 15px; }}
-.captions .speaker {{ color: #C9C3B6; }}
 .self-view {{ border-radius: 12px; background-color: #181818; box-shadow: 0 0 0 1px alpha(@ring_border_strong, 0.6), 0 6px 20px rgba(24,24,24,0.24); }}
 
 /* Call details: the call goes on, on another device */

@@ -188,6 +188,9 @@ struct CallDetailView: View {
             Task { await model.block(account) }
         }
         .task { await load() }
+        .onChange(of: model.liveCalls[call.ringid] == nil) { _, over in
+            if over { Task { await load() } }
+        }
         .onChange(of: model.restoredRecordings.contains(call.ringid)) { _, back in
             if back { Task { await loadRecording() } }
         }
@@ -368,7 +371,7 @@ struct CallDetailView: View {
             if let after = entry.data["after_ms"]?.doubleValue { return "\(who) answered after \(Format.duration(ms: Int(after)))" }
             return "\(who) answered"
         case .joined: return "\(who) joined"
-        case .left: return "\(who) left"
+        case .left: return Format.left(entry, who: who, myUUID: model.myUUID)
         case .invited:
             let invitee = entry.data["invitee"].flatMap { $0["display_name"]?.stringValue ?? $0["id"]?.stringValue } ?? "someone"
             return "\(who) invited \(invitee)"
@@ -392,8 +395,8 @@ struct CallDetailView: View {
             Group {
                 if loading {
                     ProgressView().frame(maxWidth: .infinity).padding(24)
-                } else if speech.isEmpty {
-                    Text("Nothing was said on this call.")
+                } else if call.state.isLive || speech.isEmpty {
+                    Text(call.state.isLive ? "What was said is here once the call is over." : "Nothing was said on this call.")
                         .font(RingFont.ui(14))
                         .foregroundStyle(Palette.textMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)

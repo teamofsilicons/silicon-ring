@@ -61,6 +61,13 @@ enum Format {
         }
     }
 
+    /// The line of somebody who is off the call: they left, or were taken off it.
+    static func left(_ entry: TranscriptEntry, who: String, myUUID: String?) -> String {
+        guard let by = entry.data["removed_by"] else { return "\(who) left" }
+        let name = by["uuid"]?.stringValue == myUUID ? "you" : by["display_name"]?.stringValue ?? by["id"]?.stringValue ?? "someone"
+        return "\(who) \(who == "You" ? "were" : "was") removed by \(name)"
+    }
+
     /// Whether a Recents row shows as missed (danger colour).
     static func isMissed(_ call: Call, me: String?) -> Bool {
         guard call.direction == .incoming, call.answeredAt == nil, call.state == .ended else { return false }

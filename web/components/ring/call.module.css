@@ -10,8 +10,8 @@
   padding: var(--space-page) var(--space-inset) calc(var(--space-block) + env(safe-area-inset-bottom));
 }
 
-/* In a call the screen is exactly the viewport: the transcript takes the height that is left and scrolls inside it,
-   so the controls never slide off the bottom. */
+/* In a call the screen is exactly the viewport: the people take the height that is left and scroll inside it, so the
+   controls never slide off the bottom. */
 .inCall {
   height: 100dvh;
 }
@@ -91,26 +91,8 @@
   gap: var(--space-inset);
 }
 
-.videoBody[data-reading] {
-  grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
-}
-
-/* Opened to be read, so only its very top fades. */
-.videoBody .transcript {
-  justify-self: center;
-  mask-image: linear-gradient(to bottom, transparent 0, black var(--space-block));
-}
-
-.videoFoot {
-  display: flex;
-  width: 100%;
-  max-width: 1280px;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-group);
-}
-
 .videoNote {
+  margin: 0;
   color: var(--text-muted);
   font-size: var(--text-sm);
 }
@@ -220,6 +202,21 @@
   font-size: var(--text-lg);
 }
 
+/* Everyone on the call, in the middle of the screen. The padding leaves room for the rings around an avatar. */
+.people {
+  display: flex;
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: var(--space-section);
+  padding: var(--space-block) 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
 .soloRoster,
 .roster {
   display: flex;
@@ -275,77 +272,6 @@
 
 .ringingLine {
   text-align: center;
-}
-
-.transcript {
-  width: 100%;
-  max-width: 640px;
-  min-height: 140px;
-  flex: 1;
-  overflow-y: auto;
-  scrollbar-width: none;
-  mask-image: linear-gradient(to bottom, transparent 0, black 55%);
-}
-
-.transcript::-webkit-scrollbar {
-  display: none;
-}
-
-.transcriptLines {
-  display: flex;
-  min-height: 100%;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: var(--space-group);
-  padding: var(--space-stage) 0 var(--space-related);
-}
-
-.transcriptEmpty {
-  margin-top: auto;
-  padding: var(--space-block) 0 var(--space-related);
-  color: var(--text-muted);
-  text-align: center;
-}
-
-.line {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-tight);
-  animation: line-in var(--duration-standard) var(--ease-enter) both;
-}
-
-.speaker {
-  color: var(--text-muted);
-  font-family: var(--font-pixel);
-  font-size: var(--text-xs);
-  letter-spacing: var(--tracking-pixel);
-  text-transform: uppercase;
-}
-
-.lineText {
-  color: var(--foreground);
-  font-size: var(--text-lg);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.interim .lineText {
-  color: var(--text-muted);
-}
-
-.systemLine {
-  color: var(--text-muted);
-  font-family: var(--font-pixel);
-  font-size: var(--text-xs);
-  letter-spacing: var(--tracking-pixel);
-  text-align: center;
-  text-transform: uppercase;
-  animation: line-in var(--duration-standard) var(--ease-enter) both;
-}
-
-@keyframes line-in {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
 }
 
 /* The incoming-call sheet. */

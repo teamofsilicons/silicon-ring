@@ -1,15 +1,16 @@
 //! Call details: participants, outcome, decline reasons, a timeline in the style of the
-//! teamofsilicons.com writings timeline, the full transcript and the recording.
+//! teamofsilicons.com writings timeline, the recording and, once the call is over, the full
+//! transcript.
 
 use adw::prelude::*;
 use gtk::glib;
 use ring_proto::{
-    Call, EntryKind, InvitationState, Recording, RecordingStatus, RecordingStorage, TranscriptEntry,
+    Account, Call, CallState, EntryKind, InvitationState, Recording, RecordingStatus,
+    RecordingStorage, TranscriptEntry,
 };
 
 use crate::app::App;
 use crate::runtime;
-use crate::ui::call::{describe_entry, entry_widget};
 use crate::ui::player::Player;
 use crate::ui::widgets;
 
@@ -110,6 +111,99 @@ fn offset_text(entry: &TranscriptEntry) -> String {
             .map(|s| s.to_string())
             .unwrap_or_default(),
     }
+}
+
+/// How one transcript entry reads: an optional speaker label and the text. Events (joins,
+/// declines, …) have no speaker and render as a muted pixel line.
+fn describe_entry(entry: &TranscriptEntry, me: &str) -> Option<(Option<String>, String)> {
+    let actor = entry
+        .actor
+        .as_ref()
+        .map(|a| {
+            if a.uuid == me {
+                "You".to_string()
+            } else {
+                a.label().to_string()
+            }
+        })
+        .unwrap_or_default();
+    let text = entry.text.clone().unwrap_or_default();
+    let data_str = |key: &str| {
+        entry
+            .data
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    Some(match entry.kind {
+        EntryKind::Speech => (Some(actor), text),
+        EntryKind::CallStarted => (None, "Call started".into()),
+        EntryKind::Answered => match entry.data.get("after_ms").and_then(|v| v.as_u64()) {
+            Some(ms) => (
+                None,
+                format!("Answered after {}", widgets::format_duration(ms)),
+            ),
+            None => (None, "Answered".into()),
+        },
+        EntryKind::Joined => (None, format!("{actor} joined")),
+        EntryKind::Left => match entry.removed_by() {
+            Some(by) => {
+                let were = if actor == "You" { "were" } else { "was" };
+                let by = if by.uuid == me { "you" } else { by.label() };
+                (None, format!("{actor} {were} removed by {by}"))
+            }
+            None => (None, format!("{actor} left")),
+        },
+        EntryKind::Invited => {
+            let invitee = entry
+                .data
+                .get("invitee")
+                .and_then(|v| serde_json::from_value::<Account>(v.clone()).ok());
+            match invitee {
+                Some(invitee) => (None, format!("{actor} invited {}", invitee.label())),
+                None => (None, format!("{actor} invited someone")),
+            }
+        }
+        EntryKind::Declined => match data_str("reason").filter(|r| !r.is_empty()) {
+            Some(reason) => (None, format!("{actor} declined · {reason}")),
+            None => (None, format!("{actor} declined")),
+        },
+        EntryKind::Missed => (None, format!("{actor} didn't answer")),
+        EntryKind::Busy => (None, format!("{actor} was busy")),
+        EntryKind::Voicemail => (None, "Voicemail left".into()),
+        EntryKind::CallEnded => (None, "Call ended".into()),
+        EntryKind::Note => (None, text),
+        EntryKind::Delegation | EntryKind::Thinking | EntryKind::Commentary => return None,
+    })
+}
+
+fn entry_widget(speaker: Option<&str>, text: &str) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    line.add_css_class("transcript-line");
+    let body = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .build();
+    match speaker {
+        Some(speaker) => {
+            let name = gtk::Label::builder()
+                .label(speaker.to_uppercase())
+                .xalign(0.0)
+                .build();
+            name.add_css_class("speaker");
+            line.append(&name);
+            body.add_css_class("text");
+        }
+        None => {
+            line.add_css_class("event");
+            body.set_label(&text.to_uppercase());
+        }
+    }
+    line.append(&body);
+    line
 }
 
 pub fn present(call: &Call) {
@@ -294,6 +388,7 @@ pub fn present(call: &Call) {
 
     let client = app.client();
     let ringid = call.ringid.clone();
+    let over = call.state == CallState::Ended;
     glib::spawn_future_local(async move {
         let mut entries: Vec<TranscriptEntry> = Vec::new();
         let mut after = 0;
@@ -337,12 +432,17 @@ pub fn present(call: &Call) {
             }
         }
         timeline_heading.set_visible(!events.is_empty());
+        if !over {
+            transcript.append(&widgets::label(
+                "What was said is here once the call is over.",
+                &["muted"],
+            ));
+            return;
+        }
         let mut spoken = 0;
         for entry in entries.iter().filter(|e| e.kind == EntryKind::Speech) {
             if let Some((speaker, text)) = describe_entry(entry, &me) {
-                let (line, body) = entry_widget(speaker.as_deref(), &text, false);
-                body.set_selectable(true);
-                transcript.append(&line);
+                transcript.append(&entry_widget(speaker.as_deref(), &text));
                 spoken += 1;
             }
         }
