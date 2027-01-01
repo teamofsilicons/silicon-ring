@@ -13,7 +13,8 @@ namespace Ring.Controls;
 /// <summary>
 /// Draws the newest picture of a <see cref="VideoFeed"/> while it is on screen. Pictures are copied
 /// into one bitmap on the UI thread; when that is busy, those in between are skipped rather than
-/// queued. The picture fills the surface, and only an upright one in a wide surface shows whole.
+/// queued. The picture fills the surface; only a shared screen, and an upright picture in a wide
+/// surface, show whole.
 /// </summary>
 public sealed partial class VideoSurface : Grid
 {
@@ -22,6 +23,9 @@ public sealed partial class VideoSurface : Grid
 
     public static readonly DependencyProperty IsMirroredProperty =
         DependencyProperty.Register(nameof(IsMirrored), typeof(bool), typeof(VideoSurface), new PropertyMetadata(false, OnMirroredChanged));
+
+    public static readonly DependencyProperty IsScreenProperty =
+        DependencyProperty.Register(nameof(IsScreen), typeof(bool), typeof(VideoSurface), new PropertyMetadata(false, OnScreenChanged));
 
     private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
     private readonly DispatcherQueueHandler _draw;
@@ -66,6 +70,15 @@ public sealed partial class VideoSurface : Grid
         get => (bool)GetValue(IsMirroredProperty);
         set => SetValue(IsMirroredProperty, value);
     }
+
+    /// <summary>A screen is there to be read: nothing of it is cut off.</summary>
+    public bool IsScreen
+    {
+        get => (bool)GetValue(IsScreenProperty);
+        set => SetValue(IsScreenProperty, value);
+    }
+
+    private static void OnScreenChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) => ((VideoSurface)d).Fit();
 
     private static void OnFeedChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) => ((VideoSurface)d).Attach();
 
@@ -129,6 +142,6 @@ public sealed partial class VideoSurface : Grid
     private void Fit()
     {
         var upright = _bitmap is { } bitmap && bitmap.PixelHeight > bitmap.PixelWidth;
-        _image.Stretch = upright && ActualWidth >= ActualHeight ? Stretch.Uniform : Stretch.UniformToFill;
+        _image.Stretch = IsScreen || (upright && ActualWidth >= ActualHeight) ? Stretch.Uniform : Stretch.UniformToFill;
     }
 }

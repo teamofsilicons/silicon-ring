@@ -6,11 +6,12 @@
 //! LiveKit publication, colour conversion, rotation, and how much each remote camera costs.
 //!
 //! - Receiving: pass a [`FrameSink`] in [`crate::media::MediaOptions::frames`]. It gets upright
-//!   BGRA frames, and [`crate::media::MediaEvent::Camera`] says whose camera is on.
+//!   BGRA frames, and [`crate::media::MediaEvent::Camera`] says whose camera is on, or who shares
+//!   their screen. Somebody who does both is seen by their screen.
 //! - Sending: [`crate::media::CallMedia::start_camera`] publishes a camera and returns the
 //!   [`CameraFeed`] the app pushes frames into.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -234,10 +235,24 @@ pub(crate) async fn unpublish(room: &Room, published: Published) {
     }
 }
 
-/// The remote cameras being drawn, one reader task each.
+/// The remote cameras and shared screens being drawn, one reader task each.
 #[derive(Default)]
 pub(crate) struct Watching {
-    cameras: HashMap<TrackSid, (RemoteTrackPublication, JoinHandle<()>)>,
+    cameras: HashMap<TrackSid, Watched>,
+}
+
+struct Watched {
+    identity: String,
+    publication: RemoteTrackPublication,
+    /// A camera whose owner shares their screen: the screen shows instead.
+    hidden: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+impl Watched {
+    fn is_screen(&self) -> bool {
+        self.publication.source() == TrackSource::Screenshare
+    }
 }
 
 impl Watching {
@@ -249,8 +264,13 @@ impl Watching {
         sink: FrameSink,
     ) {
         let mut frames = NativeVideoStream::new(track.rtc_track());
+        let hidden = Arc::new(AtomicBool::new(false));
+        let (owner, behind) = (identity.clone(), Arc::clone(&hidden));
         let task = tokio::spawn(async move {
             while let Some(frame) = frames.next().await {
+                if behind.load(Ordering::Relaxed) {
+                    continue;
+                }
                 let sink = Arc::clone(&sink);
                 // Conversion and the app's own work are too long for an async worker.
                 let identity = identity.clone();
@@ -265,30 +285,60 @@ impl Watching {
                 }
             }
         });
-        if let Some((_, previous)) = self.cameras.insert(publication.sid(), (publication, task)) {
-            previous.abort();
+        let watched = Watched {
+            identity: owner,
+            publication,
+            hidden,
+            task,
+        };
+        let sid = watched.publication.sid();
+        if let Some(previous) = self.cameras.insert(sid, watched) {
+            previous.task.abort();
         }
+        self.choose();
         self.share_quality();
     }
 
     pub fn stop(&mut self, sid: &TrackSid) {
-        if let Some((_, task)) = self.cameras.remove(sid) {
-            task.abort();
+        if let Some(watched) = self.cameras.remove(sid) {
+            watched.task.abort();
+            self.choose();
             self.share_quality();
         }
     }
 
+    /// Hides the camera of whoever shares their screen: one person is one picture.
+    pub fn choose(&self) {
+        let sharing: HashSet<&str> = self
+            .cameras
+            .values()
+            .filter(|w| w.is_screen() && !w.publication.is_muted())
+            .map(|w| w.identity.as_str())
+            .collect();
+        for watched in self.cameras.values() {
+            let hidden = !watched.is_screen() && sharing.contains(watched.identity.as_str());
+            watched.hidden.store(hidden, Ordering::Relaxed);
+        }
+    }
+
     /// One or two cameras fill the window, so they come at full size. More share it, so each
-    /// comes at the layer that fits its tile and the total stays about the same.
+    /// comes at the layer that fits its tile and the total stays about the same. A screen is there
+    /// to be read, and always comes at full size.
     fn share_quality(&self) {
         let quality = match self.cameras.len() {
             0..=2 => VideoQuality::High,
             3..=6 => VideoQuality::Medium,
             _ => VideoQuality::Low,
         };
-        for (publication, _) in self.cameras.values() {
-            if publication.simulcasted() {
-                publication.set_video_quality(quality);
+        for watched in self.cameras.values() {
+            if watched.publication.simulcasted() {
+                watched
+                    .publication
+                    .set_video_quality(if watched.is_screen() {
+                        VideoQuality::High
+                    } else {
+                        quality
+                    });
             }
         }
     }
@@ -296,8 +346,8 @@ impl Watching {
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        for (_, task) in self.cameras.values() {
-            task.abort();
+        for watched in self.cameras.values() {
+            watched.task.abort();
         }
     }
 }

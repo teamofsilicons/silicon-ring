@@ -7,20 +7,18 @@ import { Popover, PopoverContent, PopoverTrigger } from '@teamofsilicons/silicon
 import { RadioGroup } from '@teamofsilicons/silicon-ui/radio-group';
 import { label } from '@/lib/format';
 import { isHandheld, type CameraFeed } from '@/lib/media';
-import type { LiveTranscript } from '@/lib/store';
 import type { Participant } from '@/lib/types';
 import { useCameras } from './hooks';
 import { PersonAvatar, Pixel, RepresentativeStatus, SiliconBadge } from './identity';
-import { Captions } from './live-transcript';
 import { useRingStore } from './ring-context';
 import styles from './video.module.css';
 
-/** A camera, playing. Your own front camera is mirrored, for you only; others see it as it is. */
+/** A camera or a shared screen, playing. Your own front camera is mirrored, for you only; others see it as it is. */
 function CameraVideo({ feed, name }: { feed: CameraFeed; name: string }) {
   const store = useRingStore();
   const element = useRef<HTMLVideoElement>(null);
   const [upright, setUpright] = useState(false);
-  const { trackSid, own } = feed;
+  const { trackSid, own, screen } = feed;
 
   useEffect(() => {
     if (!element.current) return;
@@ -32,10 +30,11 @@ function CameraVideo({ feed, name }: { feed: CameraFeed; name: string }) {
       ref={element}
       className={styles.video}
       data-upright={upright || undefined}
+      data-screen={screen || undefined}
       data-mirrored={(own && !own.facesAway) || undefined}
       muted
       playsInline
-      aria-label={own ? 'Your camera' : `${name}’s camera`}
+      aria-label={own ? 'Your camera' : `${name}’s ${screen ? 'screen' : 'camera'}`}
       // A phone that turns over changes the shape of its picture during the call.
       onResize={event => setUpright(event.currentTarget.videoHeight > event.currentTarget.videoWidth)}
     />
@@ -143,16 +142,13 @@ export function SelfView({ feed }: { feed: CameraFeed }) {
 }
 
 /**
- * A call with any camera on: everyone else in tiles (whoever has no camera on as their avatar), your own camera in a
- * corner, and the last lines of the transcript over the bottom unless it is open in full.
+ * A call with any camera on: everyone else in tiles (whoever has no camera on as their avatar), and your own camera in
+ * a corner.
  */
-export function VideoStage({ others, cameras, speaking, transcript, captions, meUuid }: {
+export function VideoStage({ others, cameras, speaking }: {
   others: Participant[];
   cameras: CameraFeed[];
   speaking: Set<string>;
-  transcript: LiveTranscript | undefined;
-  captions: boolean;
-  meUuid: string | undefined;
 }) {
   const own = cameras.find(feed => feed.own);
   return (
@@ -169,7 +165,6 @@ export function VideoStage({ others, cameras, speaking, transcript, captions, me
         ))}
         {!others.length ? <li className={styles.tile}><Pixel>Waiting for others…</Pixel></li> : null}
       </ul>
-      {captions ? <Captions transcript={transcript} meUuid={meUuid} /> : null}
       {own ? <SelfView feed={own} /> : null}
     </div>
   );

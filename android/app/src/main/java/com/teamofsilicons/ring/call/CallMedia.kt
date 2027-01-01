@@ -50,6 +50,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/** What someone else shows: their camera, or their [screen] while they share it. */
+data class Shown(val track: VideoTrack?, val screen: Boolean = false)
+
 /** This device's camera while it is on; [mirrored] for the front camera, on this screen only. */
 data class OwnCamera(val track: LocalVideoTrack, val mirrored: Boolean)
 
@@ -74,11 +77,11 @@ class CallMedia(
     val speakers: StateFlow<Set<String>> = _speakers.asStateFlow()
 
     /**
-     * Everyone else whose camera is on, by LiveKit identity: it is published and not muted. The
-     * track is null until its video reaches this device.
+     * Everyone else whose camera is on or who shares a screen, by LiveKit identity: it is published
+     * and not muted. The track is null until its video reaches this device.
      */
-    private val _cameras = MutableStateFlow<Map<String, VideoTrack?>>(emptyMap())
-    val cameras: StateFlow<Map<String, VideoTrack?>> = _cameras.asStateFlow()
+    private val _cameras = MutableStateFlow<Map<String, Shown>>(emptyMap())
+    val cameras: StateFlow<Map<String, Shown>> = _cameras.asStateFlow()
 
     /** This device's own camera while it is on. */
     private val _ownCamera = MutableStateFlow<OwnCamera?>(null)
@@ -447,8 +450,10 @@ class CallMedia(
     private fun refreshCameras(room: Room) {
         _cameras.value = buildMap {
             room.remoteParticipants.forEach { (identity, participant) ->
-                val camera = participant.getTrackPublication(Track.Source.CAMERA) ?: return@forEach
-                if (!camera.muted) put(identity.value, camera.track as? VideoTrack)
+                // The screen of somebody who has their camera on too.
+                listOf(Track.Source.SCREEN_SHARE, Track.Source.CAMERA)
+                    .firstNotNullOfOrNull { source -> participant.getTrackPublication(source)?.takeIf { !it.muted } }
+                    ?.let { put(identity.value, Shown(it.track as? VideoTrack, screen = it.source == Track.Source.SCREEN_SHARE)) }
             }
         }
         val camera = room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.takeIf { !it.muted }

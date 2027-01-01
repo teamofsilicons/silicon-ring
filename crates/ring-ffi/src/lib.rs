@@ -224,8 +224,12 @@ fn event_json(event: &MediaEvent) -> Option<String> {
         MediaEvent::RemoteMuted { identity, muted } => {
             json!({ "type": "remote_muted", "identity": identity, "muted": muted })
         }
-        MediaEvent::Camera { identity, on } => {
-            json!({ "type": "camera", "identity": identity, "on": on })
+        MediaEvent::Camera {
+            identity,
+            on,
+            screen,
+        } => {
+            json!({ "type": "camera", "identity": identity, "on": on, "screen": screen })
         }
         // Events added to ring-core later are not part of this ABI until they are mapped here.
         _ => return None,

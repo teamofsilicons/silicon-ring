@@ -390,9 +390,11 @@ struct Participant: Codable, Sendable, Hashable {
     var device: DeviceRef?
     var representative: RepresentativeInfo?
     var mediaIdentity: String?
+    /// Somebody else took them off the call. Older servers leave it out.
+    var removed: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case account, state, device, representative
+        case account, state, device, representative, removed
         case joinedAt = "joined_at"
         case leftAt = "left_at"
         case invitedBy = "invited_by"
@@ -733,9 +735,6 @@ struct TranscriptEntry: Codable, Sendable, Hashable, Identifiable {
     var data: JSONValue
 
     var id: Int { seq }
-
-    /// For `speech`: the id of the `transcript.partial` events this entry finalises, when sent.
-    var segmentID: String? { data["segment_id"]?.stringValue }
 
     enum CodingKeys: String, CodingKey {
         case seq, at, kind, actor, text, data

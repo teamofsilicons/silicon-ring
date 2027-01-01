@@ -3,7 +3,7 @@ import SwiftUI
 /// After sign-in, and before a call until this device agrees: Ring records and transcribes calls,
 /// and which providers process the audio. "Agree and continue" carries on with the call; "Not now"
 /// drops it. Over a call that connected before this device agreed (`.callScreen`), with its
-/// microphone off, it covers the people and the transcript and leaves end and the audio route
+/// microphone off, it covers the people and leaves end and the audio route
 /// below it usable; "Agree and continue" turns the microphone on and "Not now" ends the call.
 struct RecordingNoticeView: View {
     var request: RecordingNoticeRequest

@@ -18,9 +18,8 @@ struct DemoFixtures: Sendable {
     let activeCall: Call?
     /// The call ringing in the `incoming` scene, and its invitation to this account.
     let ringing: (call: Call, invitation: Invitation)?
-    /// What has been said so far on the active call, and what TOS is saying now.
-    let lines: [TranscriptLine]
-    let speaking: (account: Account, text: String)?
+    /// Who is speaking on the active call.
+    let speaking: Account?
     /// The voicemail the `voicemail` scene opens.
     let openVoicemail: Voicemail?
 
@@ -84,28 +83,17 @@ struct DemoFixtures: Sendable {
             activeCall = call
             ringing = nil
             calls = [call] + history
-            let tos = Self.tos
-            lines = [
-                TranscriptLine(id: "seq-2", seq: 2, speaker: tos, text: "Hey Alex, it's TOS. What can I do for you?", style: .speech, at: now.addingTimeInterval(-130)),
-                TranscriptLine(id: "seq-3", seq: 3, speaker: me, text: "Hi TOS. Is my flight tomorrow still on time?", style: .speech, at: now.addingTimeInterval(-118)),
-                TranscriptLine(id: "seq-4", seq: 4, speaker: tos, text: "Let me check on that.", style: .speech, at: now.addingTimeInterval(-112)),
-                // seq 5 is the delegation to TOS itself, which only TOS sees.
-                TranscriptLine(id: "seq-6", seq: 6, speaker: tos, text: "It is. You leave at 10:40 from gate F12, and you're in seat 14A.", style: .speech, at: now.addingTimeInterval(-104)),
-                TranscriptLine(id: "seq-7", seq: 7, speaker: me, text: "Perfect. Can you book me a car to the airport?", style: .speech, at: now.addingTimeInterval(-96)),
-            ]
-            speaking = (tos, "Sure. I'll book one for 8:15 and send you the details")
+            speaking = Self.tos
         case .incoming:
             let ringing = Self.incomingCall(from: Self.atlas, me: me, now: now)
             self.ringing = ringing
             activeCall = nil
             calls = [ringing.call] + history
-            lines = []
             speaking = nil
         case .recents, .voicemail, .dialer:
             activeCall = nil
             ringing = nil
             calls = history
-            lines = []
             speaking = nil
         }
         openVoicemail = scene == .voicemail ? voicemails.first : nil

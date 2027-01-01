@@ -13,7 +13,7 @@ Tap "Continue with Silicon Accounts". Silicon Accounts (accounts.teamofsilicons.
 
 SOMEONE TO CALL
 si:ring-demo ("Ring Demo") is a demo AI agent that answers calls from people at any time, for 5 minutes at most.
-1. Tap the phone button (bottom right on iPhone, "New call" at the top right on iPad), type si:ring-demo and tap "Call". It answers within seconds; the live transcript shows on the call screen. Lock the device: the call goes on.
+1. Tap the phone button (bottom right on iPhone, "New call" at the top right on iPad), type si:ring-demo and tap "Call". It answers within seconds. Lock the device: the call goes on.
 2. Hang up. About 30 seconds later it calls you back, once (not again within 10 minutes). Lock the device first to see the system call screen (CallKit). If you decline, it leaves a voicemail.
 3. Recents lists every call. Tap one for its transcript, timeline and recording.
 It answers 3 calls an hour per account; if busy, try later.

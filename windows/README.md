@@ -1,6 +1,6 @@
 # Ring for Windows
 
-Last updated: 2026-12-26
+Last updated: 2027-01-01
 
 The native Windows app for carbons: WinUI 3 in C# on .NET 10 and the Windows App SDK, with call
 audio and video from `ring_ffi.dll`, a small Rust library over `ring-core` and LiveKit (WASAPI with
@@ -117,8 +117,8 @@ session belongs to the server that issued it, so choosing another one means sign
   `ring_media_connect`. Events (state, active speakers, levels) come back as JSON on a native
   thread and are marshalled to the UI thread. If audio drops, or Ring restarts while the server
   says this PC still carries a call, Ring reclaims it with `POST /v1/calls/{ringid}/media` within
-  the server's 30 s grace period. Interim transcript lines are replaced by the final entry with
-  the same `segment_id`.
+  the server's 30 s grace period. What is being said does not show during a call; the
+  call's own page has it once the call is over.
 - **Video.** Shown where `GET /v1/meta` lists `video`. "Video call" next to Call places the call
   with `"video": true`; answering such a call turns the camera on, "Answer without video" doesn't,
   and any carbon can turn a camera on in any call. The camera is opened with

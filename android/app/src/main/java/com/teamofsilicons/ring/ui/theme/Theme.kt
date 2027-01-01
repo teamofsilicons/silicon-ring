@@ -123,7 +123,6 @@ object RingType {
     val pixel = TextStyle(fontFamily = GeistPixel, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.03.em)
     val pixelSmall = TextStyle(fontFamily = GeistPixel, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.03.em)
     val pixelLarge = TextStyle(fontFamily = GeistPixel, fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.04.em)
-    val transcript = TextStyle(fontFamily = BdoGrotesk, fontSize = 17.sp, lineHeight = 25.sp)
     val wordmark = TextStyle(fontFamily = GeistPixel, fontSize = 22.sp, lineHeight = 26.sp, letterSpacing = 0.12.em)
 }
 

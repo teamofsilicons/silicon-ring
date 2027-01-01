@@ -23,7 +23,7 @@ public sealed partial class CallView : UserControl
 
     public ActiveCall? Call { get; private set; }
 
-    /// <summary>The recording notice shows over this call's people and transcript.</summary>
+    /// <summary>The recording notice shows over this call's people.</summary>
     public bool IsShowingNotice => NoticeOverCall.Visibility == Visibility.Visible;
 
     private static AppServices Services => App.Services;
@@ -87,14 +87,6 @@ public sealed partial class CallView : UserControl
 
     private async void OnCameraSettingsClick(object sender, RoutedEventArgs e) =>
         await Launcher.LaunchUriAsync(new Uri("ms-settings:privacy-webcam"));
-
-    private void OnTranscriptClick(object sender, RoutedEventArgs e)
-    {
-        if (Call is { } call)
-        {
-            call.IsReading = !call.IsReading;
-        }
-    }
 
     private async void OnMoveClick(object sender, RoutedEventArgs e)
     {

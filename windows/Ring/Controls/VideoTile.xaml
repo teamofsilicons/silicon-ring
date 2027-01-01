@@ -12,7 +12,7 @@
             BorderThickness="0.5"
             CornerRadius="12">
             <Grid>
-                <controls:VideoSurface Feed="{x:Bind Peer.Feed, Mode=OneWay}" Visibility="{x:Bind Peer.VideoVisibility, Mode=OneWay}" />
+                <controls:VideoSurface Feed="{x:Bind Peer.Feed, Mode=OneWay}" IsScreen="{x:Bind Peer.IsScreen, Mode=OneWay}" Visibility="{x:Bind Peer.VideoVisibility, Mode=OneWay}" />
 
                 <!-- No camera: the avatar, as on a call without video. -->
                 <StackPanel

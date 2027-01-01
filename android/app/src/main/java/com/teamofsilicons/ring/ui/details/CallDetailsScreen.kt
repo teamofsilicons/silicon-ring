@@ -41,6 +41,7 @@ import com.teamofsilicons.ring.call.RecordingNotice
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.data.ApiException
 import com.teamofsilicons.ring.data.Call
+import com.teamofsilicons.ring.data.CallState
 import com.teamofsilicons.ring.data.EntryKind
 import com.teamofsilicons.ring.data.InvitationState
 import com.teamofsilicons.ring.data.Recording
@@ -104,7 +105,13 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
     var restoring by remember { mutableStateOf(false) }
     val restored by graph.repo.restoredRecordings.collectAsStateWithLifecycle()
 
-    LaunchedEffect(ringid, restored[ringid]) {
+    // Opened while the call was on: once it is over, what was said is there to read.
+    val calls by graph.repo.calls.collectAsStateWithLifecycle()
+    val over = calls.items.any { it.ringid == ringid && it.state == CallState.ENDED }
+    var endedHere by remember { mutableStateOf(false) }
+    LaunchedEffect(over) { if (over && call?.state.let { it != null && it != CallState.ENDED }) endedHere = true }
+
+    LaunchedEffect(ringid, restored[ringid], endedHere) {
         try {
             val fresh = graph.api.call(ringid)
             call = fresh
@@ -230,8 +237,13 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
 
             val speech = entries.filter { it.kind == EntryKind.SPEECH && !it.text.isNullOrBlank() }
             SectionHeader("Transcript")
-            if (speech.isEmpty()) {
-                Text(if (loading) "Loading…" else "Nothing was said on this call.", style = RingType.bodySmall, color = c.textMuted)
+            if (current.state != CallState.ENDED || speech.isEmpty()) {
+                val note = when {
+                    loading -> "Loading…"
+                    current.state != CallState.ENDED -> "What was said is here once the call is over."
+                    else -> "Nothing was said on this call."
+                }
+                Text(note, style = RingType.bodySmall, color = c.textMuted)
             } else {
                 CardGroup {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -305,7 +317,7 @@ private fun describe(entry: TranscriptEntry): String {
         EntryKind.CALL_STARTED -> "$who started the call"
         EntryKind.ANSWERED -> entry.dataString("after_ms")?.toLongOrNull()?.let { "$who answered after ${it / 1000} s" } ?: "$who answered"
         EntryKind.JOINED -> "$who joined"
-        EntryKind.LEFT -> "$who left"
+        EntryKind.LEFT -> entry.leftLine(who)
         EntryKind.INVITED -> {
             val invitee = entry.dataElement("invitee")?.let { runCatching { RingJson.decodeFromJsonElement(Account.serializer(), it).label }.getOrNull() }
             "$who invited ${invitee ?: "someone"}"

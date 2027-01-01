@@ -8,8 +8,8 @@ using Ring.ViewModels;
 namespace Ring.Views;
 
 /// <summary>
-/// A call with any camera on: everyone else in tiles, your own camera in a corner, and the last
-/// lines of the transcript over the bottom.
+/// A call with a camera on or a screen shared: everyone else in tiles, and your own camera in a
+/// corner.
 /// </summary>
 public sealed partial class VideoStageView : UserControl
 {

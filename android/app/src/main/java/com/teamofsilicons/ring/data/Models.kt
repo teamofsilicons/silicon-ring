@@ -163,6 +163,8 @@ data class Participant(
     val device: DeviceRef? = null,
     val representative: RepresentativeInfo? = null,
     val mediaIdentity: String? = null,
+    /** Somebody else took them off the call. */
+    val removed: Boolean = false,
 ) {
     val joined: Boolean get() = state == "joined"
 }
@@ -320,8 +322,11 @@ data class TranscriptEntry(
     fun dataString(key: String): String? = (data[key] as? JsonPrimitive)?.contentOrNull
     fun dataElement(key: String): JsonElement? = data[key]
 
-    /** For speech: the id of the `transcript.partial` segment this entry finalises, when sent. */
-    val segmentId: String? get() = dataString("segment_id")?.takeIf { it.isNotEmpty() }
+    /** For `left`: [who] left, or was taken off the call. */
+    fun leftLine(who: String): String {
+        val by = dataElement("removed_by")?.let { runCatching { RingJson.decodeFromJsonElement(Account.serializer(), it).label }.getOrNull() }
+        return if (by != null) "$who was removed by $by" else "$who left"
+    }
 }
 
 @Serializable

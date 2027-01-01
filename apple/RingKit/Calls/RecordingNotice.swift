@@ -69,7 +69,7 @@ struct RecordingNoticeRequest: Identifiable, Equatable, Sendable {
 enum RecordingNoticePlacement: Equatable, Sendable {
     /// Over the whole window; nothing underneath responds until it is answered.
     case window
-    /// On the screen of the live call it is about, over the people and transcript, leaving end
+    /// On the screen of the live call it is about, over the people, leaving end
     /// and the audio route usable (mute stays on until the notice is answered).
     case callScreen
 }

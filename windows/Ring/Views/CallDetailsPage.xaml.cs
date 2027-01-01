@@ -8,12 +8,14 @@ using Windows.Media.Core;
 
 namespace Ring.Views;
 
-/// <summary>Participants, outcome, decline reasons, the timeline with the transcript, and the recording.</summary>
+/// <summary>Participants, outcome, decline reasons, the timeline with what was said once the call is over, and the recording.</summary>
 public sealed partial class CallDetailsPage : Page
 {
     private string? _callTarget;
     private Account? _target;
     private string? _ringid;
+    // The call was still on when the page last loaded.
+    private bool _isOpen;
 
     public CallDetailsPage()
     {
@@ -27,6 +29,7 @@ public sealed partial class CallDetailsPage : Page
         base.OnNavigatedTo(e);
         Services.MetaChanged += UpdateVideoCall;
         Services.RecordingRestored += OnRecordingRestored;
+        Services.Calls.HistoryChanged += OnHistoryChanged;
         if (e.Parameter is string ringid)
         {
             _ringid = ringid;
@@ -39,6 +42,7 @@ public sealed partial class CallDetailsPage : Page
         base.OnNavigatedFrom(e);
         Services.MetaChanged -= UpdateVideoCall;
         Services.RecordingRestored -= OnRecordingRestored;
+        Services.Calls.HistoryChanged -= OnHistoryChanged;
         RecordingPlayer.MediaPlayer?.Pause();
         RecordingPlayer.Source = null;
     }
@@ -48,6 +52,7 @@ public sealed partial class CallDetailsPage : Page
         try
         {
             var call = await Services.Api.GetCallAsync(ringid);
+            _isOpen = call.IsOpen;
             ShowCall(call);
             var transcript = await LoadTranscriptAsync(ringid);
             ShowTimeline(call, transcript);
@@ -141,12 +146,14 @@ public sealed partial class CallDetailsPage : Page
                 EntryKinds.CallStarted => new TimelineItem(time, $"{who} STARTED THE CALL".Trim(), null, false),
                 EntryKinds.Answered => new TimelineItem(time, "ANSWERED", null, false),
                 EntryKinds.Joined => new TimelineItem(time, $"{who} JOINED", null, false),
-                EntryKinds.Left => new TimelineItem(time, $"{who} LEFT", null, false),
+                EntryKinds.Left => new TimelineItem(time, entry.DataAccount("removed_by") is { } by
+                    ? $"{who} WAS REMOVED BY {(by.Uuid == me ? "YOU" : Format.Pixel(by.Label))}"
+                    : $"{who} LEFT", null, false),
                 EntryKinds.Invited => new TimelineItem(time, $"{who} INVITED {Format.Pixel(entry.DataAccount("invitee")?.Label ?? "SOMEONE")}", null, false),
                 EntryKinds.Declined => new TimelineItem(time, $"{who} DECLINED", entry.DataString("reason"), false),
                 EntryKinds.Missed => new TimelineItem(time, $"{who} DIDN'T ANSWER", null, false),
                 EntryKinds.Busy => new TimelineItem(time, $"{who} WAS BUSY", null, false),
-                EntryKinds.Speech => new TimelineItem(time, who, entry.Text, true),
+                EntryKinds.Speech when !call.IsOpen => new TimelineItem(time, who, entry.Text, true),
                 EntryKinds.Voicemail => new TimelineItem(time, $"{who} LEFT A VOICEMAIL".Trim(), null, false),
                 EntryKinds.CallEnded => new TimelineItem(time, "CALL ENDED", null, false),
                 EntryKinds.Note => new TimelineItem(time, "NOTE", entry.Text, false),
@@ -158,7 +165,8 @@ public sealed partial class CallDetailsPage : Page
             }
         }
         TimelineList.ItemsSource = items;
-        TimelineEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        TimelineEmpty.Text = call.IsOpen ? "What was said is here once the call is over." : "Nothing was said on this call.";
+        TimelineEmpty.Visibility = call.IsOpen || items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task LoadRecordingAsync(Call call)
@@ -215,6 +223,15 @@ public sealed partial class CallDetailsPage : Page
         {
             RestoreRecordingButton.IsEnabled = false;
             await LoadRecordingAsync(Services.Api.RestoreRecordingAsync(_ringid));
+        }
+    }
+
+    /// <summary>The call this page showed while it was on may be over: then what was said is there to read.</summary>
+    private async void OnHistoryChanged()
+    {
+        if (_isOpen && _ringid is not null)
+        {
+            await LoadAsync(_ringid);
         }
     }
 

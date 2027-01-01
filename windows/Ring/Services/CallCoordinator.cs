@@ -8,16 +8,15 @@ namespace Ring.Services;
 
 /// <summary>
 /// The call state machine on this device: incoming invitations, the call this device carries
-/// (with its LiveKit audio), calls carried by another of this account's devices, and the live
-/// transcript. Cameras are in CallCoordinator.Video.cs and moving a call between devices in
-/// CallCoordinator.Handoff.cs. Everything runs on the UI thread.
+/// (with its LiveKit audio), and calls carried by another of this account's devices. Cameras are in
+/// CallCoordinator.Video.cs and moving a call between devices in CallCoordinator.Handoff.cs.
+/// Everything runs on the UI thread.
 /// </summary>
 public sealed partial class CallCoordinator
 {
     public static readonly IReadOnlyList<string> DeclineReasons =
         ["Can't talk right now", "In a meeting", "Call you back soon", "Text me instead"];
 
-    private const int TranscriptKeep = 60;
     private const int MaxRejoinAttempts = 3;
 
     private readonly AppServices _app;
@@ -98,20 +97,8 @@ public sealed partial class CallCoordinator
             case EventTypes.CallHandoffWithdrawn:
                 OnHandoffWithdrawn(frame.DataAs<HandoffWithdrawnData>());
                 break;
-            case EventTypes.TranscriptEntry:
-                var entry = frame.DataAs<TranscriptEntryData>();
-                if (_active is { } active && active.Ringid == entry.Ringid)
-                {
-                    AddEntry(active, entry.Entry);
-                }
-                break;
-            case EventTypes.TranscriptPartial:
-                var partial = frame.DataAs<TranscriptPartialData>();
-                if (_active is { } current && current.Ringid == partial.Ringid)
-                {
-                    AddPartial(current, partial);
-                }
-                break;
+            // transcript.entry and transcript.partial are left alone: people read what was said on
+            // the call's own page, once the call is over.
         }
     }
 
@@ -524,7 +511,6 @@ public sealed partial class CallCoordinator
             // It goes on here as it was on the other device: muted, and with the camera on.
             Begin(result.Call, result.Media, isOutgoing, PrimaryFor(result.Call, isOutgoing),
                 camera: result.Handoff?.Camera == true, muted: result.Handoff?.Muted == true);
-            _ = LoadTranscriptAsync(_active!);
             return true;
         }
         catch (ApiException ex)
@@ -631,10 +617,6 @@ public sealed partial class CallCoordinator
         {
             ConnectMedia(active, grant);
         }
-        if (active.Phase == CallPhase.Active)
-        {
-            _ = LoadTranscriptAsync(active);
-        }
         if (active.WaitsForNotice && !active.IsEnded)
         {
             ShowRecordingNoticeOverCall();
@@ -687,7 +669,6 @@ public sealed partial class CallCoordinator
                 {
                     StopRingback();
                     _ = _app.Sounds.PlayOnceAsync(Sound.Connected);
-                    _ = LoadTranscriptAsync(active);
                 }
                 UpdateClock(active);
                 break;
@@ -757,7 +738,7 @@ public sealed partial class CallCoordinator
         };
     }
 
-    private static string EndStatus(ActiveCall active, Call call)
+    private string EndStatus(ActiveCall active, Call call)
     {
         if (active.Phase == CallPhase.Voicemail && active.IsOutgoing)
         {
@@ -771,6 +752,7 @@ public sealed partial class CallCoordinator
             EndReasons.Busy => "BUSY",
             EndReasons.Failed => "CALL FAILED",
             EndReasons.ServerRestart => "CALL DROPPED",
+            _ when call.IsOpen && call.ParticipantFor(MyUuid) is { Removed: true } => "REMOVED FROM THE CALL",
             _ => "CALL ENDED",
         };
     }
@@ -904,7 +886,7 @@ public sealed partial class CallCoordinator
                 }
                 break;
             case MediaEventTypes.Camera when e.Identity is { } identity:
-                OnCamera(active, media, identity, e.On);
+                OnCamera(active, media, identity, e.On, e.Screen);
                 break;
             case MediaEventTypes.ParticipantLeft when e.Identity is { } identity:
                 OnCamera(active, media, identity, on: false);
@@ -1087,170 +1069,6 @@ public sealed partial class CallCoordinator
     }
 
     private bool IsCarriedElsewhere(string ringid) => _open.TryGetValue(ringid, out var call) && OtherDeviceCarrying(call) is not null;
-
-    // ---- transcript -------------------------------------------------------------------------------
-
-    private async Task LoadTranscriptAsync(ActiveCall active)
-    {
-        if (active.TranscriptRequested)
-        {
-            return;
-        }
-        active.TranscriptRequested = true;
-        try
-        {
-            // Pages run oldest first; only the latest lines matter on the live screen.
-            var latest = new List<TranscriptEntry>();
-            long after = 0;
-            for (var pages = 0; pages < 20; pages++)
-            {
-                var page = await _app.Api.GetTranscriptAsync(active.Ringid, after);
-                latest.AddRange(page.Items);
-                if (latest.Count > 30)
-                {
-                    latest.RemoveRange(0, latest.Count - 30);
-                }
-                if (page.Items.Count == 0 || page.NextAfterSeq <= after)
-                {
-                    break;
-                }
-                after = page.NextAfterSeq;
-            }
-            foreach (var entry in latest)
-            {
-                AddEntry(active, entry);
-            }
-        }
-        catch (ApiException)
-        {
-            // Live entries still arrive over the socket; a later trigger may try again.
-            active.TranscriptRequested = false;
-        }
-    }
-
-    private void AddEntry(ActiveCall active, TranscriptEntry entry)
-    {
-        if (!active.SeenSeqs.Add(entry.Seq))
-        {
-            return;
-        }
-        var actor = entry.Actor;
-        var who = actor is null ? "" : actor.Uuid == MyUuid ? "YOU" : Format.Pixel(actor.Label);
-        TranscriptLine? line = entry.Kind switch
-        {
-            EntryKinds.Speech when !string.IsNullOrWhiteSpace(entry.Text) =>
-                new TranscriptLine($"s:{entry.Seq}", who, entry.Text!.Trim(), false, false, actor?.Uuid) { Seq = entry.Seq },
-            EntryKinds.Joined => SystemLine(entry, $"{who} JOINED"),
-            EntryKinds.Left => SystemLine(entry, $"{who} LEFT"),
-            EntryKinds.Invited => SystemLine(entry, $"{who} INVITED {Format.Pixel(entry.DataAccount("invitee")?.Label ?? "SOMEONE")}"),
-            EntryKinds.Declined => SystemLine(entry, string.IsNullOrWhiteSpace(entry.DataString("reason"))
-                ? $"{who} DECLINED"
-                : $"{who} DECLINED · {entry.DataString("reason")}"),
-            EntryKinds.Missed => SystemLine(entry, $"{who} DIDN'T ANSWER"),
-            EntryKinds.Busy => SystemLine(entry, $"{who} WAS BUSY"),
-            EntryKinds.Answered => SystemLine(entry, "ANSWERED"),
-            EntryKinds.Note when !string.IsNullOrWhiteSpace(entry.Text) => SystemLine(entry, Format.Pixel(entry.Text!)),
-            _ => null,
-        };
-        if (line is null)
-        {
-            return;
-        }
-        if (entry.Kind == EntryKinds.Speech && actor is not null)
-        {
-            FinishInterim(active, entry.SegmentId, actor.Uuid);
-        }
-        // Final lines run in seq order (the stored transcript can land after live entries, as on
-        // a rejoin mid-call); live interim lines stay below them.
-        var index = active.Transcript.Count;
-        for (var i = 0; i < active.Transcript.Count; i++)
-        {
-            if (active.Transcript[i].IsInterim || active.Transcript[i].Seq > entry.Seq)
-            {
-                index = i;
-                break;
-            }
-        }
-        active.Transcript.Insert(index, line);
-        TrimTranscript(active);
-    }
-
-    /// <summary>
-    /// Removes the interim line a final speech entry replaces: the one for its segment, or the
-    /// speaker's newest when the entry names none. That speaker's older interim lines go too,
-    /// since their segments can no longer be finalised out of order.
-    /// </summary>
-    private static void FinishInterim(ActiveCall active, string? segmentId, string speakerUuid)
-    {
-        if (segmentId is not null)
-        {
-            if (active.FinishedSegments.Count >= 1024)
-            {
-                active.FinishedSegments.Clear();
-            }
-            active.FinishedSegments.Add(segmentId);
-        }
-        var transcript = active.Transcript;
-        var index = -1;
-        for (var i = transcript.Count - 1; i >= 0; i--)
-        {
-            var candidate = transcript[i];
-            if (candidate.IsInterim && (segmentId is null ? candidate.SpeakerUuid == speakerUuid : candidate.Key == $"p:{segmentId}"))
-            {
-                index = i;
-                break;
-            }
-        }
-        if (index < 0)
-        {
-            return;
-        }
-        var speaker = transcript[index].SpeakerUuid;
-        for (var i = index; i >= 0; i--)
-        {
-            if (transcript[i].IsInterim && transcript[i].SpeakerUuid == speaker)
-            {
-                transcript.RemoveAt(i);
-            }
-        }
-    }
-
-    private static TranscriptLine SystemLine(TranscriptEntry entry, string text) =>
-        new($"e:{entry.Seq}", "", text.Trim(), false, true, null) { Seq = entry.Seq };
-
-    private void AddPartial(ActiveCall active, TranscriptPartialData partial)
-    {
-        var segment = partial.SegmentId is { Length: > 0 } id ? id : null;
-        if (string.IsNullOrWhiteSpace(partial.Text) || (segment is not null && active.FinishedSegments.Contains(segment)))
-        {
-            return;
-        }
-        // Without a segment id, one interim line per speaker.
-        var key = segment is not null ? $"p:{segment}" : $"p:speaker:{partial.Speaker.Uuid}";
-        var existing = active.Transcript.FirstOrDefault(l => l.Key == key);
-        if (existing is not null)
-        {
-            existing.Text = partial.Text.Trim();
-            return;
-        }
-        var who = partial.Speaker.Uuid == MyUuid ? "YOU" : Format.Pixel(partial.Speaker.Label);
-        active.Transcript.Add(new TranscriptLine(key, who, partial.Text.Trim(), true, false, partial.Speaker.Uuid));
-        TrimTranscript(active);
-    }
-
-    private static void TrimTranscript(ActiveCall active)
-    {
-        while (active.Transcript.Count > TranscriptKeep)
-        {
-            active.Transcript.RemoveAt(0);
-        }
-        var count = active.Transcript.Count;
-        for (var i = 0; i < count; i++)
-        {
-            var age = count - 1 - i;
-            active.Transcript[i].Opacity = Math.Max(0.18, 1.0 - age * 0.14);
-        }
-    }
 
     // ---- housekeeping -----------------------------------------------------------------------------
 

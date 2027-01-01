@@ -7,9 +7,10 @@ namespace Ring.Services;
 /// <summary>Cameras on the call this device carries: everyone else's, and this PC's own.</summary>
 public sealed partial class CallCoordinator
 {
-    // The identities whose camera is on in the current room, this device's not included. A camera
-    // can come before the call says who it belongs to, so they are kept apart from the people.
-    private readonly HashSet<string> _cameras = [];
+    // The identities whose camera is on in the current room, this device's not included, and whether
+    // it is their screen that shows. A camera can come before the call says who it belongs to, so they
+    // are kept apart from the people.
+    private readonly Dictionary<string, bool> _cameras = [];
     private bool _syncingCamera;
 
     /// <summary>The server knows video calls.</summary>
@@ -39,7 +40,10 @@ public sealed partial class CallCoordinator
     {
         foreach (var peer in active.Peers)
         {
-            peer.Feed = !active.IsEnded && peer.MediaIdentity is { } identity && _cameras.Contains(identity) ? _media?.FeedFor(identity) : null;
+            var screen = false;
+            var shows = !active.IsEnded && peer.MediaIdentity is { } identity && _cameras.TryGetValue(identity, out screen);
+            peer.IsScreen = shows && screen;
+            peer.Feed = shows ? _media?.FeedFor(peer.MediaIdentity!) : null;
         }
         active.OffersCamera = (CanVideo || active.Call.Video) &&
                               active.Phase is CallPhase.Calling or CallPhase.Ringing or CallPhase.Active &&
@@ -47,7 +51,7 @@ public sealed partial class CallCoordinator
         active.RaiseVideoChanged();
     }
 
-    private void OnCamera(ActiveCall active, CallMedia media, string identity, bool on)
+    private void OnCamera(ActiveCall active, CallMedia media, string identity, bool on, bool screen = false)
     {
         if (identity == media.LocalIdentity)
         {
@@ -56,7 +60,7 @@ public sealed partial class CallCoordinator
         }
         if (on)
         {
-            _cameras.Add(identity);
+            _cameras[identity] = screen;
         }
         else if (_cameras.Remove(identity))
         {

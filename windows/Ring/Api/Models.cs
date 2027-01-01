@@ -227,6 +227,10 @@ public sealed class Participant
 {
     public Account Account { get; init; } = new();
     public string State { get; init; } = "joined";
+
+    /// <summary>Somebody else took them off the call.</summary>
+    public bool Removed { get; init; }
+
     public DateTimeOffset JoinedAt { get; init; }
     public DateTimeOffset? LeftAt { get; init; }
     public Account? InvitedBy { get; init; }
@@ -382,9 +386,6 @@ public sealed class TranscriptEntry
         Data.ValueKind == JsonValueKind.Object && Data.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString()
             : null;
-
-    /// <summary>The speech-to-text segment a final "speech" entry completes, matching its transcript.partial events.</summary>
-    public string? SegmentId => DataString("segment_id") is { Length: > 0 } id ? id : null;
 
     public Account? DataAccount(string name)
     {
@@ -588,8 +589,6 @@ public static class EventTypes
     public const string CallHandoffOffered = "call.handoff_offered";
     public const string CallHandoffWithdrawn = "call.handoff_withdrawn";
     public const string CallEnded = "call.ended";
-    public const string TranscriptEntry = "transcript.entry";
-    public const string TranscriptPartial = "transcript.partial";
     public const string DelegationCreated = "delegation.created";
     public const string VoicemailReceived = "voicemail.received";
     public const string VoicemailUpdated = "voicemail.updated";
@@ -636,20 +635,6 @@ public sealed class HandoffWithdrawnData
 
     /// <summary>The device that turned the offer down, or took it back.</summary>
     public DeviceRef? By { get; init; }
-}
-
-public sealed class TranscriptEntryData
-{
-    public string Ringid { get; init; } = "";
-    public TranscriptEntry Entry { get; init; } = new();
-}
-
-public sealed class TranscriptPartialData
-{
-    public string Ringid { get; init; } = "";
-    public Account Speaker { get; init; } = new();
-    public string SegmentId { get; init; } = "";
-    public string Text { get; init; } = "";
 }
 
 /// <summary>A recording this account asked for is back from the archive.</summary>

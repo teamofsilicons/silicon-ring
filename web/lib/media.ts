@@ -25,11 +25,13 @@ interface StandbyEntry {
   over: () => void;
 }
 
-/** A camera that is on in the room and whose picture has arrived here. */
+/** A camera that is on in the room, or a screen that somebody shares, whose picture has arrived here. */
 export interface CameraFeed {
   /** Whose it is, as in a participant's media_identity. */
   identity: string;
   trackSid: string;
+  /** It is their screen, which is shown whole. */
+  screen: boolean;
   /** This browser's own camera: which one it is, and whether it faces away from the person. */
   own: { deviceId: string | null; facesAway: boolean } | null;
 }
@@ -483,17 +485,25 @@ export class CallMedia {
     }
   }
 
-  /** Whose cameras are on: a camera publication that isn't muted. `null` when the room is gone. */
+  /** What someone shows: their screen while they share one, else their camera. */
+  private shown(participant: Participant): TrackPublication | undefined {
+    return [Track.Source.ScreenShare, Track.Source.Camera]
+      .map(source => participant.getTrackPublication(source))
+      .find(publication => publication?.track && !publication.isMuted);
+  }
+
+  /** Whose cameras are on, and who shares a screen: a publication that isn't muted. `null` when the room is gone. */
   private updateCameras(room: Room | null) {
     if (room && this.room !== room) return;
     const participants: Participant[] = room ? [room.localParticipant, ...room.remoteParticipants.values()] : [];
     const cameras = participants.flatMap((participant): CameraFeed[] => {
-      const publication = participant.getTrackPublication(Track.Source.Camera);
-      if (!publication?.track || publication.isMuted) return [];
+      const publication = this.shown(participant);
+      if (!publication?.track) return [];
       const settings = participant.isLocal ? publication.track.mediaStreamTrack.getSettings() : null;
       return [{
         identity: participant.identity,
         trackSid: publication.trackSid,
+        screen: publication.source === Track.Source.ScreenShare,
         own: settings ? { deviceId: settings.deviceId ?? null, facesAway: settings.facingMode === 'environment' } : null,
       }];
     });
@@ -502,11 +512,11 @@ export class CallMedia {
     this.handlers.onCameras(cameras);
   }
 
-  /** Plays someone's camera in a video element, until the returned function is called. */
+  /** Plays someone's camera or screen in a video element, until the returned function is called. */
   showCamera(trackSid: string, element: HTMLVideoElement): () => void {
     const room = this.room;
     const participants: Participant[] = room ? [room.localParticipant, ...room.remoteParticipants.values()] : [];
-    const track = participants.map(participant => participant.getTrackPublication(Track.Source.Camera)).find(publication => publication?.trackSid === trackSid)?.track;
+    const track = participants.map(participant => participant.trackPublications.get(trackSid)).find(Boolean)?.track;
     track?.attach(element);
     return () => {
       track?.detach(element);

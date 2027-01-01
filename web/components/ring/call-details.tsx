@@ -56,9 +56,11 @@ function timelineEvents(call: Call, entries: TranscriptEntry[]): TimelineEvent[]
       case 'joined':
         events.push({ ...base, title: 'joined' });
         break;
-      case 'left':
-        events.push({ ...base, title: 'left' });
+      case 'left': {
+        const by = entry.data.removed_by as Account | undefined;
+        events.push({ ...base, title: by ? `was removed by ${label(by)}` : 'left' });
         break;
+      }
       case 'invited': {
         const invitee = entry.data.invitee as { display_name?: string | null; id?: string } | undefined;
         events.push({ ...base, title: `invited ${invitee?.display_name || invitee?.id || 'someone'}`, icon: icon(UserPlus) });
@@ -271,7 +273,9 @@ function CallDetails({ ringid }: { ringid: string }) {
 
       <section className={styles.card} aria-label="Transcript">
         <Pixel as="h2">Transcript</Pixel>
-        {speech.length ? (
+        {call.state !== 'ended' ? (
+          <p className={styles.muted}>What was said is here once the call is over.</p>
+        ) : speech.length ? (
           <ol className={styles.transcript}>
             {speech.map(entry => (
               <li key={entry.seq} className={styles.transcriptLine}>
@@ -284,7 +288,7 @@ function CallDetails({ ringid }: { ringid: string }) {
             ))}
           </ol>
         ) : (
-          <p className={styles.muted}>{call.answered_at ? 'Nothing was said yet.' : 'The call was never answered, so there is no transcript.'}</p>
+          <p className={styles.muted}>{call.answered_at ? 'Nothing was said.' : 'The call was never answered, so there is no transcript.'}</p>
         )}
       </section>
     </article>

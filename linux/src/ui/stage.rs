@@ -1,7 +1,8 @@
-//! A call with a camera on: the others in tiles (whoever has no camera on as their avatar), the
-//! last lines of the transcript over the bottom, and this computer's own camera in a corner.
+//! A call with a camera on or a screen shared: the others in tiles (whoever shows nothing as their
+//! avatar), and this computer's own camera in a corner.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -152,11 +153,14 @@ fn picture() -> gtk::Picture {
 /// One other person on the call.
 struct Tile {
     uuid: String,
+    name: String,
     root: gtk::Overlay,
     face: gtk::Box,
     picture: gtk::Picture,
     muted: gtk::Image,
     camera: Cell<bool>,
+    /// The picture is their screen.
+    screen: Cell<bool>,
 }
 
 impl Tile {
@@ -164,7 +168,6 @@ impl Tile {
         let (face, _) = widgets::ringed_avatar(account, 88);
         let picture = picture();
         picture.set_visible(false);
-        picture.set_alternative_text(Some(&format!("{}\u{2019}s camera", account.label())));
 
         let name = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         name.add_css_class("tile-name");
@@ -193,34 +196,54 @@ impl Tile {
         root.set_overflow(gtk::Overflow::Hidden);
         Tile {
             uuid: account.uuid.clone(),
+            name: account.label().to_string(),
             root,
             face,
             picture,
             muted,
             camera: Cell::new(false),
+            screen: Cell::new(false),
         }
     }
 
-    /// The avatar stays until the camera's first picture, and is back once it is off.
-    fn set_camera(&self, on: bool) {
-        if self.camera.replace(on) && !on {
+    /// What they show: nothing, their camera (false) or their screen (true). The avatar stays until
+    /// the first picture, and is back once nothing shows.
+    fn set_camera(&self, shows: Option<bool>) {
+        if let Some(screen) = shows {
+            self.screen.set(screen);
+            let what = if screen { "screen" } else { "camera" };
+            self.picture
+                .set_alternative_text(Some(&format!("{}\u{2019}s {what}", self.name)));
+            self.fit();
+        }
+        if self.camera.replace(shows.is_some()) && shows.is_none() {
             self.picture.set_visible(false);
             self.picture.set_paintable(None::<&gdk::Paintable>);
             self.root.remove_css_class("camera");
         }
     }
 
+    /// A phone held upright shows whole instead of losing its top and bottom, and a screen always
+    /// does: it is there to be read.
+    fn fit(&self) {
+        let upright = self
+            .picture
+            .paintable()
+            .is_some_and(|picture| picture.intrinsic_height() > picture.intrinsic_width());
+        self.picture
+            .set_content_fit(if upright || self.screen.get() {
+                gtk::ContentFit::Contain
+            } else {
+                gtk::ContentFit::Cover
+            });
+    }
+
     fn draw(&self, frame: Frame) {
         if !self.camera.get() {
             return;
         }
-        // A phone held upright shows whole instead of losing its top and bottom.
-        self.picture.set_content_fit(if frame.height > frame.width {
-            gtk::ContentFit::Contain
-        } else {
-            gtk::ContentFit::Cover
-        });
         self.picture.set_paintable(Some(&frames::texture(frame)));
+        self.fit();
         if !self.picture.get_visible() {
             self.picture.set_visible(true);
             self.root.add_css_class("camera");
@@ -228,17 +251,10 @@ impl Tile {
     }
 }
 
-/// A line of the transcript over the video.
-pub struct Caption {
-    pub speaker: String,
-    pub text: String,
-}
-
 struct Inner {
     root: gtk::Overlay,
     grid: gtk::Box,
     tiles: RefCell<Vec<Tile>>,
-    captions: gtk::Box,
 }
 
 #[derive(Clone)]
@@ -255,44 +271,16 @@ impl Stage {
             .vexpand(true)
             .child(&grid)
             .build();
-        let captions = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        captions.add_css_class("captions");
-        captions.set_halign(gtk::Align::Center);
-        captions.set_valign(gtk::Align::End);
-        captions.set_margin_top(12);
-        captions.set_margin_bottom(NAME_ROOM);
-        captions.set_margin_start(12);
-        captions.set_margin_end(12);
-        captions.set_can_target(false);
-        captions.set_visible(false);
         let root = gtk::Overlay::builder().child(&scroller).build();
-        root.add_overlay(&captions);
         Stage(Rc::new(Inner {
             root,
             grid,
             tiles: RefCell::default(),
-            captions,
         }))
     }
 
     pub fn root(&self) -> &gtk::Overlay {
         &self.0.root
-    }
-
-    /// Keeps the captions at the top while the self view is at the bottom, and the other way round.
-    pub fn keep_captions_clear_of(&self, self_view: &SelfView) {
-        self_view
-            .root
-            .bind_property("valign", &self.0.captions, "valign")
-            .transform_to(|_, align: gtk::Align| {
-                Some(if align == gtk::Align::End {
-                    gtk::Align::Start
-                } else {
-                    gtk::Align::End
-                })
-            })
-            .sync_create()
-            .build();
     }
 
     /// Everyone else on the call, and whether they are still being rung. Tiles of people who
@@ -327,10 +315,10 @@ impl Stage {
         }
     }
 
-    /// Whose cameras are on, by account.
-    pub fn set_cameras(&self, on: &[String]) {
+    /// Whose cameras are on, by account, and whether it is their screen that shows.
+    pub fn set_cameras(&self, on: &HashMap<String, bool>) {
         for tile in self.0.tiles.borrow().iter() {
-            tile.set_camera(on.contains(&tile.uuid));
+            tile.set_camera(on.get(&tile.uuid).copied());
         }
     }
 
@@ -354,32 +342,6 @@ impl Stage {
         if let Some(tile) = self.0.tiles.borrow().iter().find(|tile| tile.uuid == uuid) {
             tile.muted.set_visible(muted);
         }
-    }
-
-    pub fn set_captions(&self, lines: &[Caption]) {
-        while let Some(child) = self.0.captions.first_child() {
-            self.0.captions.remove(&child);
-        }
-        for line in lines {
-            let row = gtk::Box::new(gtk::Orientation::Vertical, 1);
-            let speaker = widgets::pixel(&line.speaker);
-            speaker.add_css_class("tiny");
-            speaker.add_css_class("speaker");
-            row.append(&speaker);
-            let text = gtk::Label::builder()
-                .label(&line.text)
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                // The end of a long line is what was said last.
-                .lines(2)
-                .ellipsize(gtk::pango::EllipsizeMode::Start)
-                .max_width_chars(64)
-                .build();
-            row.append(&text);
-            self.0.captions.append(&row);
-        }
-        self.0.captions.set_visible(!lines.is_empty());
     }
 }
 
