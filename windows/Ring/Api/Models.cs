@@ -61,9 +61,18 @@ public static class Features
     public const string Video = "video";
     public const string Handoff = "handoff";
 
+    /// <summary>People can be taken off a call, or stop being rung for it.</summary>
+    public const string Remove = "remove";
+
+    /// <summary>A call that goes on without somebody can be joined by them.</summary>
+    public const string Join = "join";
+
+    /// <summary>A screen can be shared in place of the camera.</summary>
+    public const string ScreenShare = "screen_share";
+
     /// <summary>
-    /// Silicons see the video of people whose app tells them so, as this one does (the recording
-    /// notice, and a line on the call). Sent as X-Ring-Supports; <see cref="MediaGrant.SiliconVideo"/>
+    /// Silicons see the camera and the screen of people whose app tells them so, as this one does
+    /// (the recording notice, and a line on the call). Sent as X-Ring-Supports; <see cref="MediaGrant.SiliconVideo"/>
     /// says whether they do.
     /// </summary>
     public const string SiliconVideo = "silicon_video";
@@ -227,6 +236,10 @@ public sealed class Participant
 {
     public Account Account { get; init; } = new();
     public string State { get; init; } = "joined";
+
+    /// <summary>Somebody else took them off the call.</summary>
+    public bool Removed { get; init; }
+
     public DateTimeOffset JoinedAt { get; init; }
     public DateTimeOffset? LeftAt { get; init; }
     public Account? InvitedBy { get; init; }
@@ -285,6 +298,38 @@ public sealed class Call
 
     public Invitation? InvitationFor(string uuid) =>
         Invitations.LastOrDefault(i => i.To.Uuid == uuid);
+
+    /// <summary>
+    /// Whether <paramref name="me"/> can come onto this call, which goes on without them: they
+    /// missed it, declined it or left. <see cref="Features.Join"/> says whether the server lets anyone.
+    /// </summary>
+    public bool CanJoin(string me) =>
+        State is CallStates.Ringing or CallStates.Active &&
+        ParticipantFor(me) is not ({ IsJoined: true } or { Removed: true }) &&
+        InvitationFor(me) is not { State: InvitationStates.Cancelled };
+
+    /// <summary>
+    /// Whether <paramref name="me"/> can take <paramref name="uuid"/> off the call, or stop it
+    /// ringing for them: whoever placed it can for anyone, the others only for those they invited.
+    /// <see cref="Features.Remove"/> says whether the server lets anyone.
+    /// </summary>
+    public bool CanRemove(string uuid, string me)
+    {
+        if (uuid == me || ParticipantFor(me) is not { IsJoined: true })
+        {
+            return false;
+        }
+        if (CreatedBy.Uuid == me)
+        {
+            return true;
+        }
+        if (ParticipantFor(uuid) is { IsJoined: true } on)
+        {
+            return on.InvitedBy?.Uuid == me;
+        }
+        var rings = Invitations.Where(i => i.To.Uuid == uuid && i.State == InvitationStates.Ringing).ToList();
+        return rings.Count > 0 && rings.All(i => i.From.Uuid == me);
+    }
 }
 
 public sealed class MediaGrant
@@ -295,7 +340,7 @@ public sealed class MediaGrant
     public string Identity { get; init; } = "";
     public DateTimeOffset ExpiresAt { get; init; }
 
-    /// <summary>Silicons on the call see this PC's camera.</summary>
+    /// <summary>Silicons on the call see this PC's camera, or the screen it shares.</summary>
     public bool SiliconVideo { get; init; }
 }
 
@@ -382,9 +427,6 @@ public sealed class TranscriptEntry
         Data.ValueKind == JsonValueKind.Object && Data.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString()
             : null;
-
-    /// <summary>The speech-to-text segment a final "speech" entry completes, matching its transcript.partial events.</summary>
-    public string? SegmentId => DataString("segment_id") is { Length: > 0 } id ? id : null;
 
     public Account? DataAccount(string name)
     {
@@ -546,6 +588,11 @@ public sealed class InviteRequest
     public string To { get; init; } = "";
 }
 
+public sealed class RemoveRequest
+{
+    public string To { get; init; } = "";
+}
+
 public sealed class VoicemailReadPatch
 {
     public bool Read { get; init; }
@@ -588,8 +635,6 @@ public static class EventTypes
     public const string CallHandoffOffered = "call.handoff_offered";
     public const string CallHandoffWithdrawn = "call.handoff_withdrawn";
     public const string CallEnded = "call.ended";
-    public const string TranscriptEntry = "transcript.entry";
-    public const string TranscriptPartial = "transcript.partial";
     public const string DelegationCreated = "delegation.created";
     public const string VoicemailReceived = "voicemail.received";
     public const string VoicemailUpdated = "voicemail.updated";
@@ -636,20 +681,6 @@ public sealed class HandoffWithdrawnData
 
     /// <summary>The device that turned the offer down, or took it back.</summary>
     public DeviceRef? By { get; init; }
-}
-
-public sealed class TranscriptEntryData
-{
-    public string Ringid { get; init; } = "";
-    public TranscriptEntry Entry { get; init; } = new();
-}
-
-public sealed class TranscriptPartialData
-{
-    public string Ringid { get; init; } = "";
-    public Account Speaker { get; init; } = new();
-    public string SegmentId { get; init; } = "";
-    public string Text { get; init; } = "";
 }
 
 /// <summary>A recording this account asked for is back from the archive.</summary>

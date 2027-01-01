@@ -92,6 +92,8 @@ The user's call, each time. Check that no call is in progress first.
 
 App Store Connect needs one to ten screenshots per size, from real app screens with no real people's names or photos. `screenshots/capture.sh` captures them from Ring's Debug-only demo mode (`-RingDemo`), which fills the app with made-up people and calls and needs no server or sign-in. They are in `screenshots/` at accepted sizes: iPhone 6.9" 1320 × 2868 in `iphone-6.9/`, iPad 13" 2064 × 2752 in `ipad-13/`.
 
+**Retake them before the version with Share screen goes in:** 01 and 06 still show the transcript during a call, which that version doesn't, and the controls changed.
+
 Who: the user looks through them before upload; Claude uploads them through the API, or the user drags them in. An app preview video is optional and not planned.
 
 ## After approval

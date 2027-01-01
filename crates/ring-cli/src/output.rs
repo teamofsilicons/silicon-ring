@@ -221,6 +221,9 @@ fn participant(p: &Participant) -> String {
         (ParticipantState::Left, None) => row.push_str(", left"),
         (ParticipantState::Joined, None) => {}
     }
+    if p.removed {
+        row.push_str(" (removed)");
+    }
     if let Some(rep) = &p.representative {
         let status = match rep.status {
             ring_proto::RepresentativeStatus::Starting => "starting",
@@ -287,7 +290,10 @@ pub fn entry(e: &TranscriptEntry) -> String {
             format!("· answered by {actor}{}", after.unwrap_or_default())
         }
         EntryKind::Joined => format!("· {actor} joined"),
-        EntryKind::Left => format!("· {actor} left"),
+        EntryKind::Left => match e.removed_by() {
+            Some(by) => format!("· {actor} was removed by {}", by.id),
+            None => format!("· {actor} left"),
+        },
         EntryKind::Invited => {
             let invitee = e
                 .data

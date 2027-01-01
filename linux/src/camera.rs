@@ -201,6 +201,12 @@ pub fn initialized() -> bool {
     })
 }
 
+/// A number of its own for every camera and screen that comes on.
+pub fn next_serial() -> u64 {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    SERIAL.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Debug builds only: `RING_TEST_CAMERA` stands in for the camera. `none` and `denied` fail that
 /// way, `jpeg` is a camera that only gives JPEG pictures, and anything else is a `videotestsrc`
 /// pattern (`smpte`, `ball`, …).
@@ -669,7 +675,6 @@ fn start(
         self_view.upcast(),
     ];
 
-    static SERIAL: AtomicU64 = AtomicU64::new(0);
     let pipeline = gst::Pipeline::new();
     // From here on dropping it closes the camera again.
     let on = Camera {
@@ -679,7 +684,7 @@ fn start(
         size: (0, 0),
         name,
         names,
-        serial: SERIAL.fetch_add(1, Ordering::Relaxed),
+        serial: next_serial(),
     };
     let built = |err: gst::glib::BoolError| {
         tracing::warn!("building the camera pipeline failed: {err}");

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Two people, one behind the other, as filled shapes. -->
+  <path fill="#2e3436" d="M6 2.5a2.75 2.75 0 1 1 0 5.5 2.75 2.75 0 0 1 0-5.5Z"/>
+  <path fill="#2e3436" d="M1 13.5v-.75C1 10.5 3.24 9 6 9s5 1.5 5 3.75v.75Z"/>
+  <path fill="#2e3436" d="M10.25 2.8a2.5 2.5 0 1 1-.6 4.86A4.1 4.1 0 0 0 10.25 5.25a4.1 4.1 0 0 0-.45-1.9Z"/>
+  <path fill="#2e3436" d="M12.25 13.5v-.9c0-1.35-.62-2.5-1.6-3.35C13.1 9.15 15 10.5 15 12.7v.8Z"/>
+</svg>

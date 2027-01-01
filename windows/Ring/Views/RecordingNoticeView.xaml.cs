@@ -11,8 +11,8 @@ namespace Ring.Views;
 /// After sign-in, and before a call until this device agrees: Ring records and transcribes calls,
 /// and which providers process the audio. "Agree and continue" carries on with the call; "Not now"
 /// drops it. Over a call that connected before this device agreed (<see cref="RecordingNoticePlacement.CallScreen"/>),
-/// with its microphone muted, it covers the people and the transcript and leaves end and the audio
-/// devices below it usable; "Agree and continue" turns the microphone on and "Not now" ends the call.
+/// with its microphone muted, it covers the people and leaves end and the audio devices below it usable;
+/// "Agree and continue" turns the microphone on and "Not now" ends the call.
 /// </summary>
 public sealed partial class RecordingNoticeView : UserControl
 {
@@ -81,6 +81,7 @@ public sealed partial class RecordingNoticeView : UserControl
         RecordingNoticeAction.Place => "Doesn't place the call",
         RecordingNoticeAction.Answer => "Doesn't answer the call",
         RecordingNoticeAction.SwitchHere => "Leaves the call on your other device",
+        RecordingNoticeAction.Join => "Doesn't join the call",
         _ => Placement == RecordingNoticePlacement.CallScreen ? "Ends the call" : "Closes the notice",
     };
 

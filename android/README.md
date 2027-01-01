@@ -1,6 +1,6 @@
 # Ring for Android
 
-Last updated: 2026-12-29
+Last updated: 2027-01-01
 
 Kotlin + Jetpack Compose, one module (`:app`), `com.teamofsilicons.ring`, minSdk 26, target 36.
 Calls ring through FCM high-priority data messages and Jetpack Telecom (`core-telecom`), with a
@@ -8,6 +8,13 @@ Calls ring through FCM high-priority data messages and Jetpack Telecom (`core-te
 with Telecom owning audio routing. Calls can have video (VP8, 720p); the camera runs only while Ring
 is in front, and the service takes the `camera` type meanwhile. Ring sends no telemetry: only `firebase-messaging` is linked and
 every Firebase collection switch is off in the manifest.
+
+Share screen sends the whole screen or one app (the person chooses in the system's dialog, every
+time) at up to 1080p and 15 pictures a second, without its sound. It takes the place of the camera,
+goes on while Ring is in the background, and the service takes the `mediaProjection` type meanwhile,
+which Play Console wants declared under "Foreground service permissions". Share screen, Remove (in
+People) and Join (in Recents and a call's details) show only on a server whose `/v1/meta` lists
+`screen_share`, `remove` and `join`.
 
 ## Build
 
@@ -47,7 +54,7 @@ server, so changing it signs out.
 | Folder in `app/src/main/java/com/teamofsilicons/ring` | What it does |
 |---|---|
 | `data/` | the API client, the live connection, the saved session and settings |
-| `call/` | the call itself: Telecom, the foreground service, sound and camera |
+| `call/` | the call itself: Telecom, the foreground service, sound, the camera and the shared screen |
 | `push/` | wakes the app through FCM when a call comes in |
 | `auth/` | sign-in with Silicon Accounts in the browser |
 | `ui/` | the screens |

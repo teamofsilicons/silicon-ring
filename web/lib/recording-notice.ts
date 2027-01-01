@@ -6,7 +6,7 @@
  */
 
 /** Raise this when the notice's wording changes enough that people should agree again. */
-export const RECORDING_NOTICE_VERSION = 2;
+export const RECORDING_NOTICE_VERSION = 3;
 
 const ACCEPTED_KEY = 'ring.recordingNotice.version';
 /** The version last put to the person signed in here and answered with "Not now". */
@@ -71,6 +71,8 @@ export type RecordingNoticeAction =
   | { kind: 'place'; to: string }
   /** Answering this ring here. */
   | { kind: 'answer'; ringid: string; invitationId?: string }
+  /** Coming onto this call, which goes on without me. */
+  | { kind: 'join'; ringid: string }
   /** Moving this call here from another of the account's devices. */
   | { kind: 'switch'; ringid: string }
   /** Rejoin call: taking back a call this browser carried before the page reloaded. */

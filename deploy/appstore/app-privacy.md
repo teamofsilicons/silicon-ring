@@ -8,6 +8,8 @@ This round changes no answer: no new data type, no new third party, and nothing 
 
 **1.2.0 changes one answer: tick "Photos or Videos".** Silicons can see now. While a silicon is on a call and the user's camera is on, `ring-media` sends pictures from it (two a second) to OpenAI, whose API keeps data for up to 30 days to monitor for abuse. That is longer than serving the request takes, so it counts as collected: purpose App Functionality, linked to the user (OpenAI gets the names and ids of the people on the call), not used for tracking. `apple/Resources/PrivacyInfo.xcprivacy` declares the same. App Store Connect has no API for these answers: change them on its App Privacy page before 1.2.0 is submitted, and not while 1.1.0 is the version on the App Store, whose video never goes to OpenAI.
 
+**Sharing the screen changes no answer.** It is relayed live like a camera and never recorded. While a silicon is on the call, pictures from it go to OpenAI as the camera's do, which "Photos or Videos" has covered since 1.2.0.
+
 ## Short version
 
 | Question | Answer |

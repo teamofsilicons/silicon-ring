@@ -8,12 +8,14 @@ using Windows.Media.Core;
 
 namespace Ring.Views;
 
-/// <summary>Participants, outcome, decline reasons, the timeline with the transcript, and the recording.</summary>
+/// <summary>Participants, outcome, decline reasons, the timeline with what was said once the call is over, and the recording.</summary>
 public sealed partial class CallDetailsPage : Page
 {
     private string? _callTarget;
-    private Account? _target;
     private string? _ringid;
+    private Call? _call;
+    // The call was still on when the page last loaded.
+    private bool _isOpen;
 
     public CallDetailsPage()
     {
@@ -25,8 +27,10 @@ public sealed partial class CallDetailsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        Services.MetaChanged += UpdateVideoCall;
+        Services.MetaChanged += OnMetaChanged;
         Services.RecordingRestored += OnRecordingRestored;
+        Services.Calls.HistoryChanged += OnHistoryChanged;
+        Services.Calls.CallChanged += OnCallChanged;
         if (e.Parameter is string ringid)
         {
             _ringid = ringid;
@@ -37,8 +41,10 @@ public sealed partial class CallDetailsPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
-        Services.MetaChanged -= UpdateVideoCall;
+        Services.MetaChanged -= OnMetaChanged;
         Services.RecordingRestored -= OnRecordingRestored;
+        Services.Calls.HistoryChanged -= OnHistoryChanged;
+        Services.Calls.CallChanged -= OnCallChanged;
         RecordingPlayer.MediaPlayer?.Pause();
         RecordingPlayer.Source = null;
     }
@@ -48,6 +54,7 @@ public sealed partial class CallDetailsPage : Page
         try
         {
             var call = await Services.Api.GetCallAsync(ringid);
+            _isOpen = call.IsOpen;
             ShowCall(call);
             var transcript = await LoadTranscriptAsync(ringid);
             ShowTimeline(call, transcript);
@@ -78,6 +85,7 @@ public sealed partial class CallDetailsPage : Page
 
     private void ShowCall(Call call)
     {
+        _call = call;
         var me = Services.Me?.Uuid ?? "";
         var people = new List<PersonItem>();
         foreach (var account in new[] { call.CreatedBy }
@@ -94,11 +102,12 @@ public sealed partial class CallDetailsPage : Page
         PeopleList.ItemsSource = people;
         var target = people.FirstOrDefault()?.Account;
         _callTarget = target?.Id;
-        _target = target;
-        CallAgainButton.Visibility = _callTarget is null ? Visibility.Collapsed : Visibility.Visible;
-        UpdateVideoCall();
+        var canJoin = Services.Calls.CanJoin(call);
+        JoinButton.Visibility = Vis.Of(canJoin);
+        CallAgainButton.Visibility = Vis.Of(_callTarget is not null && !canJoin);
+        VideoCallButton.Visibility = Vis.Of(target is not null && !canJoin && Services.Calls.OffersVideo(target));
 
-        var item = new RecentCallItem(call, me);
+        var item = new RecentCallItem(call, me, canJoin);
         OutcomeText.Text = item.Meta;
         var waited = call.AnsweredAt is { } answered ? $" · ANSWERED AFTER {Format.Duration(answered - call.CreatedAt)}" : "";
         WhenText.Text = $"{call.CreatedAt.ToLocalTime():f}".ToUpperInvariant() + waited;
@@ -141,12 +150,14 @@ public sealed partial class CallDetailsPage : Page
                 EntryKinds.CallStarted => new TimelineItem(time, $"{who} STARTED THE CALL".Trim(), null, false),
                 EntryKinds.Answered => new TimelineItem(time, "ANSWERED", null, false),
                 EntryKinds.Joined => new TimelineItem(time, $"{who} JOINED", null, false),
-                EntryKinds.Left => new TimelineItem(time, $"{who} LEFT", null, false),
+                EntryKinds.Left => new TimelineItem(time, entry.DataAccount("removed_by") is { } by
+                    ? $"{who} WAS REMOVED BY {(by.Uuid == me ? "YOU" : Format.Pixel(by.Label))}"
+                    : $"{who} LEFT", null, false),
                 EntryKinds.Invited => new TimelineItem(time, $"{who} INVITED {Format.Pixel(entry.DataAccount("invitee")?.Label ?? "SOMEONE")}", null, false),
                 EntryKinds.Declined => new TimelineItem(time, $"{who} DECLINED", entry.DataString("reason"), false),
                 EntryKinds.Missed => new TimelineItem(time, $"{who} DIDN'T ANSWER", null, false),
                 EntryKinds.Busy => new TimelineItem(time, $"{who} WAS BUSY", null, false),
-                EntryKinds.Speech => new TimelineItem(time, who, entry.Text, true),
+                EntryKinds.Speech when !call.IsOpen => new TimelineItem(time, who, entry.Text, true),
                 EntryKinds.Voicemail => new TimelineItem(time, $"{who} LEFT A VOICEMAIL".Trim(), null, false),
                 EntryKinds.CallEnded => new TimelineItem(time, "CALL ENDED", null, false),
                 EntryKinds.Note => new TimelineItem(time, "NOTE", entry.Text, false),
@@ -158,7 +169,8 @@ public sealed partial class CallDetailsPage : Page
             }
         }
         TimelineList.ItemsSource = items;
-        TimelineEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        TimelineEmpty.Text = call.IsOpen ? "What was said is here once the call is over." : "Nothing was said on this call.";
+        TimelineEmpty.Visibility = call.IsOpen || items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task LoadRecordingAsync(Call call)
@@ -218,6 +230,15 @@ public sealed partial class CallDetailsPage : Page
         }
     }
 
+    /// <summary>The call this page showed while it was on may be over: then what was said is there to read.</summary>
+    private async void OnHistoryChanged()
+    {
+        if (_isOpen && _ringid is not null)
+        {
+            await LoadAsync(_ringid);
+        }
+    }
+
     private async void OnRecordingRestored(string ringid)
     {
         if (ringid == _ringid)
@@ -226,8 +247,31 @@ public sealed partial class CallDetailsPage : Page
         }
     }
 
-    private void UpdateVideoCall() =>
-        VideoCallButton.Visibility = _target is { } target && Services.Calls.OffersVideo(target) ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>Somebody came or went while the call is on, or it can be joined no longer.</summary>
+    private void OnCallChanged(Call call)
+    {
+        if (call.Ringid == _ringid && call.IsOpen)
+        {
+            ShowCall(call);
+        }
+    }
+
+    /// <summary>The server may offer video calls and joining now, or no longer.</summary>
+    private void OnMetaChanged()
+    {
+        if (_call is { } call)
+        {
+            ShowCall(call);
+        }
+    }
+
+    private async void OnJoinClick(object sender, RoutedEventArgs e)
+    {
+        if (_call is { } call)
+        {
+            await Services.Calls.JoinAsync(call);
+        }
+    }
 
     private async void OnCallAgainClick(object sender, RoutedEventArgs e)
     {

@@ -60,6 +60,8 @@ pub struct CallRow {
 pub struct ParticipantRow {
     pub account_uuid: String,
     pub state: ParticipantState,
+    /// Somebody on the call took them off it, and they have not been on it since.
+    pub removed: bool,
     pub joined_at: i64,
     pub left_at: Option<i64>,
     pub invited_by: Option<String>,
@@ -164,6 +166,28 @@ impl CallData {
         self.invitations.iter().filter(|i| !i.hidden)
     }
 
+    /// The newest invitation to `uuid` that it sees.
+    pub fn newest_invitation(&self, uuid: &str) -> Option<&InvitationRow> {
+        self.visible_invitations().rfind(|i| i.to_uuid == uuid)
+    }
+
+    /// Whether somebody who is not on the call may come in without being rung (again): their ring was
+    /// missed or declined, or they were on the call and left. Not when they were removed, or their
+    /// ring was taken back, and nobody has called them since.
+    pub fn may_come_in(&self, uuid: &str) -> bool {
+        let newest = self.newest_invitation(uuid);
+        let taken_back = |i: &InvitationRow| i.state == InvitationState::Cancelled;
+        match self.participant(uuid) {
+            Some(p) => {
+                match newest.filter(|i| p.left_at.is_some_and(|left| i.created_at >= left)) {
+                    Some(since) => !taken_back(since),
+                    None => !p.removed,
+                }
+            }
+            None => newest.is_some_and(|i| !taken_back(i)),
+        }
+    }
+
     /// True when `uuid` was ever on the call (and the call is still its own).
     pub fn joined_ever(&self, uuid: &str) -> bool {
         !self.departed.contains(uuid) && self.participant(uuid).is_some()
@@ -239,6 +263,7 @@ struct StoredParticipant {
     ringid: String,
     account_uuid: String,
     state: String,
+    removed: bool,
     joined_at: i64,
     left_at: Option<i64>,
     invited_by: Option<String>,
@@ -260,6 +285,7 @@ impl From<StoredParticipant> for ParticipantRow {
             } else {
                 ParticipantState::Left
             },
+            removed: r.removed && r.state != "joined",
             joined_at: r.joined_at,
             left_at: r.left_at,
             invited_by: r.invited_by,
@@ -343,7 +369,7 @@ pub async fn load_many(conn: &mut Conn, ringids: &[&str]) -> Result<Vec<CallData
     }
     let participants: Vec<StoredParticipant> = rows!(
         conn,
-        "SELECT ringid, account_uuid, state, joined_at, left_at, invited_by, device_id, media_identity, rep_status, rep_voice,
+        "SELECT ringid, account_uuid, state, removed, joined_at, left_at, invited_by, device_id, media_identity, rep_status, rep_voice,
            rep_context, rep_start, ting_seq FROM participants WHERE ringid = ANY($1) ORDER BY joined_at, account_uuid",
         ringids
     )?;
@@ -536,6 +562,7 @@ fn render_all(data: &CallData) -> Call {
         participants.push(Participant {
             account,
             state: p.state,
+            removed: p.removed,
             joined_at: time(p.joined_at),
             left_at: opt_time(p.left_at),
             invited_by: p.invited_by.as_deref().map(|u| data.account(u)),
@@ -797,4 +824,18 @@ pub async fn set_invitation_state(
         acted_device
     )?;
     Ok(changed == 1)
+}
+
+/// Somebody came onto the call after all, whom their newest invitation no longer rang for: it counts
+/// as accepted, so nobody's call log says they missed the call.
+pub async fn accept_late(conn: &mut Conn, invitation_id: &str, device_id: &str) -> Result<()> {
+    exec!(
+        conn,
+        "UPDATE invitations SET state = 'accepted', reason = NULL, answered_at = $2, acted_device_id = $3
+         WHERE invitation_id = $1 AND state IN ('missed', 'declined', 'busy')",
+        invitation_id,
+        crate::util::now_ms(),
+        device_id
+    )?;
+    Ok(())
 }

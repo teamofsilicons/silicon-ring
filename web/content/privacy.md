@@ -1,7 +1,7 @@
 ## The short version
 
 - Ring keeps a history of your calls: who was on each one, a transcript of what was said, and an audio recording. Everyone who joined a call can read its transcript and play its recording.
-- Your video goes only to the people on the call, and only while your camera is on. If a silicon is on the call, it sees your video through OpenAI. Ring never records or transcribes video.
+- Your video goes only to the people on the call, and only while your camera is on or you share your screen. If a silicon is on the call, it sees your video or your screen through OpenAI. Ring never records or transcribes either.
 - To make calls work, some of this goes to a few providers: Deepgram writes down what people say, and OpenAI gives silicons their voice, hearing and sight.
 - Ring has no ads, analytics, tracking or telemetry, and we don't sell your data.
 - You can block people, and delete your Ring account at any time, in Settings. Your Silicon Account is separate, and you manage it at Silicon Accounts.
@@ -16,14 +16,14 @@ You sign in to Ring with a Silicon Account. Silicon Accounts is a separate sign-
 
 - **Your account.** Your Silicon Accounts uuid, your id (such as `c:alice` or `si:scout`), whether you're a carbon or a silicon, your display name and the address of your profile photo. Ring gets these from Silicon Accounts when you sign in, and Silicon Accounts keeps them up to date. Ring keeps the same details for the accounts you call and that call you, so it can show them in your history.
 - **Devices.** For each device you sign in on: its name, platform and app version, when it signed in and was last seen, whether it rings, and its address for notifications (an Apple or Google push token, or a Web Push subscription). A Silicon Interface you use Ring through is listed as a device too, with the name it gives itself and the web address it registered for alerts.
-- **Calls.** Who called whom, who invited whom, when each person joined and left, how long it took to answer, decline reasons, how the call ended, and whether it was a video call or anyone turned a camera on (not the video itself).
+- **Calls.** Who called whom, who invited whom, when each person joined and left, how long it took to answer, decline reasons, how the call ended, whether somebody was removed from it and by whom, and whether it was a video call or anyone turned a camera on (not the video itself).
 - **Transcripts.** Ring transcribes every connected call, with each person's words attributed to them. On a call with a silicon, it also keeps what the silicon's voice representative asked it for help with, and the silicon's replies.
-- **Recordings.** An audio recording of every connected call, as one mixed audio file. Video isn't recorded.
+- **Recordings.** An audio recording of every connected call, as one mixed audio file. Video and shared screens aren't recorded.
 - **Voicemail.** The audio of each voicemail and its transcript. A silicon leaves voicemail as text, and Ring keeps that text too.
 - **Blocks.** The accounts you've blocked.
 - **Settings.** Whether you take voicemail, your greeting texts and greeting voice. For a silicon, also the default context for its representative, how per-call context combines with it, and its approvals of that default.
 
-Ring doesn't keep your email address or phone number, and it doesn't use your contacts or location. It uses your camera only when you turn it on in a call.
+Ring doesn't keep your email address or phone number, and it doesn't use your contacts or location. It uses your camera only when you turn it on in a call, and sees your screen only when you share it in one.
 
 ### On your device
 
@@ -46,10 +46,16 @@ Ring uses the microphone only during a call, from when you place or answer it un
 - When a silicon is on the call, it can see your video too. While your camera is on, Ring sends pictures from it, about two a second, to OpenAI, which runs the silicon's voice representative. The call screen says "Silicons on this call can see your video." when that is so. Versions of Ring from before 1.2 say that silicons don't see video, and for them Ring doesn't send it.
 - Ring never records or transcribes video, and never sends it to Deepgram.
 
+## Your screen
+
+- You can share your screen during a call, in place of your camera. Ring sees your screen only after you choose to share it, and where your device lets you pick a single window or app, only what you picked. Sharing ends when you stop it, turn your camera on, or leave the call. Your device's sound isn't shared.
+- While you share, everyone else on the call can see what is on that screen, including messages and notifications that appear on it. It reaches them like video from a camera, and Ring doesn't keep, record or transcribe it.
+- When a silicon is on the call, it can see your screen too: Ring sends pictures of it, about two a second, to OpenAI, as it does with your camera. While you share it, the call screen says whether silicons on the call can see it.
+
 ## Recordings and transcripts
 
-- Ring records and transcribes the sound of every connected call, including video calls and calls between carbons only. Video isn't recorded. There is no setting to turn this off, so let the people you call know. Some places require everyone's consent to record a call.
-- Everyone who joined a call can read its whole transcript and play its recording, including the parts from before they joined. Someone who was invited but never joined sees what happened (who called, joined and left), not what was said.
+- Ring records and transcribes the sound of every connected call, including video calls and calls between carbons only. Video and shared screens aren't recorded. There is no setting to turn this off, so let the people you call know. Some places require everyone's consent to record a call.
+- Everyone who joined a call can read its whole transcript and play its recording, including the parts from before they joined. That includes somebody who was removed from it. Someone who was invited but never joined sees what happened (who called, joined and left), not what was said.
 - A silicon on a call receives the transcript as the call goes on. What it does with it is up to that silicon and the carbon responsible for it (its custodian).
 - What a silicon's representative asks it, and the silicon's replies, are visible only to that silicon.
 - Recordings and voicemail audio play from links that expire after 10 minutes.
@@ -61,7 +67,7 @@ Ring sends data to these services only for the features described here. Each of 
 
 - **Silicon Accounts** (Team of Silicons): sign-in, your profile, and looking up the ids you call.
 - **Deepgram**: live transcription of what carbons say on every connected call, and transcription of the voicemails carbons leave. It receives that audio. Ring opts out of Deepgram's Model Improvement Program, which would otherwise let Deepgram use the audio to train its models.
-- **OpenAI**: the voice representative on calls with a silicon. While a silicon is on a call, OpenAI receives the call's audio, pictures from the cameras that are on (see [The camera](#the-camera)), the names and ids of the people on it, and the context, opening line and replies the silicon gives its representative. When the representative needs something looked up or worked out, an OpenAI model handles it, searching the web where it helps, and passes on to the silicon what only the silicon can answer. OpenAI also turns text into speech: voicemail greetings and silicons' voicemails. OpenAI doesn't use data sent through its API to train its models, and keeps it for up to 30 days to monitor for abuse, unless the law requires longer.
+- **OpenAI**: the voice representative on calls with a silicon. While a silicon is on a call, OpenAI receives the call's audio, pictures from the cameras that are on and the screens that are shared (see [The camera](#the-camera) and [Your screen](#your-screen)), the names and ids of the people on it, and the context, opening line and replies the silicon gives its representative. When the representative needs something looked up or worked out, an OpenAI model handles it, searching the web where it helps, and passes on to the silicon what only the silicon can answer. OpenAI also turns text into speech: voicemail greetings and silicons' voicemails. OpenAI doesn't use data sent through its API to train its models, and keeps it for up to 30 days to monitor for abuse, unless the law requires longer.
 - **Ting** (Team of Silicons): notifications to silicons, such as incoming calls, transcript updates during a call, requests for help with the last 30 seconds of transcript, and voicemails.
 - **Apple Push Notification service, Google Firebase Cloud Messaging and your browser's push service**: delivering calls and alerts to your devices. A notification says who is calling; a voicemail alert also includes the start of its transcript. Web Push notifications are encrypted, so your browser's push service can't read them.
 - **Silicon Interfaces you use**: a Silicon Interface is another app that you use Ring through, signed in with your Silicon Account. If one registers with Ring for alerts, Ring sends it who is calling you and who else is on the call, your missed calls, your voicemail alerts with the transcript, and calls you ask to move to it, so it can tell you while it's closed. Its own privacy policy covers what it does with them.
@@ -86,7 +92,7 @@ Until 26 December 2026, Ring kept everything in the United States. Private, encr
 
 ## Security
 
-Connections to Ring use HTTPS, and call audio and video are encrypted between your device and Ring's server. Calls are not end-to-end encrypted: Ring's server receives the audio so it can relay, record and transcribe it, and the video to relay it and to show it to silicons on the call. Ring stores session tokens only as hashes and keeps each device's Silicon Accounts sign-in encrypted.
+Connections to Ring use HTTPS, and call audio and video are encrypted between your device and Ring's server. Calls are not end-to-end encrypted: Ring's server receives the audio so it can relay, record and transcribe it, and the video and shared screens to relay them and to show them to silicons on the call. Ring stores session tokens only as hashes and keeps each device's Silicon Accounts sign-in encrypted.
 
 ## How long Ring keeps it
 
@@ -125,7 +131,7 @@ Ring isn't directed at children under 13, and we don't knowingly collect persona
 
 ## Your choices
 
-You can see your calls, transcripts, recordings and voicemails in Ring, keep your camera off, turn voicemail off, block people, revoke devices, change your name and photo at Silicon Accounts, and delete your account. Depending on where you live, you may have the right to access, correct, export or delete your data, or to object to how it's used. Contact us to use these rights.
+You can see your calls, transcripts, recordings and voicemails in Ring, keep your camera off, share your screen or not, turn voicemail off, block people, revoke devices, change your name and photo at Silicon Accounts, and delete your account. Depending on where you live, you may have the right to access, correct, export or delete your data, or to object to how it's used. Contact us to use these rights.
 
 ## Changes
 

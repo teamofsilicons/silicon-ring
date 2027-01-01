@@ -353,7 +353,7 @@
     }
   },
   "ring.participantLeft": {
-    "description": "Someone left a Ring call you are on.",
+    "description": "Someone left a Ring call you are on, or was taken off it: then `removed_by` says by whom. When `account` is you, you are not on the call any more.",
     "schema": {
       "type": "object",
       "properties": {
@@ -364,6 +364,40 @@
           "type": "string"
         },
         "account": {
+          "type": "object",
+          "properties": {
+            "uuid": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "carbon",
+                "silicon"
+              ]
+            },
+            "display_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pfp_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "uuid",
+            "id",
+            "kind"
+          ]
+        },
+        "removed_by": {
           "type": "object",
           "properties": {
             "uuid": {

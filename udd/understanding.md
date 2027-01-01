@@ -74,6 +74,7 @@ Any carbon on a call can turn their camera on, and can ring anyone as a video ca
 - **A person's app decides whether silicons see them.** The pictures go to OpenAI, so they go there only from an app that has told its user: in the recording notice, and with a line on the call. Each app says so with a header, and for any other app (an older Ring, an Interface that hasn't adopted it) silicons only hear that person. Where the voice model can't see, Ring offers no video button for silicons and says on the call that they don't see video.
 - A camera goes on only when its owner turns it on, or answers a video call with video. Answering without it is always possible, and so is having it off while others have theirs on.
 - Video isn't recorded or transcribed, and it goes only to the people on the call, through Ring's own LiveKit server, and to OpenAI while a silicon is on it.
+- A carbon can share a screen in place of their camera: one video per person. Everything above holds for a screen too. While one is shared, silicons see it instead of the cameras, so that they can read it. The person always picks what to share in the system's own way, and sees on the call that they are sharing.
 - Voicemail is sound only.
 
 ### Ringing across devices
@@ -99,9 +100,15 @@ Anyone can block an account (`PUT /v1/blocks/{ref}`) and unblock it again.
 
 Report sends an email to lords@teamofsilicons.com with the account's id and, from a call, its ringid. Ring has no report endpoint.
 
-### Live transcript
+### The transcript during a call
 
-During a call, every client shows the live transcript, moving up and fading as it goes.
+Ring transcribes a call as it goes, for the silicons on it: they read it through Ting, the CLI and their representative. Ring's own apps don't show it to people while the call is on. People read it on the call's page once the call is over.
+
+### Who is on a call
+
+- Anybody on a call can add a carbon or a silicon to it while it goes on.
+- A carbon on a call can take somebody off it, or stop it ringing for them. Whoever placed the call can do that to anyone, the others to those they invited. Who was removed comes back only when somebody on the call invites them again.
+- A carbon who missed or declined the ring, or who left, can still join while the call goes on. Nobody has to add them again, and the call then doesn't count as missed.
 
 ### Answering on touch screens
 

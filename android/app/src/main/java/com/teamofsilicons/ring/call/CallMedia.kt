@@ -1,6 +1,7 @@
 package com.teamofsilicons.ring.call
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -26,8 +27,10 @@ import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.VideoTrackPublishDefaults
+import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.LocalScreencastVideoTrack
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.Track
@@ -50,12 +53,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/** What someone else shows: their camera, or their [screen] while they share it. */
+data class Shown(val track: VideoTrack?, val screen: Boolean = false)
+
 /** This device's camera while it is on; [mirrored] for the front camera, on this screen only. */
 data class OwnCamera(val track: LocalVideoTrack, val mirrored: Boolean)
 
 /**
  * One device's audio and video in a call: a LiveKit room with a single published microphone track
- * and at most one camera, that subscribes to everyone else. Telecom owns audio routing, so LiveKit's own audio handler is off;
+ * and at most one picture (the camera or the screen), that subscribes to everyone else. Telecom owns audio routing, so LiveKit's own audio handler is off;
  * [ownAudioMode] covers devices where the call could not be registered with Telecom, and then
  * this class also switches routes itself ([routes], [route], [selectRoute]).
  */
@@ -74,15 +80,19 @@ class CallMedia(
     val speakers: StateFlow<Set<String>> = _speakers.asStateFlow()
 
     /**
-     * Everyone else whose camera is on, by LiveKit identity: it is published and not muted. The
-     * track is null until its video reaches this device.
+     * Everyone else whose camera is on or who shares a screen, by LiveKit identity: it is published
+     * and not muted. The track is null until its video reaches this device.
      */
-    private val _cameras = MutableStateFlow<Map<String, VideoTrack?>>(emptyMap())
-    val cameras: StateFlow<Map<String, VideoTrack?>> = _cameras.asStateFlow()
+    private val _cameras = MutableStateFlow<Map<String, Shown>>(emptyMap())
+    val cameras: StateFlow<Map<String, Shown>> = _cameras.asStateFlow()
 
     /** This device's own camera while it is on. */
     private val _ownCamera = MutableStateFlow<OwnCamera?>(null)
     val ownCamera: StateFlow<OwnCamera?> = _ownCamera.asStateFlow()
+
+    /** This device's screen is going out to the others. */
+    private val _sharing = MutableStateFlow(false)
+    val sharing: StateFlow<Boolean> = _sharing.asStateFlow()
 
     var identity: String? = null
         private set
@@ -110,6 +120,10 @@ class CallMedia(
     /** What [setCamera] was last asked for; one change runs at a time and the newest wins. */
     private var cameraOn = false
     private val cameraTurn = Mutex()
+    /** This device's screen while it is shared. Changes in [cameraTurn] too, for a person shows one picture. */
+    @Volatile
+    private var screen: LocalScreencastVideoTrack? = null
+    private var screenShape: ScreenShape? = null
     /** Follows which camera (front or back) the published track shows. */
     private var cameraFacing: Job? = null
     private var focus: AudioFocusRequest? = null
@@ -402,7 +416,7 @@ class CallMedia(
 
     /**
      * Turns this device's camera on or off in the room; false when it could not be turned on. The
-     * app needs camera access and has to be in front.
+     * app needs camera access and has to be in front. On, it takes the place of a shared screen.
      */
     suspend fun setCamera(on: Boolean): Boolean {
         cameraOn = on
@@ -411,7 +425,10 @@ class CallMedia(
             val want = cameraOn
             val ok = try {
                 // Closing a camera that is still opening waits for it: not on the main thread.
-                withContext(Dispatchers.Default) { room.localParticipant.setCameraEnabled(want) } || !want
+                withContext(Dispatchers.Default) {
+                    if (want) withdrawScreen()
+                    room.localParticipant.setCameraEnabled(want)
+                } || !want
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -437,6 +454,67 @@ class CallMedia(
         }
     }
 
+    /**
+     * Shares this device's screen, or the one app the person chose, in place of the camera; false
+     * when that did not work. [consent] is the system's answer, good for one time, and the call
+     * service has to say that it captures the screen by now. It ends with [stopSharing], with the
+     * call, or outside Ring: in the system's own controls, or when the phone is locked.
+     */
+    suspend fun share(consent: Intent): Boolean {
+        cameraOn = false
+        return cameraTurn.withLock {
+            val room = room ?: return@withLock false
+            val ok = try {
+                withContext(Dispatchers.Default) {
+                    withdrawScreen()
+                    room.localParticipant.setCameraEnabled(false)
+                    val track = room.localParticipant.createScreencastTrack(
+                        name = "screen",
+                        mediaProjectionPermissionResultData = consent,
+                        options = LocalVideoTrackOptions(isScreencast = true, captureParams = SharedScreen.capture(SharedScreen.size(context))),
+                        videoProcessor = ScreenPace(),
+                        onStop = { ended -> scope.launch { if (screen === ended) stopSharing() } },
+                    )
+                    screen = track
+                    track.startCapture()
+                    screenShape = ScreenShape(context, track).also { it.follow() }
+                    room.localParticipant.publishVideoTrack(track, VideoTrackPublishOptions(null, SharedScreen.publish))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not share the screen", e)
+                false
+            }
+            // The call may have ended meanwhile, and the screen with it.
+            if (!ok || screen == null || room !== this.room) {
+                withContext(Dispatchers.Default) { withdrawScreen() }
+                return@withLock false
+            }
+            refreshCameras(room)
+            _sharing.value = true
+            true
+        }
+    }
+
+    /** Takes the screen off the call. */
+    suspend fun stopSharing() {
+        cameraTurn.withLock { withContext(Dispatchers.Default) { withdrawScreen() } }
+    }
+
+    /** Lets go of the screen, in the room and with the system. */
+    private fun withdrawScreen() {
+        val track = screen ?: return
+        screen = null
+        _sharing.value = false
+        screenShape?.stop()
+        screenShape = null
+        runCatching { room?.localParticipant?.unpublishTrack(track) }.onFailure { Log.w(TAG, "Could not withdraw the screen", it) }
+        // Unpublishing does not reach a track that is not published yet, and keeps what it holds.
+        runCatching { track.stop() }
+        runCatching { track.dispose() }
+    }
+
     /** Prepares [view] to draw this room's video; false when the room is gone. */
     fun prepare(view: TextureViewRenderer): Boolean {
         val room = room ?: return false
@@ -447,8 +525,10 @@ class CallMedia(
     private fun refreshCameras(room: Room) {
         _cameras.value = buildMap {
             room.remoteParticipants.forEach { (identity, participant) ->
-                val camera = participant.getTrackPublication(Track.Source.CAMERA) ?: return@forEach
-                if (!camera.muted) put(identity.value, camera.track as? VideoTrack)
+                // The screen of somebody who has their camera on too.
+                listOf(Track.Source.SCREEN_SHARE, Track.Source.CAMERA)
+                    .firstNotNullOfOrNull { source -> participant.getTrackPublication(source)?.takeIf { !it.muted } }
+                    ?.let { put(identity.value, Shown(it.track as? VideoTrack, screen = it.source == Track.Source.SCREEN_SHARE)) }
             }
         }
         val camera = room.localParticipant.getTrackPublication(Track.Source.CAMERA)?.takeIf { !it.muted }
@@ -489,6 +569,7 @@ class CallMedia(
         preroll = null
         events?.cancel()
         events = null
+        withdrawScreen()
         room?.let {
             runCatching { it.disconnect() }
             runCatching { it.release() }

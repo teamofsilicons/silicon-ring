@@ -2,10 +2,10 @@ import AppKit
 import SwiftUI
 
 /// The call, small and always on top while Ring's window is not in front, as WhatsApp, Signal and
-/// FaceTime do: who is on it (and who is speaking), the timer, the latest transcript line, Mute and
-/// Hang Up. Drag it anywhere; it remembers where. Clicking it brings the full call back.
+/// FaceTime do: who is on it (and who is speaking), the timer, Mute and Hang Up. Drag it anywhere; it
+/// remembers where. Clicking it brings the full call back.
 final class CallHUDPanel: NSPanel {
-    static let size = NSSize(width: 320, height: 112)
+    static let size = NSSize(width: 320, height: 60)
     private static let originKey = "ring.callHUD.origin"
 
     @MainActor
@@ -94,60 +94,60 @@ struct CallHUDView: View {
         let people = session.others
         let first = people.first ?? session.counterpart
         let speaking = session.speakingUUIDs
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                ZStack {
-                    AvatarView(account: first, size: 36)
-                    SpeakingPulse(active: speaking.contains(first.uuid), color: Color(nsColor: .systemGreen))
-                        .frame(width: 36, height: 36)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(people.count > 1 ? "\(first.label) +\(people.count - 1)" : first.label)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        if session.phase == .active {
-                            CallTimer(since: session.answeredAt)
-                        } else {
-                            Text(session.statusText)
-                                .foregroundStyle(session.phase == .voicemail ? Color.accentColor : .secondary)
-                        }
-                        if session.muted {
-                            Text("Muted").foregroundStyle(Color(nsColor: .systemRed))
-                        } else if speaking.contains(session.myUUID) {
-                            Text("Speaking")
-                        }
-                    }
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                HUDButton(
-                    symbol: session.muted ? "mic.slash.fill" : "mic.fill",
-                    label: session.muted ? "Unmute" : "Mute",
-                    fill: session.muted ? Color.primary.opacity(0.85) : Color.primary.opacity(0.12),
-                    tint: session.muted ? Color(nsColor: .windowBackgroundColor) : .primary,
-                    action: model.toggleMute)
-                if session.cameraOn {
-                    // On again from the call itself, where the picture can be seen.
-                    HUDButton(
-                        symbol: "video.fill", label: "Turn camera off",
-                        fill: Color.primary.opacity(0.85), tint: Color(nsColor: .windowBackgroundColor),
-                        action: { model.setCamera(false) })
-                }
-                HUDButton(
-                    symbol: "phone.down.fill", label: "End call",
-                    fill: Color(nsColor: .systemRed), tint: .white,
-                    action: model.hangUp)
+        return HStack(spacing: 10) {
+            ZStack {
+                AvatarView(account: first, size: 36)
+                SpeakingPulse(active: speaking.contains(first.uuid), color: Color(nsColor: .systemGreen))
+                    .frame(width: 36, height: 36)
             }
-            Text(caption(session))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(people.count > 1 ? "\(first.label) +\(people.count - 1)" : first.label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if session.phase == .active, session.mediaState != .connected {
+                        Text("Connecting…")
+                    } else if session.phase == .active {
+                        CallTimer(since: session.answeredAt)
+                    } else {
+                        Text(session.statusText)
+                            .foregroundStyle(session.phase == .voicemail ? Color.accentColor : .secondary)
+                    }
+                    if session.muted {
+                        Text("Muted").foregroundStyle(Color(nsColor: .systemRed))
+                    } else if speaking.contains(session.myUUID) {
+                        Text("Speaking")
+                    }
+                }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .topLeading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HUDButton(
+                symbol: session.muted ? "mic.slash.fill" : "mic.fill",
+                label: session.muted ? "Unmute" : "Mute",
+                fill: session.muted ? Color.primary.opacity(0.85) : Color.primary.opacity(0.12),
+                tint: session.muted ? Color(nsColor: .windowBackgroundColor) : .primary,
+                action: model.toggleMute)
+            if session.isSharing {
+                HUDButton(
+                    symbol: "rectangle.on.rectangle", label: "Stop sharing your screen",
+                    fill: Color.primary.opacity(0.85), tint: Color(nsColor: .windowBackgroundColor),
+                    action: model.toggleSharing)
+            } else if session.cameraOn {
+                // On again from the call itself, where the picture can be seen.
+                HUDButton(
+                    symbol: "video.fill", label: "Turn camera off",
+                    fill: Color.primary.opacity(0.85), tint: Color(nsColor: .windowBackgroundColor),
+                    action: { model.setCamera(false) })
+            }
+            HUDButton(
+                symbol: "phone.down.fill", label: "End call",
+                fill: Color(nsColor: .systemRed), tint: .white,
+                action: model.hangUp)
         }
         .padding(12)
-        .frame(width: CallHUDPanel.size.width, height: CallHUDPanel.size.height, alignment: .top)
+        .frame(width: CallHUDPanel.size.width, height: CallHUDPanel.size.height)
         .background { BannerBackground(radius: 20) }
         .contentShape(.rect(cornerRadius: 20))
         .onTapGesture(perform: openCall)
@@ -156,15 +156,6 @@ struct CallHUDView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Call with \(first.label)")
         .accessibilityAction(named: "Show call in Ring", openCall)
-    }
-
-    /// The latest thing said, as in the call screen's live transcript.
-    private func caption(_ session: CallSession) -> String {
-        guard let line = session.visibleLines.last(where: { $0.style != .event }) else {
-            return session.mediaState == .connected ? "Live transcript appears here." : "Connecting…"
-        }
-        let who = line.speaker.map { $0.uuid == session.myUUID ? "You" : $0.label } ?? "Someone"
-        return "\(who): \(line.text)"
     }
 
     /// Drags the panel with the pointer. Where the drag started inside the card stays under the

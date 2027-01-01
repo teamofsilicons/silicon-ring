@@ -57,6 +57,13 @@
                                     <TextBlock Text="Video call" />
                                 </StackPanel>
                             </Button>
+                            <!-- The call goes on without you. -->
+                            <Button x:Name="JoinButton" Click="OnJoinClick" Style="{StaticResource RingPrimaryButtonStyle}" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon FontSize="14" Glyph="&#xE717;" />
+                                    <TextBlock Text="Join" />
+                                </StackPanel>
+                            </Button>
                             <Button x:Name="CallAgainButton" Click="OnCallAgainClick" Style="{StaticResource RingPrimaryButtonStyle}">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon FontSize="14" Glyph="&#xE717;" />
@@ -118,7 +125,7 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                    <TextBlock x:Name="TimelineEmpty" Style="{StaticResource RingSecondaryTextStyle}" Text="Nothing was said on this call." Visibility="Collapsed" />
+                    <TextBlock x:Name="TimelineEmpty" Style="{StaticResource RingSecondaryTextStyle}" Visibility="Collapsed" />
                 </StackPanel>
             </Border>
         </StackPanel>

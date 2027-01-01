@@ -59,7 +59,7 @@ pub async fn join(
     Ok((room, events))
 }
 
-/// Which cameras a server-side participant receives.
+/// Which cameras, and screens in place of them, a server-side participant receives.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Cameras {
     /// None: the recorder and voicemail only listen, and so does a representative that can't see.
@@ -78,7 +78,7 @@ impl Cameras {
     }
 }
 
-/// Whether this participant's app says that silicons see its camera. ring-server puts it in the
+/// Whether this participant's app says that silicons see its camera, or the screen it shares. ring-server puts it in the
 /// token, for the apps that ask for it; a participant can't change it.
 pub fn shares_camera(participant: &RemoteParticipant) -> bool {
     participant

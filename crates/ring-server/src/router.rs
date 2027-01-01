@@ -81,6 +81,8 @@ pub fn build(app: AppState) -> Router {
         .route("/v1/calls/{ringid}/decline", post(calls::decline))
         .route("/v1/calls/{ringid}/silence", post(calls::silence))
         .route("/v1/calls/{ringid}/leave", post(calls::leave))
+        .route("/v1/calls/{ringid}/remove", post(calls::remove))
+        .route("/v1/calls/{ringid}/join", post(calls::join))
         .route(
             "/v1/calls/{ringid}/invite",
             post(calls::invite).route_layer(idempotent()),

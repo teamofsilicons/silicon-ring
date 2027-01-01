@@ -84,6 +84,8 @@ export interface DeviceRef {
 export interface Participant {
   account: Account;
   state: 'joined' | 'left';
+  /** Somebody else took them off the call. Older servers leave it out. */
+  removed?: boolean;
   joined_at: string;
   left_at: string | null;
   invited_by: Account | null;

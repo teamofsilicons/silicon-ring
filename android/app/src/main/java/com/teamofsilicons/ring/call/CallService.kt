@@ -33,7 +33,7 @@ class CallService : Service() {
         val graph = ring
         val ui = graph.calls.primary.value
         if (ui != null) {
-            promote(CallNotifications.forCall(this, ui), wantsMic = ui.joined, wantsCamera = graph.calls.cameraInUse)
+            promote(CallNotifications.forCall(this, ui), wantsMic = ui.joined, wantsCamera = graph.calls.cameraInUse, wantsScreen = graph.calls.screenInUse)
             // Sticky: if the process dies mid-call, the system restarts this service (see below).
             return START_STICKY
         }
@@ -41,7 +41,7 @@ class CallService : Service() {
             // The system restarted this sticky service after Ring's process died with a call on
             // it. Stay in the foreground while the controller asks the server whether this device
             // still carries the call; it rejoins it, or the service stops when there is none.
-            promote(CallNotifications.resuming(this), wantsMic = false, wantsCamera = false)
+            promote(CallNotifications.resuming(this))
             graph.calls.resumeAfterRestart()
             return START_STICKY
         }
@@ -64,13 +64,15 @@ class CallService : Service() {
         super.onDestroy()
     }
 
-    private fun promote(notification: Notification, wantsMic: Boolean, wantsCamera: Boolean) {
+    private fun promote(notification: Notification, wantsMic: Boolean = false, wantsCamera: Boolean = false, wantsScreen: Boolean = false) {
         val phone = phoneCallType()
         val mic = if (Build.VERSION.SDK_INT >= 30 && wantsMic && granted(Manifest.permission.RECORD_AUDIO)) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         val camera = if (Build.VERSION.SDK_INT >= 30 && wantsCamera && granted(Manifest.permission.CAMERA)) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
-        // The microphone and camera types need the app in the foreground. The call goes on without
-        // whichever is refused, the camera first; Telecom's phone-call type is enough for its audio.
-        for (types in listOf(phone or mic or camera, phone or mic, phone).distinct()) {
+        val screen = if (Build.VERSION.SDK_INT >= 29 && wantsScreen) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        // The microphone and camera types need the app in the foreground, and the screen type the
+        // person's consent. The call goes on without whichever is refused, the pictures first;
+        // Telecom's phone-call type is enough for its audio.
+        for (types in listOf(phone or mic or camera or screen, phone or mic, phone).distinct()) {
             try {
                 ServiceCompat.startForeground(this, CallNotifications.SERVICE_ID, notification, types)
                 return
@@ -96,7 +98,7 @@ class CallService : Service() {
         /** Starts the service, or updates its notification when something visible changed. */
         fun sync(context: Context, ui: CallUi?) {
             ui ?: return
-            val key = listOf(ui.ringid, ui.phase, ui.peer, ui.silenced, ui.muted, ui.answeredAt, ui.alreadyOn, ui.endedText, ui.video)
+            val key = listOf(ui.ringid, ui.phase, ui.peer, ui.silenced, ui.muted, ui.answeredAt, ui.alreadyOn, ui.endedText, ui.video, ui.sharing)
             if (key == lastKey) return
             lastKey = key
             // An incoming call's notification is posted directly as well as through startForeground:
@@ -124,13 +126,13 @@ class CallService : Service() {
 
         /**
          * Re-enters the foreground so the microphone type applies after answering, and the camera
-         * type while the camera is in use.
+         * and screen types while those are in use.
          */
         fun refresh(context: Context) {
             val running = instance ?: return
             val calls = running.ring.calls
             val ui = calls.primary.value ?: return
-            running.promote(CallNotifications.forCall(context, ui), wantsMic = ui.joined, wantsCamera = calls.cameraInUse)
+            running.promote(CallNotifications.forCall(context, ui), wantsMic = ui.joined, wantsCamera = calls.cameraInUse, wantsScreen = calls.screenInUse)
         }
 
         fun stop(context: Context) {

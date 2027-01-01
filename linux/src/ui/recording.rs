@@ -101,7 +101,7 @@ impl NoticeDialog {
         ));
         items.append(&item(
             "audio-speakers-symbolic",
-            "When a silicon is on the call, OpenAI produces its voice, hears the call and sees your video while your camera is on.",
+            "When a silicon is on the call, OpenAI produces its voice, hears the call, and sees your camera while it is on and your screen while you share it.",
         ));
         column.append(&items);
         column.append(&widgets::label(

@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Ring.Api;
 using Ring.Media;
@@ -26,6 +25,9 @@ public sealed class CallPeer : ObservableObject
     private bool _isRinging;
     private bool _isSpeaking;
     private VideoFeed? _feed;
+    private bool _isScreen;
+    private bool _isRemovable;
+    private bool _isLeaving;
 
     public CallPeer(Account account)
     {
@@ -43,6 +45,7 @@ public sealed class CallPeer : ObservableObject
             {
                 OnPropertyChanged(nameof(Name));
                 OnPropertyChanged(nameof(Handle));
+                OnPropertyChanged(nameof(RemoveName));
                 OnPropertyChanged(nameof(SiliconBadgeVisibility));
             }
         }
@@ -67,6 +70,8 @@ public sealed class CallPeer : ObservableObject
                 OnPropertyChanged(nameof(StatusText));
                 OnPropertyChanged(nameof(PeerOpacity));
                 OnPropertyChanged(nameof(RingingVisibility));
+                OnPropertyChanged(nameof(RemoveLabel));
+                OnPropertyChanged(nameof(RemoveName));
             }
         }
     }
@@ -87,7 +92,14 @@ public sealed class CallPeer : ObservableObject
 
     public Visibility SpeakingVisibility => _isSpeaking ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>This person's camera while it is on, otherwise null.</summary>
+    /// <summary>What shows of this person is their screen.</summary>
+    public bool IsScreen
+    {
+        get => _isScreen;
+        set => Set(ref _isScreen, value);
+    }
+
+    /// <summary>This person's camera while it is on, or the screen they share, otherwise null.</summary>
     public VideoFeed? Feed
     {
         get => _feed;
@@ -109,69 +121,42 @@ public sealed class CallPeer : ObservableObject
     public string StatusText => _isRinging ? "RINGING" : Format.Pixel(_account.Id);
 
     public double PeerOpacity => _isRinging ? 0.55 : 1.0;
-}
 
-/// <summary>One line of the live transcript.</summary>
-public sealed class TranscriptLine : ObservableObject
-{
-    private string _text;
-    private bool _isInterim;
-    private double _opacity = 1;
+    // ---- taking them off the call -------------------------------------------------------------------
 
-    public TranscriptLine(string key, string speaker, string text, bool isInterim, bool isSystem, string? speakerUuid)
+    /// <summary>This person may take them off the call, or stop it ringing for them.</summary>
+    public bool IsRemovable
     {
-        Key = key;
-        Speaker = speaker;
-        _text = text;
-        _isInterim = isInterim;
-        IsSystem = isSystem;
-        SpeakerUuid = speakerUuid;
-    }
-
-    public string Key { get; }
-
-    /// <summary>The entry's seq on a final line, which keeps those lines in order; 0 on interim speech.</summary>
-    public long Seq { get; init; }
-
-    public string Speaker { get; }
-
-    public string? SpeakerUuid { get; }
-
-    public bool IsSystem { get; }
-
-    public string Text
-    {
-        get => _text;
-        set => Set(ref _text, value);
-    }
-
-    public bool IsInterim
-    {
-        get => _isInterim;
+        get => _isRemovable;
         set
         {
-            if (Set(ref _isInterim, value))
+            if (Set(ref _isRemovable, value))
             {
-                OnPropertyChanged(nameof(TextOpacity));
+                OnPropertyChanged(nameof(RemoveVisibility));
             }
         }
     }
 
-    /// <summary>Interim speech is muted until the final text arrives.</summary>
-    public double TextOpacity => _isInterim ? 0.55 : 1.0;
+    public Visibility RemoveVisibility => Vis.Of(_isRemovable);
 
-    public Visibility SpeakerVisibility => IsSystem ? Visibility.Collapsed : Visibility.Visible;
-
-    public Visibility TextVisibility => IsSystem ? Visibility.Collapsed : Visibility.Visible;
-
-    public Visibility SystemVisibility => IsSystem ? Visibility.Visible : Visibility.Collapsed;
-
-    /// <summary>Older lines fade as they move up.</summary>
-    public double Opacity
+    /// <summary>They are being taken off right now.</summary>
+    public bool IsLeaving
     {
-        get => _opacity;
-        set => Set(ref _opacity, value);
+        get => _isLeaving;
+        set
+        {
+            if (Set(ref _isLeaving, value))
+            {
+                OnPropertyChanged(nameof(CanRemove));
+            }
+        }
     }
+
+    public bool CanRemove => !_isLeaving;
+
+    public string RemoveLabel => _isRinging ? "Stop" : "Remove";
+
+    public string RemoveName => _isRinging ? $"Stop ringing {Name}" : $"Remove {Name} from the call";
 }
 
 /// <summary>The call this device carries: outgoing, in progress, or leaving a voicemail.</summary>
@@ -190,7 +175,9 @@ public sealed class ActiveCall : ObservableObject
     private bool _isCameraWanted;
     private bool _isCameraOn;
     private CameraProblem _cameraProblem;
-    private bool _isReading;
+    private bool _offersSharing;
+    private bool _isSharing;
+    private bool _isChoosingScreen;
     private bool _canMove;
     private string? _asking;
 
@@ -200,7 +187,6 @@ public sealed class ActiveCall : ObservableObject
         IsOutgoing = isOutgoing;
         Primary = new CallPeer(primary);
         _phase = isOutgoing ? CallPhase.Calling : CallPhase.Active;
-        Transcript.CollectionChanged += OnTranscriptChanged;
     }
 
     public string Ringid => _call.Ringid;
@@ -217,16 +203,6 @@ public sealed class ActiveCall : ObservableObject
     public CallPeer Primary { get; }
 
     public ObservableCollection<CallPeer> Peers { get; } = [];
-
-    public ObservableCollection<TranscriptLine> Transcript { get; } = [];
-
-    public HashSet<long> SeenSeqs { get; } = [];
-
-    /// <summary>The stored transcript was asked for once; live entries cover the rest.</summary>
-    public bool TranscriptRequested { get; set; }
-
-    /// <summary>Speech segments whose final entry has landed, so a late interim cannot bring them back.</summary>
-    public HashSet<string> FinishedSegments { get; } = [];
 
     public int RejoinAttempts { get; set; }
 
@@ -308,6 +284,7 @@ public sealed class ActiveCall : ObservableObject
             {
                 OnPropertyChanged(nameof(CanToggleMute));
                 OnPropertyChanged(nameof(CanToggleCamera));
+                OnPropertyChanged(nameof(CanToggleSharing));
                 OnPropertyChanged(nameof(CameraOnVisibility));
                 OnPropertyChanged(nameof(CameraOffVisibility));
             }
@@ -416,52 +393,83 @@ public sealed class ActiveCall : ObservableObject
 
     public Visibility CameraSettingsVisibility => _cameraProblem == CameraProblem.Denied ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>Any camera is on: the video takes the place of the avatars, and the transcript shrinks.</summary>
-    public bool HasVideo => _phase == CallPhase.Active && (_isCameraOn || Peers.Any(p => p.Feed is not null));
+    // ---- this PC's screen ---------------------------------------------------------------------------
 
-    /// <summary>Something moves on screen, your own camera before the call is answered included.</summary>
-    public bool ShowsVideo => HasVideo || HeroSelf is not null;
-
-    /// <summary>The transcript is open in full beside the video.</summary>
-    public bool IsReading
+    /// <summary>The Share button shows: someone on the call can see a screen, and this Windows can capture one.</summary>
+    public bool OffersSharing
     {
-        get => _isReading;
+        get => _offersSharing;
         set
         {
-            if (Set(ref _isReading, value))
+            if (Set(ref _offersSharing, value))
             {
+                OnPropertyChanged(nameof(ShareVisibility));
+            }
+        }
+    }
+
+    public Visibility ShareVisibility => Vis.Of(_offersSharing);
+
+    /// <summary>The person shares their screen, in place of their camera.</summary>
+    public bool IsSharing
+    {
+        get => _isSharing;
+        set
+        {
+            if (Set(ref _isSharing, value))
+            {
+                OnPropertyChanged(nameof(SharingVisibility));
+                OnPropertyChanged(nameof(NotSharingVisibility));
                 RaiseVideoChanged();
             }
         }
     }
 
+    public Visibility SharingVisibility => Vis.Of(_isSharing);
+
+    public Visibility NotSharingVisibility => Vis.Of(!_isSharing);
+
+    /// <summary>Windows asks the person what to share.</summary>
+    public bool IsChoosingScreen
+    {
+        get => _isChoosingScreen;
+        set
+        {
+            if (Set(ref _isChoosingScreen, value))
+            {
+                OnPropertyChanged(nameof(CanToggleSharing));
+            }
+        }
+    }
+
+    public bool CanToggleSharing => !_waitsForNotice && !_isChoosingScreen;
+
+    // ---- what shows ---------------------------------------------------------------------------------
+
+    /// <summary>A camera is on or a screen is shared with this person: the video takes the place of the avatars.</summary>
+    public bool HasVideo => _phase == CallPhase.Active && (_isCameraOn || Peers.Any(p => p.Feed is not null));
+
+    /// <summary>
+    /// Something moves on screen, your own camera before the call is answered included; or the
+    /// others look at this PC's screen.
+    /// </summary>
+    public bool ShowsVideo => HasVideo || _isSharing || HeroSelf is not null;
+
     public Visibility StageVisibility => HasVideo ? Visibility.Visible : Visibility.Collapsed;
-
-    /// <summary>The space the video takes, and the transcript beside it when that is open in full.</summary>
-    public GridLength StageWidth => new(HasVideo ? 1 : 0, GridUnitType.Star);
-
-    public GridLength TranscriptWidth =>
-        !HasVideo ? new(1, GridUnitType.Star) : _isReading ? new(340) : new(0);
-
-    public Thickness StageMargin => new(0, 16, _isReading ? 16 : 0, 0);
 
     public Visibility RosterVisibility => HasVideo ? Visibility.Collapsed : Visibility.Visible;
 
-    public Visibility TranscriptVisibility => !HasVideo || _isReading ? Visibility.Visible : Visibility.Collapsed;
-
-    public Visibility CaptionsVisibility => HasVideo && !_isReading && Captions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-
-    public string ReadLabel => _isReading ? "Hide transcript" : "Transcript";
-
-    /// <summary>Silicons on the call see this PC's camera.</summary>
+    /// <summary>Silicons on the call see this PC's camera or screen.</summary>
     public bool SiliconsSee { get; set; }
 
     /// <summary>What a silicon on a call with video sees of it.</summary>
     public string SiliconNote =>
-        SiliconsSee ? "Silicons on this call can see your video." : "Silicons hear this call but don't see video.";
+        !SiliconsSee ? "Silicons hear this call but don't see video."
+        : _isSharing ? "Silicons on this call can see your screen."
+        : "Silicons on this call can see your video.";
 
     public Visibility SiliconNoteVisibility =>
-        HasVideo && Peers.Any(p => p.Account.IsSilicon && !p.IsRinging) ? Visibility.Visible : Visibility.Collapsed;
+        Vis.Of((HasVideo || _isSharing) && Peers.Any(p => p.Account.IsSilicon && !p.IsRinging));
 
     public Visibility WaitingVisibility => HasVideo && Peers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -475,22 +483,13 @@ public sealed class ActiveCall : ObservableObject
 
     public Visibility HeroSelfVisibility => HeroSelf is null ? Visibility.Collapsed : Visibility.Visible;
 
-    /// <summary>The last two spoken lines, over the bottom of the video.</summary>
-    public ObservableCollection<TranscriptLine> Captions { get; } = [];
-
-    /// <summary>A camera went on or off, or someone came or went.</summary>
+    /// <summary>A camera or a screen went on or off, or someone came or went.</summary>
     public void RaiseVideoChanged()
     {
         OnPropertyChanged(nameof(HasVideo));
         OnPropertyChanged(nameof(ShowsVideo));
         OnPropertyChanged(nameof(StageVisibility));
-        OnPropertyChanged(nameof(StageWidth));
-        OnPropertyChanged(nameof(TranscriptWidth));
-        OnPropertyChanged(nameof(StageMargin));
         OnPropertyChanged(nameof(RosterVisibility));
-        OnPropertyChanged(nameof(TranscriptVisibility));
-        OnPropertyChanged(nameof(CaptionsVisibility));
-        OnPropertyChanged(nameof(ReadLabel));
         OnPropertyChanged(nameof(SiliconNote));
         OnPropertyChanged(nameof(SiliconNoteVisibility));
         OnPropertyChanged(nameof(WaitingVisibility));
@@ -498,38 +497,6 @@ public sealed class ActiveCall : ObservableObject
         OnPropertyChanged(nameof(StageSelfVisibility));
         OnPropertyChanged(nameof(HeroSelf));
         OnPropertyChanged(nameof(HeroSelfVisibility));
-    }
-
-    private void OnTranscriptChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        var last = Transcript.Where(l => !l.IsSystem).TakeLast(2).ToList();
-        if (last.SequenceEqual(Captions))
-        {
-            return;
-        }
-        var had = Captions.Count > 0;
-        for (var i = Captions.Count - 1; i >= 0; i--)
-        {
-            if (!last.Contains(Captions[i]))
-            {
-                Captions.RemoveAt(i);
-            }
-        }
-        for (var i = 0; i < last.Count; i++)
-        {
-            if (i >= Captions.Count || !ReferenceEquals(Captions[i], last[i]))
-            {
-                Captions.Insert(i, last[i]);
-            }
-        }
-        while (Captions.Count > last.Count)
-        {
-            Captions.RemoveAt(Captions.Count - 1);
-        }
-        if (had != Captions.Count > 0)
-        {
-            OnPropertyChanged(nameof(CaptionsVisibility));
-        }
     }
 
     // ---- moving to another device -------------------------------------------------------------------
@@ -582,7 +549,7 @@ public sealed class ActiveCall : ObservableObject
     /// <summary>The big centred avatar while calling, ringing, in voicemail and at the end.</summary>
     public Visibility HeroVisibility => _phase == CallPhase.Active ? Visibility.Collapsed : Visibility.Visible;
 
-    /// <summary>Participants strip and transcript once the call is answered.</summary>
+    /// <summary>The people on the call, or their video, once it is answered.</summary>
     public Visibility ConversationVisibility => _phase == CallPhase.Active ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility DoneVisibility => _phase == CallPhase.Voicemail ? Visibility.Visible : Visibility.Collapsed;

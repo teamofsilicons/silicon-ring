@@ -261,13 +261,6 @@
                 <Setter Property="CornerRadius" Value="8" />
                 <Setter Property="Margin" Value="4,1" />
             </Style>
-
-            <Style x:Key="RingTranscriptItemStyle" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                <Setter Property="Padding" Value="0,6" />
-                <Setter Property="MinHeight" Value="0" />
-                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                <Setter Property="IsHitTestVisible" Value="False" />
-            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.SystemClock
 import android.telecom.DisconnectCause
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -17,7 +16,6 @@ import com.teamofsilicons.ring.data.Call
 import com.teamofsilicons.ring.data.CallState
 import com.teamofsilicons.ring.data.Device
 import com.teamofsilicons.ring.data.DeviceRef
-import com.teamofsilicons.ring.data.EntryKind
 import com.teamofsilicons.ring.data.HandedOff
 import com.teamofsilicons.ring.data.HandoffOffer
 import com.teamofsilicons.ring.data.Invitation
@@ -29,13 +27,13 @@ import com.teamofsilicons.ring.data.RingEvent
 import com.teamofsilicons.ring.data.RingRepository
 import com.teamofsilicons.ring.data.RingingStoppedReason
 import com.teamofsilicons.ring.data.ServerFeature
-import com.teamofsilicons.ring.data.TranscriptEntry
 import com.teamofsilicons.ring.data.parseInstant
 import com.teamofsilicons.ring.ui.call.CallActivity
 import io.livekit.android.events.DisconnectReason
 import io.livekit.android.renderer.TextureViewRenderer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +42,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
-import java.util.TreeMap
 
 /**
  * Every call on this device: incoming rings, the outgoing or active call, Telecom registration,
@@ -89,6 +86,9 @@ class CallController(
     /** This device's camera is running in a call. */
     val cameraInUse: Boolean get() = runtimes.values.any { it.cameraRunning }
 
+    /** This device's screen is going out in a call, or about to. */
+    val screenInUse: Boolean get() = runtimes.values.any { it.sharing != Sharing.Off }
+
     // Invitations answered or declined here and calls left here. Late events and reconnects must
     // not ring or rejoin them again.
     private val settledInvitations = mutableSetOf<String>()
@@ -115,14 +115,6 @@ class CallController(
             is RingEvent.Handoff -> onHandoff(event.ringid, event.deviceId, event.device)
             is RingEvent.HandoffOffered -> onOffered(event.call, event.offer)
             is RingEvent.HandoffWithdrawn -> onOfferWithdrawn(event.ringid, event.by)
-            is RingEvent.Transcript -> runtimes[event.ringid]?.let {
-                it.addEntry(event.entry)
-                publish()
-            }
-            is RingEvent.TranscriptPartial -> runtimes[event.ringid]?.let {
-                it.addPartial(event.speaker, event.segmentId, event.text)
-                publish()
-            }
             is RingEvent.VoicemailReceived -> CallNotifications.voicemail(context, event.voicemail.voicemailId, event.voicemail.from, event.voicemail.transcript)
             is RingEvent.RecordingRestored -> CallNotifications.recordingRestored(context, event.ringid, emptyList())
             else -> Unit
@@ -278,7 +270,8 @@ class CallController(
             CallState.ACTIVE -> when {
                 mine != null && mine.joined && mine.device != null && myDevice != null && mine.device.deviceId != myDevice ->
                     moveAway(rt, mine.device.label)
-                mine != null && !mine.joined && rt.phase != CallPhase.Connecting -> end(rt, DisconnectCause.LOCAL, "CALL ENDED")
+                mine != null && !mine.joined && rt.phase != CallPhase.Connecting ->
+                    if (mine.removed) end(rt, DisconnectCause.REMOTE, "REMOVED FROM THE CALL") else end(rt, DisconnectCause.LOCAL, "CALL ENDED")
                 rt.phase == CallPhase.Calling || rt.phase == CallPhase.Ringing -> {
                     tones.stopRingback()
                     tones.connected()
@@ -614,7 +607,6 @@ class CallController(
             }
             rt.phase = CallPhase.Active
             tones.connected()
-            loadTranscript(rt)
             publish()
         }
     }
@@ -697,6 +689,47 @@ class CallController(
         publish()
     }
 
+    /**
+     * Shares this device's screen in place of the camera, as the system's [consent] allows. A person
+     * shows one picture at a time; turning the camera on ends the sharing.
+     */
+    fun shareScreen(ringid: String, consent: Intent) {
+        val rt = runtimes[ringid] ?: return
+        val media = rt.media
+        // The call ended, or everybody who could see it left, while the person chose.
+        if (!rt.canShare || rt.sharing != Sharing.Off || media == null) return
+        rt.cameraOn = false
+        rt.shareFailed = false
+        rt.startingToShare = true
+        publish()
+        // Android gives an app the screen only while its service says that it captures it.
+        CallService.refresh(context)
+        scope.launch {
+            val ok = media.share(consent)
+            rt.startingToShare = false
+            if (!ok && rt.phase != CallPhase.Ended) return@launch shareFailed(ringid)
+            publish()
+        }
+    }
+
+    fun stopSharing(ringid: String) {
+        val media = runtimes[ringid]?.media ?: return
+        scope.launch { media.stopSharing() }
+    }
+
+    /** The screen could not be shared; the call goes on and its screen says so for a while. */
+    fun shareFailed(ringid: String) {
+        val rt = runtimes[ringid] ?: return
+        rt.shareFailed = true
+        publish()
+        CallService.refresh(context)
+        scope.launch {
+            delay(TROUBLE_MS)
+            rt.shareFailed = false
+            publish()
+        }
+    }
+
     fun flipCamera(ringid: String) {
         runtimes[ringid]?.media?.flipCamera()
     }
@@ -734,7 +767,7 @@ class CallController(
      */
     private fun routeForVideo(rt: Runtime) {
         if (!rt.joinedHere || rt.routeChosen || rt.speakerTriedIn == rt.phase) return
-        if (!rt.cameraOn && rt.media?.cameras?.value.isNullOrEmpty()) return
+        if (!rt.cameraOn && rt.sharing == Sharing.Off && rt.media?.cameras?.value.isNullOrEmpty()) return
         if (rt.route?.type != CallEndpointCompat.TYPE_EARPIECE) return
         val routes = rt.routes
         if (routes.any { it.type == CallEndpointCompat.TYPE_BLUETOOTH || it.type == CallEndpointCompat.TYPE_WIRED_HEADSET }) return
@@ -799,6 +832,57 @@ class CallController(
         } catch (e: ApiException) {
             if (e.code == "account_not_found") "No one uses that id." else e.userMessage
         }
+    }
+
+    /** Takes [who] off the call, or stops it ringing for them. Returns an error message or null. */
+    suspend fun remove(ringid: String, who: Account): String? {
+        val rt = runtimes[ringid] ?: return "The call has ended."
+        return try {
+            val call = api.remove(ringid, who.uuid).call
+            rt.call = call
+            repo.upsertCall(call)
+            publish()
+            null
+        } catch (e: ApiException) {
+            e.userMessage
+        }
+    }
+
+    /**
+     * Whether [call] goes on without this person and they can come onto it: they missed it, declined
+     * it or left. While it still rings here, answering is how to.
+     */
+    fun canJoin(call: Call): Boolean {
+        val me = me ?: return false
+        return repo.meta.value?.has(ServerFeature.JOIN) == true && call.canJoin(me) && !isHere(call.ringid)
+    }
+
+    /**
+     * Comes onto a call that goes on without this person. Returns an error message or null. It
+     * carries on when whoever asked goes away: the Join button does as soon as the server says that
+     * this person is on the call, which can be before its answer to this.
+     */
+    suspend fun join(ringid: String): String? = scope.async { joinNow(ringid) }.await()
+
+    private suspend fun joinNow(ringid: String): String? {
+        if (runtimes[ringid]?.joinedHere == true) return null
+        if (runtimes.values.any { it.joinedHere }) return "You're already on a call. Hang up first."
+        // Reconciling meanwhile would find the call on this device already, and rejoin it.
+        rejoinsInFlight += ringid
+        val result = try {
+            api.join(ringid)
+        } catch (e: ApiException) {
+            // Over by now, or not for this person any more: the list should say so too.
+            scope.launch { runCatching { api.call(ringid) }.onSuccess { repo.upsertCall(it) } }
+            return e.userMessage
+        } finally {
+            rejoinsInFlight -= ringid
+        }
+        // Left before, perhaps: from now on a restart picks it up again.
+        leftCalls -= ringid
+        repo.upsertCall(result.call)
+        startJoined(result.call, result.media, handoff = null)
+        return null
     }
 
     /**
@@ -942,7 +1026,7 @@ class CallController(
         }
     }
 
-    /** Joins a call this person is on already; [handoff] is how it was on the device it came from. */
+    /** Connects this device to a call this person is on by now; [handoff] is how it was on the device it came from. */
     private fun startJoined(call: Call, grant: MediaGrant?, handoff: HandedOff?) {
         val me = me ?: return
         if (runtimes[call.ringid]?.joinedHere == true) return
@@ -981,7 +1065,6 @@ class CallController(
                 if (rt.phase != CallPhase.Ended) end(rt, DisconnectCause.ERROR, "COULD NOT CONNECT")
             } else {
                 if (rt.phase == CallPhase.Connecting) rt.phase = CallPhase.Active
-                loadTranscript(rt)
             }
             publish()
         }
@@ -1077,13 +1160,6 @@ class CallController(
         publish()
     }
 
-    private suspend fun loadTranscript(rt: Runtime) {
-        runCatching { api.fullTranscript(rt.ringid) }.onSuccess { entries ->
-            entries.forEach { rt.addEntry(it) }
-            publish()
-        }
-    }
-
     private var movedAwayClear: Job? = null
 
     /** The call moved to another of this account's devices; [where] is its name or platform word. */
@@ -1129,8 +1205,10 @@ class CallController(
             runtimes[call.ringid]?.joinedHere != true
         val rest = _elsewhere.value.filterNot { it.ringid == call.ringid }
         _elsewhere.value = if (elsewhere) rest + call else rest
-        // A recording notice waiting to move this call here goes with it (it ended or moved).
+        // A recording notice waiting to move this call here goes with it (it ended or moved), and so
+        // does one waiting to join it.
         if (!elsewhere) recordingNotice.dropIf { it is RecordingNotice.Action.SwitchHere && it.ringid == call.ringid }
+        if (!canJoin(call)) recordingNotice.dropIf { it is RecordingNotice.Action.Join && it.ringid == call.ringid }
     }
 
     private fun isMineHere(call: Call): Boolean {
@@ -1195,6 +1273,8 @@ class CallController(
         runtimes.values.toList().forEach {
             syncCamera(it)
             routeForVideo(it)
+            // Everybody who could see the screen has left.
+            if (it.sharing == Sharing.On && !it.canUseCamera) stopSharing(it.ringid)
         }
         val snapshots = runtimes.values.map { it.snapshot() }
         _calls.value = snapshots
@@ -1261,6 +1341,9 @@ class CallController(
         var cameraOn = false
         var cameraRunning = false
         var cameraTrouble: CameraTrouble? = null
+        /** The person chose what to share and it is on its way. */
+        var startingToShare = false
+        var shareFailed = false
         /** The person chose where the sound plays on this call. */
         var routeChosen = false
         /** The phase [routeForVideo] last asked for the loudspeaker in. */
@@ -1278,11 +1361,6 @@ class CallController(
         var endedText: String? = null
         var telecom: TelecomCall? = null
         var media: CallMedia? = null
-        val entries = TreeMap<Long, TranscriptEntry>()
-        // Interim speech by segment id (or "speaker:<uuid>" when a partial has none), oldest
-        // first; a segment's final entry replaces its line.
-        private val partials = LinkedHashMap<String, Partial>()
-        private val finalSegments = LinkedHashSet<String>()
         val jobs = mutableListOf<Job>()
         private var mediaObserved = false
 
@@ -1292,7 +1370,19 @@ class CallController(
         /** A phase a camera can be on in: voicemail takes sound only. */
         val takesVideo: Boolean get() = joinedHere && phase != CallPhase.Voicemail
 
-        /** Silicons on the call see this device's camera. */
+        val sharing: Sharing
+            get() = when {
+                phase == CallPhase.Ended -> Sharing.Off
+                media?.sharing?.value == true -> Sharing.On
+                startingToShare -> Sharing.Starting
+                else -> Sharing.Off
+            }
+
+        val canShare: Boolean
+            get() = phase == CallPhase.Active && !micHeld && media?.status?.value == CallMedia.Status.Connected &&
+                repo.meta.value?.has(ServerFeature.SCREEN_SHARE) == true && canUseCamera
+
+        /** Silicons on the call see this device's camera or screen. */
         var siliconsSee = false
 
         /** Someone who can see it is on the call or ringing, and the server carries video. */
@@ -1341,32 +1431,6 @@ class CallController(
 
         fun moveFailed(text: String) = setMove(CallMove.Failed(text), clearAfter = TROUBLE_MS)
 
-        fun addEntry(entry: TranscriptEntry) {
-            entries[entry.seq] = entry
-            if (entry.kind != EntryKind.SPEECH) return
-            val speaker = entry.actor?.uuid
-            val segment = entry.segmentId
-            if (segment != null) {
-                finalSegments += segment
-                if (finalSegments.size > 400) finalSegments.remove(finalSegments.first())
-                if (partials.remove(segment) == null && speaker != null) partials.remove(speakerKey(speaker))
-                return
-            }
-            // No segment id: the final replaces the newest interim line of its speaker.
-            speaker ?: return
-            partials.entries.lastOrNull { it.value.speaker.uuid == speaker }?.let { partials.remove(it.key) }
-        }
-
-        fun addPartial(speaker: Account, segmentId: String, text: String) {
-            // A partial that arrives after its segment's final would otherwise linger.
-            if (segmentId in finalSegments) return
-            val key = segmentId.ifEmpty { speakerKey(speaker.uuid) }
-            // Updating a segment keeps its place, so two people talking at once do not swap lines.
-            if (text.isBlank()) partials.remove(key) else partials[key] = Partial(speaker, text, SystemClock.elapsedRealtime())
-        }
-
-        private fun speakerKey(uuid: String) = "speaker:$uuid"
-
         fun observeTelecom() {
             val telecom = telecom ?: return
             jobs += scope.launch { telecom.endpoints.collect { publish() } }
@@ -1387,6 +1451,13 @@ class CallController(
             jobs += scope.launch { media.speakers.collect { publish() } }
             jobs += scope.launch { media.cameras.collect { publish() } }
             jobs += scope.launch { media.ownCamera.collect { publish() } }
+            jobs += scope.launch {
+                media.sharing.collect {
+                    publish()
+                    // From the background the service keeps its type until Ring is in front again.
+                    if (isAppInFront()) CallService.refresh(context)
+                }
+            }
             // Routes the call switches itself when Telecom does not hold it.
             jobs += scope.launch { media.routes.collect { publish() } }
             jobs += scope.launch { media.route.collect { publish() } }
@@ -1424,7 +1495,6 @@ class CallController(
                 silenced = silenced,
                 muted = muted,
                 speaking = speakingUuids,
-                transcript = transcriptLines(),
                 answeredAt = parseInstant(call?.answeredAt),
                 route = route,
                 routes = routes,
@@ -1437,12 +1507,15 @@ class CallController(
                 canUseCamera = canUseCamera,
                 asksForCamera = cameraOn && takesVideo && !micHeld && !cameraGranted(),
                 cameraTrouble = cameraTrouble,
+                canShare = canShare,
+                sharing = sharing,
+                shareFailed = shareFailed,
                 selfCamera = media?.ownCamera?.value,
                 // Without this person's own other device, which stays in the room for a moment
                 // after the call moved here.
                 cameras = buildMap {
-                    media?.cameras?.value?.forEach { (identity, track) ->
-                        identityToUuid(identity, call)?.takeIf { it != me }?.let { put(it, track) }
+                    media?.cameras?.value?.forEach { (identity, shown) ->
+                        identityToUuid(identity, call)?.takeIf { it != me }?.let { put(it, shown) }
                     }
                 },
                 siliconListens = call?.joined()?.any { it.account.isSilicon } == true,
@@ -1461,42 +1534,7 @@ class CallController(
                 else -> null
             }
         }
-
-        private fun transcriptLines(): List<TranscriptLine> {
-            val finals = entries.values.mapNotNull { e ->
-                val who = e.actor?.label ?: "Someone"
-                when (e.kind) {
-                    // Keyed by segment so the final takes the place of its interim line in the list.
-                    EntryKind.SPEECH -> e.text?.takeIf { it.isNotBlank() }?.let {
-                        TranscriptLine(e.segmentId?.let { id -> "g:$id" } ?: "s${e.seq}", e.actor, it, final = true, system = false)
-                    }
-                    EntryKind.JOINED -> TranscriptLine("s${e.seq}", null, "$who joined", final = true, system = true)
-                    EntryKind.LEFT -> TranscriptLine("s${e.seq}", null, "$who left", final = true, system = true)
-                    EntryKind.INVITED -> {
-                        val invitee = e.dataElement("invitee")?.let {
-                            runCatching { com.teamofsilicons.ring.data.RingJson.decodeFromJsonElement(Account.serializer(), it).label }.getOrNull()
-                        }
-                        TranscriptLine("s${e.seq}", null, if (invitee != null) "$who invited $invitee" else "$who invited someone", final = true, system = true)
-                    }
-                    EntryKind.DECLINED -> TranscriptLine(
-                        "s${e.seq}", null,
-                        e.dataString("reason")?.let { "$who declined: $it" } ?: "$who declined",
-                        final = true, system = true,
-                    )
-                    else -> null
-                }
-            }
-            // An interim line whose final never came (the speaker dropped) fades out after a while.
-            val now = SystemClock.elapsedRealtime()
-            val interim = partials.filter { now - it.value.at < PARTIAL_TTL_MS }
-                .map { (key, p) -> TranscriptLine(if (key.startsWith("speaker:")) "p:$key" else "g:$key", p.speaker, p.text, final = false, system = false) }
-            // The list is keyed: a repeated key (a server repeating a segment id) would crash it.
-            val used = HashSet<String>()
-            return (finals + interim).takeLast(80).mapIndexed { i, line -> if (used.add(line.key)) line else line.copy(key = "${line.key}#$i") }
-        }
     }
-
-    private class Partial(val speaker: Account, val text: String, val at: Long)
 
     private companion object {
         const val TAG = "RingCalls"
@@ -1505,7 +1543,6 @@ class CallController(
         /** How long a device has to take a call it was offered. */
         val OFFER_TIME: Duration = Duration.ofSeconds(60)
         const val TROUBLE_MS = 8_000L
-        const val PARTIAL_TTL_MS = 30_000L
         const val MOVED_SOMEWHERE = "MOVED TO ANOTHER DEVICE"
     }
 }

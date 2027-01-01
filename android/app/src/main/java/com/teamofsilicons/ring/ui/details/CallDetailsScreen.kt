@@ -41,6 +41,7 @@ import com.teamofsilicons.ring.call.RecordingNotice
 import com.teamofsilicons.ring.data.Account
 import com.teamofsilicons.ring.data.ApiException
 import com.teamofsilicons.ring.data.Call
+import com.teamofsilicons.ring.data.CallState
 import com.teamofsilicons.ring.data.EntryKind
 import com.teamofsilicons.ring.data.InvitationState
 import com.teamofsilicons.ring.data.Recording
@@ -50,6 +51,7 @@ import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.Navigator
 import com.teamofsilicons.ring.ui.Route
 import com.teamofsilicons.ring.ui.call.ElsewhereBanners
+import com.teamofsilicons.ring.ui.call.JoinButton
 import com.teamofsilicons.ring.ui.call.rememberRecordingNotice
 import com.teamofsilicons.ring.ui.components.Avatar
 import com.teamofsilicons.ring.ui.components.CardGroup
@@ -104,7 +106,14 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
     var restoring by remember { mutableStateOf(false) }
     val restored by graph.repo.restoredRecordings.collectAsStateWithLifecycle()
 
-    LaunchedEffect(ringid, restored[ringid]) {
+    // Opened while the call was on: once it is over, what was said is there to read.
+    val calls by graph.repo.calls.collectAsStateWithLifecycle()
+    val here by graph.calls.calls.collectAsStateWithLifecycle()
+    val over = calls.items.any { it.ringid == ringid && it.state == CallState.ENDED }
+    var endedHere by remember { mutableStateOf(false) }
+    LaunchedEffect(over) { if (over && call?.state.let { it != null && it != CallState.ENDED }) endedHere = true }
+
+    LaunchedEffect(ringid, restored[ringid], endedHere) {
         try {
             val fresh = graph.api.call(ringid)
             call = fresh
@@ -130,7 +139,10 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
             return@Column
         }
         val people = Format.counterpart(current, me)
-        val outcome = Format.outcome(current, me)
+        // The call as it is right now, while it goes on.
+        val live = calls.items.firstOrNull { it.ringid == ringid } ?: current
+        val outcome = Format.outcome(live, me)
+        val joinable = remember(live, here, meta) { graph.calls.canJoin(live) }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 40.dp)) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -146,6 +158,10 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
             ElsewhereBanners(graph, permissions, ringid)
             Spacer(Modifier.height(16.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (joinable) {
+                    JoinButton(graph, permissions, live) { error = it }
+                    return@FlowRow
+                }
                 val person = people.first()
                 PrimaryButton("Call ${person.label}", icon = R.drawable.ms_call_fill, onClick = { place(person, false) })
                 if (meta?.offersVideo(person) == true) {
@@ -230,8 +246,13 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
 
             val speech = entries.filter { it.kind == EntryKind.SPEECH && !it.text.isNullOrBlank() }
             SectionHeader("Transcript")
-            if (speech.isEmpty()) {
-                Text(if (loading) "Loading…" else "Nothing was said on this call.", style = RingType.bodySmall, color = c.textMuted)
+            if (current.state != CallState.ENDED || speech.isEmpty()) {
+                val note = when {
+                    loading -> "Loading…"
+                    current.state != CallState.ENDED -> "What was said is here once the call is over."
+                    else -> "Nothing was said on this call."
+                }
+                Text(note, style = RingType.bodySmall, color = c.textMuted)
             } else {
                 CardGroup {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -305,7 +326,7 @@ private fun describe(entry: TranscriptEntry): String {
         EntryKind.CALL_STARTED -> "$who started the call"
         EntryKind.ANSWERED -> entry.dataString("after_ms")?.toLongOrNull()?.let { "$who answered after ${it / 1000} s" } ?: "$who answered"
         EntryKind.JOINED -> "$who joined"
-        EntryKind.LEFT -> "$who left"
+        EntryKind.LEFT -> entry.leftLine(who)
         EntryKind.INVITED -> {
             val invitee = entry.dataElement("invitee")?.let { runCatching { RingJson.decodeFromJsonElement(Account.serializer(), it).label }.getOrNull() }
             "$who invited ${invitee ?: "someone"}"

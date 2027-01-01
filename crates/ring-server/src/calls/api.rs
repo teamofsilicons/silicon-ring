@@ -7,7 +7,7 @@ use base64::Engine as _;
 use ring_proto::{
     AcceptCall, Call, CallEnvelope, CallState, CallWithMedia, CreateCall, CreatedCall, DeclineCall,
     InviteToCall, InvitedCall, Items, LeaveVoicemail, OfferHandoff, OfferedHandoff, Page,
-    RecentPerson, SilenceCall, StandbyCall, Time, Voicemail,
+    RecentPerson, RemoveFromCall, SilenceCall, StandbyCall, Time, Voicemail,
 };
 use serde::Deserialize;
 
@@ -69,6 +69,25 @@ pub async fn leave(
     Ok(Json(CallEnvelope {
         call: engine::leave(&app, &auth, &ringid).await?,
     }))
+}
+
+pub async fn remove(
+    State(app): State<AppState>,
+    auth: Auth,
+    Path(ringid): Path<String>,
+    ApiJson(req): ApiJson<RemoveFromCall>,
+) -> ApiResult<Json<CallEnvelope>> {
+    Ok(Json(CallEnvelope {
+        call: engine::remove(&app, &auth, &ringid, &req.to).await?,
+    }))
+}
+
+pub async fn join(
+    State(app): State<AppState>,
+    auth: Auth,
+    Path(ringid): Path<String>,
+) -> ApiResult<Json<CallWithMedia>> {
+    Ok(Json(engine::join(&app, &auth, &ringid).await?))
 }
 
 pub async fn invite(

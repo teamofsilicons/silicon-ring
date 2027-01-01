@@ -3,21 +3,22 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { MessageSquareText, Mic, MicOff, MonitorSmartphone, Phone, PhoneOff, UserPlus, Video, Volume2 } from 'lucide-react';
+import { Mic, MicOff, MonitorSmartphone, MonitorUp, MonitorX, Phone, PhoneOff, Users, Video, Volume2 } from 'lucide-react';
 import { Alert } from '@teamofsilicons/silicon-ui/alert';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { ButtonLink } from '@teamofsilicons/silicon-ui/button-link';
 import { EmptyState } from '@teamofsilicons/silicon-ui/empty-state';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { ApiError, errorMessage, newIdempotencyKey } from '@/lib/api';
-import { callDuration, deviceLabel, duration, label, myInvitation, myParticipant, otherPeople, outcome, outcomeLabel, peopleOnCall } from '@/lib/format';
+import { callDuration, callNames, deviceLabel, duration, label, myInvitation, myParticipant, otherPeople, outcome, outcomeLabel, peopleOnCall } from '@/lib/format';
+import { canShareScreen } from '@/lib/media';
 import type { MediaState } from '@/lib/store';
 import type { Account, Call, Participant } from '@/lib/types';
 import { useDialer } from './dialer';
 import { CallControl } from './exceptions/call-control';
 import { useFeature, useMe, useNow, useOfferedHere, useScreenAwake } from './hooks';
 import { NameBlock, PersonAvatar, Pixel, RepresentativeStatus, SiliconBadge } from './identity';
-import { LiveTranscriptView } from './live-transcript';
+import { JoinButton, useCanJoin } from './join-call';
 import { AskingBanner, MoveCallDialog } from './move-call';
 import { RecordingIndicator } from './recording-notice';
 import { useRing, useRingStore } from './ring-context';
@@ -120,11 +121,11 @@ function useHangUp(call: Call) {
   return { hangUp, busy };
 }
 
-function Halo({ account, waves, speaking, recording, size = 'xl' }: { account: Account; waves?: boolean; speaking?: boolean; recording?: boolean; size?: 'lg' | 'xl' }) {
+function Halo({ account, waves, speaking, recording }: { account: Account; waves?: boolean; speaking?: boolean; recording?: boolean }) {
   const classes = [styles.halo, waves ? styles.waves : '', speaking ? styles.speaking : '', recording ? styles.recording : ''].filter(Boolean).join(' ');
   return (
     <span className={classes}>
-      <PersonAvatar account={account} size={size} />
+      <PersonAvatar account={account} size="xl" />
     </span>
   );
 }
@@ -211,6 +212,40 @@ function CameraControl({ call, media }: { call: Call; media: MediaState | null }
   );
 }
 
+/** My screen, a window or a tab, instead of my camera. Browsers on phones can't share one. */
+function ShareControl({ sharing, here }: { sharing: boolean; here: boolean }) {
+  const store = useRingStore();
+  const { toast } = useToastStack();
+  const offered = useFeature('screen_share');
+  const [busy, setBusy] = useState(false);
+  if (!offered || !canShareScreen()) return null;
+
+  async function change() {
+    setBusy(true);
+    try {
+      if (sharing) await store.stopSharing();
+      else await store.shareScreen();
+    } catch (error) {
+      toast({ type: 'error', title: 'Screen not shared', description: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const Icon = sharing ? MonitorX : MonitorUp;
+  return (
+    <CallControl
+      label={sharing ? 'Stop sharing' : 'Share screen'}
+      icon={<Icon size={24} strokeWidth={1.75} aria-hidden="true" />}
+      pressed={sharing}
+      size="md"
+      busy={busy}
+      disabled={!here}
+      onClick={() => void change()}
+    />
+  );
+}
+
 function OutgoingView({ call, media }: { call: Call; media: MediaState | null }) {
   const me = useMe();
   const { hangUp, busy } = useHangUp(call);
@@ -269,7 +304,7 @@ function ParticipantTile({ participant, speaking, meUuid, solo }: { participant:
   const account = participant.account;
   return (
     <li className={solo ? styles.soloTile : styles.tile}>
-      <Halo account={account} speaking={speaking} size={solo ? 'xl' : 'lg'} />
+      <Halo account={account} speaking={speaking} />
       {solo ? (
         <NameBlock account={account} />
       ) : (
@@ -287,7 +322,6 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
   const store = useRingStore();
   const me = useMe();
   const openDialer = useDialer();
-  const transcript = useRing(state => state.transcripts[call.ringid]);
   const rejoining = useRing(state => state.resume?.ringid === call.ringid && state.resume.state === 'joining');
   const { hangUp, busy } = useHangUp(call);
   const now = useNow();
@@ -301,16 +335,13 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
   const solo = others.length === 1;
   const canMove = useFeature('handoff');
   const [moving, setMoving] = useState(false);
-  const [reading, setReading] = useState(false);
   const cameras = (media?.cameras ?? []).filter(feed => feed.own || others.some(participant => participant.media_identity === feed.identity));
   const video = here && cameras.length > 0;
+  const sharing = cameras.some(feed => feed.own && feed.screen);
   useScreenAwake(video);
 
-  useEffect(() => {
-    void store.syncTranscript(call.ringid);
-  }, [call.ringid, store]);
-
   const timer = call.answered_at ? duration(now - Date.parse(call.answered_at)) : '0:00';
+  const ringingLine = ringing.length ? <Pixel className={styles.ringingLine}>Ringing {ringing.map(invitation => label(invitation.to)).join(', ')}</Pixel> : null;
   const status = media?.status === 'reconnecting' || media?.status === 'connecting' ? 'Connecting…' : 'On call';
 
   return (
@@ -324,42 +355,37 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
         <RecordingIndicator />
       </header>
 
-      {video ? null : (
-        <ul className={solo ? styles.soloRoster : styles.roster} aria-label="On the call">
-          {others.map(participant => (
-            <ParticipantTile
-              key={participant.account.uuid}
-              participant={participant}
-              speaking={Boolean(participant.media_identity && speaking.has(participant.media_identity))}
-              meUuid={meUuid}
-              solo={solo}
-            />
-          ))}
-          {!others.length ? <li className={styles.waiting}><Pixel>Waiting for others…</Pixel></li> : null}
-        </ul>
+      {video ? ringingLine : (
+        <div className={styles.people}>
+          <ul className={solo ? styles.soloRoster : styles.roster} aria-label="On the call">
+            {others.map(participant => (
+              <ParticipantTile
+                key={participant.account.uuid}
+                participant={participant}
+                speaking={Boolean(participant.media_identity && speaking.has(participant.media_identity))}
+                meUuid={meUuid}
+                solo={solo}
+              />
+            ))}
+            {!others.length ? <li className={styles.waiting}><Pixel>Waiting for others…</Pixel></li> : null}
+          </ul>
+          {ringingLine}
+        </div>
       )}
-      {ringing.length ? <Pixel className={styles.ringingLine}>Ringing {ringing.map(invitation => label(invitation.to)).join(', ')}</Pixel> : null}
 
       <MediaNotes media={media} />
       {video ? (
         <>
-          <div className={styles.videoBody} data-reading={reading || undefined}>
-            <VideoStage others={others} cameras={cameras} speaking={speaking} transcript={transcript} captions={!reading} meUuid={meUuid} />
-            {reading ? <LiveTranscriptView transcript={transcript} meUuid={meUuid} /> : null}
+          <div className={styles.videoBody}>
+            <VideoStage others={others} cameras={cameras} speaking={speaking} />
           </div>
-          <div className={styles.videoFoot}>
-            <span className={styles.videoNote}>
-              {others.some(participant => participant.account.kind === 'silicon')
-                ? media?.siliconsSee ? 'Silicons on this call can see your video.' : 'Silicons hear this call but don’t see video.'
-                : null}
-            </span>
-            <Button size="sm" variant="ghost" aria-expanded={reading} onClick={() => setReading(!reading)}>
-              <MessageSquareText size={16} strokeWidth={1.75} aria-hidden="true" />
-              {reading ? 'Hide transcript' : 'Transcript'}
-            </Button>
-          </div>
+          {others.some(participant => participant.account.kind === 'silicon') ? (
+            <p className={styles.videoNote}>
+              {media?.siliconsSee ? `Silicons on this call can see your ${sharing ? 'screen' : 'video'}.` : 'Silicons hear this call but don’t see video.'}
+            </p>
+          ) : null}
         </>
-      ) : <LiveTranscriptView transcript={transcript} meUuid={meUuid} />}
+      ) : null}
 
       <div className={[styles.controls, styles.callControls].join(' ')} ref={keepClearOfToasts}>
         <CallControl
@@ -371,15 +397,12 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
           onClick={() => void store.setMuted(!media?.muted)}
         />
         <CameraControl call={call} media={media} />
+        <ShareControl sharing={sharing} here={here} />
         <CallControl
-          label="Add"
-          icon={<UserPlus size={24} strokeWidth={1.75} aria-hidden="true" />}
+          label="People"
+          icon={<Users size={24} strokeWidth={1.75} aria-hidden="true" />}
           size="md"
-          onClick={() => openDialer({
-            kind: 'invite',
-            ringid: call.ringid,
-            exclude: [...call.participants.filter(p => p.state === 'joined').map(p => p.account.uuid), ...ringing.map(i => i.to.uuid)],
-          })}
+          onClick={() => openDialer({ kind: 'invite', ringid: call.ringid })}
         />
         {canMove ? (
           <CallControl
@@ -404,12 +427,13 @@ function EndedView({ call }: { call: Call }) {
   const [calling, setCalling] = useState(false);
   const key = useRef(newIdempotencyKey());
   const meUuid = me?.account.uuid;
-  const person = otherPeople(call, meUuid)[0] ?? call.created_by;
+  const joinable = useCanJoin(call);
+  const person = (joinable ? peopleOnCall(call, meUuid)[0] : undefined) ?? otherPeople(call, meUuid)[0] ?? call.created_by;
   const result = outcome(call, meUuid);
   const length = callDuration(call);
   const declined = call.invitations.find(invitation => invitation.state === 'declined' && invitation.to.uuid !== meUuid);
   const title = call.state === 'ended' ? 'Call ended'
-    : myParticipant(call, meUuid)?.state === 'left' ? 'You left the call'
+    : myParticipant(call, meUuid)?.state === 'left' ? (myParticipant(call, meUuid)?.removed ? 'You were removed from the call' : 'You left the call')
       : myInvitation(call, meUuid)?.state === 'declined' ? 'You declined' : 'Not on this call';
 
   async function callAgain() {
@@ -435,13 +459,14 @@ function EndedView({ call }: { call: Call }) {
             {title}
           </Pixel>
           <Pixel>
-            {[outcomeLabel(result, call.direction), length ? duration(length) : null, declined?.reason].filter(Boolean).join(' · ')}
+            {joinable ? `The call with ${callNames(call, meUuid)} is going on`
+              : [outcomeLabel(result, call.direction), length ? duration(length) : null, declined?.reason].filter(Boolean).join(' · ')}
           </Pixel>
         </div>
       </div>
       <div className={styles.endActions} ref={keepClearOfToasts}>
         <ButtonLink href={`/history?id=${encodeURIComponent(call.ringid)}`} as={Link} variant="secondary">Call details</ButtonLink>
-        {person.uuid !== meUuid ? <Button variant="primary" loading={calling} onClick={() => void callAgain()}>Call again</Button> : null}
+        {joinable ? <JoinButton call={call} /> : person.uuid !== meUuid ? <Button variant="primary" loading={calling} onClick={() => void callAgain()}>Call again</Button> : null}
         <ButtonLink href="/" as={Link} variant="ghost">Back to Recents</ButtonLink>
       </div>
     </div>

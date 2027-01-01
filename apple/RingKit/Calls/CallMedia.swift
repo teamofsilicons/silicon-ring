@@ -2,9 +2,12 @@ import AVFoundation
 import Foundation
 import LiveKit
 
-/// A camera that is on. Its track follows once this device has subscribed to it.
+/// A camera that is on, or a screen that somebody shares. Its track follows once this device has
+/// subscribed to it.
 struct CameraFeed {
     var track: VideoTrack?
+    /// Somebody's screen, which shows whole.
+    var isScreen = false
 }
 
 /// This device's own camera while it runs.
@@ -17,8 +20,8 @@ struct LocalCamera {
 }
 
 /// One device's audio and video in a call's LiveKit room: publishes the microphone, and the camera
-/// while the person wants it on; subscribes to every remote track; reports who is speaking and
-/// whose camera is on.
+/// while the person wants it on, or the screen they share; subscribes to every remote track; reports
+/// who is speaking and whose camera is on.
 @MainActor
 final class CallMedia: NSObject {
     enum State: Equatable {
@@ -32,12 +35,15 @@ final class CallMedia: NSObject {
     var onLost: (() -> Void)?
     /// The microphone could not start for lack of access (true), or has started since (false).
     var onMicrophoneUnavailable: ((Bool) -> Void)?
-    /// The cameras that are on, by LiveKit identity, without this device's own.
+    /// The cameras that are on and the screens that are shared, one picture for each LiveKit identity,
+    /// without this device's own.
     var onCameras: (([String: CameraFeed]) -> Void)?
     /// This device's camera started, or was flipped; nil once it is off.
     var onLocalCamera: ((LocalCamera?) -> Void)?
     /// The camera could not start, and is off again.
     var onCameraFailed: (() -> Void)?
+    /// This device's screen went on the call (true), or is off it again, whoever ended that.
+    var onSharing: ((Bool) -> Void)?
 
     private(set) var state: State = .idle {
         didSet { if state != oldValue { onState?(state) } }
@@ -92,6 +98,8 @@ final class CallMedia: NSObject {
     /// Published when the camera first starts; off mutes it, which also stops the camera itself.
     private var cameraTrack: LocalVideoTrack?
     private var cameraWork: Task<Void, Never>?
+    /// The screen this device shares, from when it is being published on.
+    private var screen: SharedScreen?
 
     /// The instance carrying the current call, told when the audio session becomes active.
     private static weak var current: CallMedia?
@@ -593,6 +601,60 @@ final class CallMedia: NSObject {
         cameraRuns = true
     }
 
+    // MARK: Screen
+
+    /// Shows a screen to the call. The caller has turned the camera off: everybody has one picture.
+    /// Throws `CancellationError` when sharing stopped, or the call ended, meanwhile.
+    func share(_ screen: SharedScreen) async throws {
+        guard let room, state == .connected, self.screen == nil else {
+            screen.stop()
+            throw CancellationError()
+        }
+        self.screen = screen
+        screen.onEnded = { [weak self] in
+            Task { await self?.stopSharing() }
+        }
+        do {
+            try await screen.track.start()
+            // Its first picture, before publishing holds up a mute (`startCamera`).
+            for _ in 0..<100 where screen.track.capturer.dimensions == nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard self.screen === screen else { throw CancellationError() }
+            try await room.localParticipant.publish(videoTrack: screen.track, options: SharedScreen.publishOptions)
+        } catch {
+            if self.screen === screen { self.screen = nil }
+            screen.stop()
+            try? await screen.track.stop()
+            throw error
+        }
+        guard self.screen === screen else {
+            await Self.withdraw(screen, from: room)
+            throw CancellationError()
+        }
+        DevLog.log("screen shared")
+        onSharing?(true)
+    }
+
+    func stopSharing() async {
+        guard let screen else { return }
+        self.screen = nil
+        screen.stop()
+        onSharing?(false)
+        if let room { await Self.withdraw(screen, from: room) }
+    }
+
+    /// Takes the track out of the room, which also stops it. Nothing to do while it is still being
+    /// published: `share` sees to that.
+    private static func withdraw(_ screen: SharedScreen, from room: Room) async {
+        guard let publication = room.localParticipant.localVideoTracks.first(where: { $0.track === screen.track }) else { return }
+        do {
+            try await room.localParticipant.unpublish(publication: publication)
+        } catch {
+            DevLog.log("screen could not be withdrawn: \(error)")
+        }
+    }
+
     private static func makeCameraTrack() async -> LocalVideoTrack {
         #if DEBUG
         if DevCamera.isUsed { return await DevCamera.makeTrack() }
@@ -624,21 +686,28 @@ final class CallMedia: NSObject {
     }
 
     /// Whose camera is on right now, from the room itself, so the order events arrive in never matters.
+    /// Somebody who shares their screen is seen by that.
     private func refreshCameras() {
         guard let room else { return }
         var cameras: [String: CameraFeed] = [:]
         for participant in room.remoteParticipants.values {
+            let on = participant.videoTracks.filter { !$0.isMuted }
             guard let identity = participant.identity?.stringValue,
-                  let camera = participant.videoTracks.first(where: { $0.source == .camera && !$0.isMuted }) else { continue }
-            cameras[identity] = CameraFeed(track: camera.track as? VideoTrack)
+                  let shown = on.first(where: { $0.source == .screenShareVideo }) ?? on.first(where: { $0.source == .camera }) else { continue }
+            cameras[identity] = CameraFeed(track: shown.track as? VideoTrack, isScreen: shown.source == .screenShareVideo)
         }
         onCameras?(cameras)
     }
 
-    /// The room is gone, and every camera with it.
+    /// The room is gone, and every camera and shared screen with it.
     private func forgetCameras() {
         cameraTrack = nil
         cameraRuns = false
+        if let screen {
+            self.screen = nil
+            screen.stop()
+            onSharing?(false)
+        }
         onLocalCamera?(nil)
         onCameras?([:])
     }

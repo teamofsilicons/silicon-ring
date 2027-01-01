@@ -1,5 +1,5 @@
-import { ApiError, api, errorMessage, fullTranscript, isUnauthenticated } from './api';
-import { browserDeviceName, callNames, deviceLabel, label, myParticipant } from './format';
+import { ApiError, api, errorMessage, isUnauthenticated } from './api';
+import { browserDeviceName, callNames, canJoin, deviceLabel, label, myParticipant } from './format';
 import { CallMedia, type CameraFeed, type EarlyMicrophone, type MediaStatus } from './media';
 import {
   closeNotifications, pushPermission, pushToken, requestNotifications, showPageNotification, unsubscribePush, type PushState,
@@ -11,25 +11,13 @@ import {
 } from './recording-notice';
 import { sounds, type LoopSound } from './sounds';
 import type {
-  Account, Call, CallState, DeviceRef, DeviceUpdate, HandoffOffer, Invitation, MediaGrant, Me, Meta, RealtimeEvent, TranscriptEntry,
+  Account, Call, CallState, DeviceRef, DeviceUpdate, HandoffOffer, Invitation, MediaGrant, Me, Meta, RealtimeEvent,
 } from './types';
 
 export const APP_VERSION = process.env.NEXT_PUBLIC_RING_VERSION ?? '1.0.0';
 
 /** The label ring-server gives a session created by web sign-in, before the browser names itself. */
 const SERVER_DEFAULT_DEVICE_NAME = 'Web browser';
-
-export interface PartialLine {
-  segmentId: string;
-  speaker: Account;
-  text: string;
-}
-
-export interface LiveTranscript {
-  entries: TranscriptEntry[];
-  partials: PartialLine[];
-  synced: boolean;
-}
 
 export interface MediaState {
   ringid: string;
@@ -74,7 +62,6 @@ export interface RingState {
   meta: Meta | null;
   connection: RealtimeStatus | 'idle';
   calls: Record<string, Call>;
-  transcripts: Record<string, LiveTranscript>;
   media: MediaState | null;
   /** Calls this tab carried until they moved to another of the account's devices, with that device's name. */
   movedTo: Record<string, string>;
@@ -157,7 +144,6 @@ function initialState(): RingState {
     meta: null,
     connection: 'idle',
     calls: {},
-    transcripts: {},
     media: null,
     movedTo: {},
     offers: {},
@@ -211,13 +197,8 @@ async function microphoneGranted() {
   }
 }
 
-function speechSegment(entry: TranscriptEntry) {
-  const id = entry.kind === 'speech' ? entry.data?.segment_id : undefined;
-  return typeof id === 'string' && id ? id : null;
-}
-
 /**
- * Everything live in the web app: the session, the realtime socket, calls in progress, their transcripts, and the one
+ * Everything live in the web app: the session, the realtime socket, calls in progress, and the one
  * call whose audio this tab carries. React reads it through useSyncExternalStore; the socket and REST both write to it.
  */
 export class RingStore {
@@ -483,11 +464,9 @@ export class RingStore {
         if (offer && by?.device_id !== this.state.me?.device.device_id) this.notifyNotTaken(offer);
         break;
       }
+      // People read what was said on the call's own page, once the call is over.
       case 'transcript.entry':
-        this.addEntries(event.data.ringid, [event.data.entry]);
-        break;
       case 'transcript.partial':
-        this.addPartial(event.data.ringid, { segmentId: event.data.segment_id, speaker: event.data.speaker, text: event.data.text });
         break;
       case 'voicemail.received': {
         const { voicemail } = event.data;
@@ -550,9 +529,6 @@ export class RingStore {
       for (const call of live.items) this.upsertCall(call);
       const stale = Object.values(this.state.calls).filter(call => LIVE_STATES.has(call.state) && !seen.has(call.ringid));
       await Promise.all(stale.map(call => api.call(call.ringid).then(fresh => this.upsertCall(fresh), () => undefined)));
-      for (const call of live.items) {
-        if (call.state === 'active' && myParticipant(call, me.account.uuid)?.state === 'joined') void this.syncTranscript(call.ringid);
-      }
       void this.autoRejoin();
       void this.refreshUnread();
       this.set(state => ({ revision: { ...state.revision, calls: state.revision.calls + 1 } }));
@@ -618,7 +594,9 @@ export class RingStore {
       // Voicemail takes sound only.
       else if (call.state === 'voicemail' && media.camera) void this.setCamera(false);
     }
-    if (previous?.state !== call.state || call.state === 'ended') {
+    const meUuid = this.state.me?.account.uuid;
+    // Also when it goes on without me now, or takes me no more: Recents offers Join.
+    if (previous?.state !== call.state || call.state === 'ended' || canJoin(previous, meUuid) !== canJoin(call, meUuid)) {
       this.set(state => ({ revision: { ...state.revision, calls: state.revision.calls + 1 } }));
     }
   }
@@ -741,63 +719,6 @@ export class RingStore {
       badge: '/icons/badge-96.png',
       data: { kind: 'missed', url: `/history?id=${encodeURIComponent(ringid)}` },
     });
-  }
-
-  // ------------------------------------------------------------------------------------------------ transcripts
-
-  /**
-   * Final speech replaces its interim line: the one with the entry's segment_id, along with that speaker's older
-   * interim lines (a speaker's segments finish in order, so those lost their final). A newer segment that is
-   * already being spoken stays. Without a segment_id (older servers) the speaker's interim lines all go.
-   */
-  private addEntries(ringid: string, entries: TranscriptEntry[]) {
-    this.set(state => {
-      const current = state.transcripts[ringid] ?? { entries: [], partials: [], synced: false };
-      const bySeq = new Map(current.entries.map(entry => [entry.seq, entry]));
-      for (const entry of entries) bySeq.set(entry.seq, entry);
-      let partials = current.partials;
-      for (const entry of entries) {
-        const speaker = entry.kind === 'speech' ? entry.actor?.uuid : undefined;
-        if (!speaker) continue;
-        const segment = speechSegment(entry);
-        const index = segment ? partials.findIndex(line => line.segmentId === segment) : -1;
-        if (segment && index < 0) continue;
-        partials = partials.filter((line, i) => i !== index && (line.speaker.uuid !== speaker || (index >= 0 && i > index)));
-      }
-      return {
-        transcripts: {
-          ...state.transcripts,
-          [ringid]: { ...current, entries: [...bySeq.values()].sort((a, b) => a.seq - b.seq), partials },
-        },
-      };
-    });
-  }
-
-  /** Interim speech, one line per segment: an update keeps the line's place, a new segment goes last. */
-  private addPartial(ringid: string, partial: PartialLine) {
-    this.set(state => {
-      const current = state.transcripts[ringid] ?? { entries: [], partials: [], synced: false };
-      // A partial that arrives after its own final would bring the line back as interim.
-      if (current.entries.slice(-50).some(entry => speechSegment(entry) === partial.segmentId)) return {};
-      const index = current.partials.findIndex(line => line.segmentId === partial.segmentId);
-      let partials: PartialLine[];
-      if (!partial.text.trim()) partials = current.partials.filter(line => line.segmentId !== partial.segmentId);
-      else if (index >= 0) partials = current.partials.map((line, i) => (i === index ? partial : line));
-      else partials = [...current.partials, partial];
-      return { transcripts: { ...state.transcripts, [ringid]: { ...current, partials } } };
-    });
-  }
-
-  async syncTranscript(ringid: string) {
-    const current = this.state.transcripts[ringid];
-    const after = current?.entries.at(-1)?.seq ?? 0;
-    try {
-      const entries = await fullTranscript(ringid, current?.synced ? after : 0);
-      this.addEntries(ringid, entries);
-      this.set(state => ({ transcripts: { ...state.transcripts, [ringid]: { ...state.transcripts[ringid]!, synced: true } } }));
-    } catch {
-      // The live stream keeps adding entries; a later reconnect retries the backfill.
-    }
   }
 
   // ------------------------------------------------------------------------------------------------ media
@@ -966,6 +887,8 @@ export class RingStore {
         : candidate.to.uuid === meUuid && candidate.state === 'ringing'));
       gone = !call || (call.state !== 'ringing' && call.state !== 'active') || invitation?.state !== 'ringing'
         || Date.parse(invitation.expires_at) <= this.serverNow();
+    } else if (action.kind === 'join') {
+      gone = !call || !canJoin(call, this.state.me?.account.uuid);
     } else {
       const mine = call ? myParticipant(call, this.state.me?.account.uuid) : undefined;
       const here = this.state.media?.ringid === action.ringid && this.state.media.status !== 'disconnected';
@@ -1021,7 +944,6 @@ export class RingStore {
     // The call screen opens right away; if standby is warm, audio unlocks without a new handshake.
     if (result.media) void this.connectMedia(ringid, result.media, { camera: video }, earlyMic);
     else if (earlyMic) this.media?.cancelEarlyMicrophone(earlyMic);
-    void this.syncTranscript(ringid);
     return result.call;
   }
 
@@ -1056,6 +978,23 @@ export class RingStore {
     }
   }
 
+  /** Comes onto a call that goes on without me. Null when the person chose Not now on the recording notice. */
+  async join(ringid: string): Promise<Call | null> {
+    if (this.state.media) throw new Error('You’re already on a call. Hang up first.');
+    if (!(await this.waitForRecordingNotice({ kind: 'join', ringid }))) return null;
+    if (this.state.media) throw new Error('You’re already on a call. Hang up first.');
+    const result = await api.join(ringid);
+    this.upsertCall(result.call);
+    if (result.media) void this.connectMedia(ringid, result.media, { muted: false, camera: false });
+    return result.call;
+  }
+
+  /** Takes somebody off the call, or stops it ringing for them. */
+  async remove(ringid: string, to: string) {
+    const result = await api.remove(ringid, to);
+    this.upsertCall(result.call);
+  }
+
   async invite(ringid: string, to: string, idempotencyKey: string) {
     const result = await api.invite(ringid, to, idempotencyKey);
     this.upsertCall(result.call);
@@ -1079,7 +1018,6 @@ export class RingStore {
     } finally {
       this.rejoining.delete(ringid);
     }
-    void this.syncTranscript(ringid);
     return true;
   }
 
@@ -1120,7 +1058,20 @@ export class RingStore {
   /** Turns this browser's camera on or off, on any call. A camera that can't start leaves the call as it was. */
   async setCamera(on: boolean) {
     this.updateMedia({ camera: on, cameraError: null });
+    if (on) await this.stopSharing();
     await this.media?.setCamera(on);
+  }
+
+  /** Lets the person choose what to share, and shows it instead of their camera. Run it from a click. */
+  async shareScreen() {
+    const publish = await this.media?.chooseScreen();
+    if (!publish) return;
+    await this.setCamera(false);
+    await publish();
+  }
+
+  async stopSharing() {
+    await this.media?.stopScreen();
   }
 
   dismissCameraError() {

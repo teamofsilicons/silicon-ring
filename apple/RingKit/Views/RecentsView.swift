@@ -48,6 +48,7 @@ struct RecentRow: View {
     var body: some View {
         let person = call.counterpart(me: model.myUUID)
         let missed = Format.isMissed(call, me: model.myUUID)
+        let joinable = model.canJoin(call)
         HStack(spacing: 12) {
             NavigationLink(value: Route.call(call)) {
                 HStack(spacing: 12) {
@@ -66,7 +67,7 @@ struct RecentRow: View {
                                 .font(.system(size: 11, weight: .regular))
                                 .foregroundStyle(missed ? Palette.danger : Palette.textMuted)
                             Text("\(Format.when(call.createdAt)) · \(Format.outcome(of: call, me: model.myUUID))")
-                                .pixelLabel(11, color: missed ? Palette.danger : Palette.textMuted)
+                                .pixelLabel(11, color: missed ? Palette.danger : (joinable ? Palette.accentText : Palette.textMuted))
                                 .lineLimit(1)
                         }
                     }
@@ -76,17 +77,22 @@ struct RecentRow: View {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 0) {
-                if model.offersVideo(to: person) {
-                    callButton("video", label: "Video call \(person.label)") { model.placeCall(to: person.uuid, video: true) }
+            if joinable {
+                JoinButton(call: call, small: true)
+            } else {
+                HStack(spacing: 0) {
+                    if model.offersVideo(to: person) {
+                        callButton("video", label: "Video call \(person.label)") { model.placeCall(to: person.uuid, video: true) }
+                    }
+                    callButton("phone", label: "Call \(person.label)") { model.placeCall(to: person.uuid) }
                 }
-                callButton("phone", label: "Call \(person.label)") { model.placeCall(to: person.uuid) }
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .contentShape(Rectangle())
         .contextMenu {
+            if joinable { Button("Join the call", systemImage: "phone") { model.joinCall(call) } }
             Button("Call \(person.label)", systemImage: "phone") { model.placeCall(to: person.uuid) }
             if model.offersVideo(to: person) {
                 Button("Video call \(person.label)", systemImage: "video") { model.placeCall(to: person.uuid, video: true) }
@@ -118,6 +124,25 @@ struct RecentRow: View {
     }
 }
 
+/// Comes onto a call that goes on without this account. Shown only while `AppModel.canJoin`.
+struct JoinButton: View {
+    var call: Call
+    var small = false
+    var fullWidth = false
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            model.joinCall(call)
+        } label: {
+            Label("Join", systemImage: "phone")
+        }
+        .buttonStyle(RingButtonStyle(kind: .primary, fullWidth: fullWidth, small: small))
+        .disabled(model.joiningCall != nil)
+        .accessibilityLabel("Join the call with \(call.counterpart(me: model.myUUID).label)")
+    }
+}
+
 // MARK: - Call details
 
 struct CallDetailView: View {
@@ -128,6 +153,9 @@ struct CallDetailView: View {
     @State private var restoring = false
     @State private var loading = true
     @State private var confirmBlock: Account?
+
+    /// The call as it is right now, while it goes on.
+    private var now: Call { model.liveCalls[call.ringid] ?? call }
 
     var body: some View {
         let person = call.counterpart(me: model.myUUID)
@@ -188,6 +216,9 @@ struct CallDetailView: View {
             Task { await model.block(account) }
         }
         .task { await load() }
+        .onChange(of: model.liveCalls[call.ringid] == nil) { _, over in
+            if over { Task { await load() } }
+        }
         .onChange(of: model.restoredRecordings.contains(call.ringid)) { _, back in
             if back { Task { await loadRecording() } }
         }
@@ -254,22 +285,27 @@ struct CallDetailView: View {
                     KindBadge(account: person)
                     if model.isBlocked(person) { Badge(text: "Blocked") }
                 }
-                Text("\(Format.timestamp(call.createdAt)) · \(Format.outcome(of: call, me: model.myUUID))")
+                Text("\(Format.timestamp(call.createdAt)) · \(Format.outcome(of: now, me: model.myUUID))")
                     .pixelLabel(11, color: Format.isMissed(call, me: model.myUUID) ? Palette.danger : Palette.textMuted)
             }
         }
     }
 
+    @ViewBuilder
     private func callButtons(_ person: Account, fullWidth: Bool = false) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                model.placeCall(to: person.uuid)
-            } label: {
-                Label("Call", systemImage: "phone")
-            }
-            .buttonStyle(RingButtonStyle(kind: .primary, fullWidth: fullWidth))
-            if model.offersVideo(to: person) {
-                VideoCallButton(account: person) { model.placeCall(to: person.uuid, video: true) }
+        if model.canJoin(now) {
+            JoinButton(call: now, fullWidth: fullWidth)
+        } else {
+            HStack(spacing: 10) {
+                Button {
+                    model.placeCall(to: person.uuid)
+                } label: {
+                    Label("Call", systemImage: "phone")
+                }
+                .buttonStyle(RingButtonStyle(kind: .primary, fullWidth: fullWidth))
+                if model.offersVideo(to: person) {
+                    VideoCallButton(account: person) { model.placeCall(to: person.uuid, video: true) }
+                }
             }
         }
     }
@@ -368,7 +404,7 @@ struct CallDetailView: View {
             if let after = entry.data["after_ms"]?.doubleValue { return "\(who) answered after \(Format.duration(ms: Int(after)))" }
             return "\(who) answered"
         case .joined: return "\(who) joined"
-        case .left: return "\(who) left"
+        case .left: return Format.left(entry, who: who, myUUID: model.myUUID)
         case .invited:
             let invitee = entry.data["invitee"].flatMap { $0["display_name"]?.stringValue ?? $0["id"]?.stringValue } ?? "someone"
             return "\(who) invited \(invitee)"
@@ -392,8 +428,8 @@ struct CallDetailView: View {
             Group {
                 if loading {
                     ProgressView().frame(maxWidth: .infinity).padding(24)
-                } else if speech.isEmpty {
-                    Text("Nothing was said on this call.")
+                } else if call.state.isLive || speech.isEmpty {
+                    Text(call.state.isLive ? "What was said is here once the call is over." : "Nothing was said on this call.")
                         .font(RingFont.ui(14))
                         .foregroundStyle(Palette.textMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)

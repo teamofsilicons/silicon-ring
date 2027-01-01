@@ -10,7 +10,7 @@ namespace Ring.Services;
 public static class RecordingNotice
 {
     /// <summary>Raise this when the notice's wording changes enough that people should agree again.</summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     public static bool IsAccepted(Preferences preferences) => preferences.RecordingNoticeAccepted >= Version;
 
@@ -47,6 +47,8 @@ public enum RecordingNoticeAction
     Answer,
     /// <summary>Moving the call <see cref="RecordingNoticeRequest.Ringid"/> here from another device.</summary>
     SwitchHere,
+    /// <summary>Coming onto the call <see cref="RecordingNoticeRequest.Ringid"/>, which goes on without this person.</summary>
+    Join,
     /// <summary>
     /// A call this device already carries, connected before it agreed (answered from the toast, or
     /// rejoined after a restart). It goes on with the microphone muted
@@ -62,7 +64,7 @@ public enum RecordingNoticePlacement
     /// <summary>Over the whole window; nothing underneath responds until it is answered.</summary>
     Window,
     /// <summary>
-    /// Over the people and transcript of the live call it is about, leaving end and the audio
+    /// Over the people of the live call it is about, leaving end and the audio
     /// devices usable (mute stays on until the notice is answered).
     /// </summary>
     CallScreen,
@@ -97,6 +99,8 @@ public sealed class RecordingNoticeRequest
         new(RecordingNoticeAction.Answer) { Incoming = incoming, Camera = camera };
 
     public static RecordingNoticeRequest SwitchHere(string ringid) => new(RecordingNoticeAction.SwitchHere) { Ringid = ringid };
+
+    public static RecordingNoticeRequest Join(string ringid) => new(RecordingNoticeAction.Join) { Ringid = ringid };
 
     public static RecordingNoticeRequest Answered() => new(RecordingNoticeAction.Answered);
 }

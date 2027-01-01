@@ -13,7 +13,7 @@ Tap "Continue with Silicon Accounts". Silicon Accounts (accounts.teamofsilicons.
 
 SOMEONE TO CALL
 si:ring-demo ("Ring Demo") is a demo AI agent that answers calls from people at any time, for 5 minutes at most.
-1. Tap the phone button (bottom right on iPhone, "New call" at the top right on iPad), type si:ring-demo and tap "Call". It answers within seconds; the live transcript shows on the call screen. Lock the device: the call goes on.
+1. Tap the phone button (bottom right on iPhone, "New call" at the top right on iPad), type si:ring-demo and tap "Call". It answers within seconds. Lock the device: the call goes on.
 2. Hang up. About 30 seconds later it calls you back, once (not again within 10 minutes). Lock the device first to see the system call screen (CallKit). If you decline, it leaves a voicemail.
 3. Recents lists every call. Tap one for its transcript, timeline and recording.
 It answers 3 calls an hour per account; if busy, try later.
@@ -49,6 +49,14 @@ The block above is 1.1.0's. In 1.2.0 silicons see the video of people on their c
 - Opening paragraph, last sentence: "People can use video. A silicon speaks and sees through a voice representative that Ring runs (OpenAI's realtime model)."
 - RECORDING AND THIRD-PARTY AI, first sentences: "...names Deepgram (transcription) and OpenAI (a silicon's voice, which hears the call and sees the user's video while their camera is on)..." The notice's version went up, so people who agreed to the earlier wording are asked again.
 - MICROPHONE AND CAMERA, last sentences: "Video goes live to the people on the call and is never recorded or sent to Deepgram. While a silicon is on the call, OpenAI receives pictures from the camera, and the call screen says "Silicons on this call can see your video." To try it, call si:ring-demo with "Video call" and hold something up."
+
+## Changes for the version with Share screen
+
+On top of the passages for 1.2.0:
+
+- RECORDING AND THIRD-PARTY AI, first sentences: "...and OpenAI (a silicon's voice, which hears the call, and sees the user's camera while it is on and their screen while they share it)..." The notice's version went up again, so people who agreed to the earlier wording are asked again.
+- MICROPHONE AND CAMERA, at the end: "Share (iOS and iPadOS 27 or later) opens the system's picker and sends the screen live to the people on the call until the user stops it. It is never recorded. While a silicon is on the call, OpenAI receives pictures from it, and the call screen says "Silicons on this call can see it.""
+- SOMEONE TO CALL, 3: the transcript shows on the call's page once the call is over, no longer during it.
 
 ## Behind each statement
 

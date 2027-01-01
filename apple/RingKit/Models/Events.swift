@@ -20,8 +20,6 @@ enum RealtimeEvent: Sendable {
     /// `by` took the offer back, or turned it down.
     case handoffWithdrawn(ringid: String, by: DeviceRef?)
     case callEnded(Call)
-    case transcriptEntry(ringid: String, entry: TranscriptEntry)
-    case transcriptPartial(ringid: String, speaker: Account, segmentID: String, text: String)
     case voicemailReceived(Voicemail)
     case voicemailUpdated(Voicemail)
     /// A recording this account asked for is back from the archive.
@@ -29,6 +27,7 @@ enum RealtimeEvent: Sendable {
     case deviceUpdated(Device)
     case sessionRevoked
     case pong
+    /// Also what is being said on a call: people read it on the call's own page once the call is over.
     case other(String)
 
     static func decode(_ data: Data) throws -> RealtimeEvent {
@@ -60,12 +59,6 @@ enum RealtimeEvent: Sendable {
             return .handoffWithdrawn(ringid: d.ringid, by: d.by)
         case "call.ended":
             return .callEnded(try body(CallEnvelope.self).call)
-        case "transcript.entry":
-            let d = try body(Entry.self)
-            return .transcriptEntry(ringid: d.ringid, entry: d.entry)
-        case "transcript.partial":
-            let d = try body(Partial.self)
-            return .transcriptPartial(ringid: d.ringid, speaker: d.speaker, segmentID: d.segmentID, text: d.text)
         case "voicemail.received":
             return .voicemailReceived(try body(VoicemailBody.self).voicemail)
         case "voicemail.updated":
@@ -138,19 +131,6 @@ enum RealtimeEvent: Sendable {
     private struct HandoffWithdrawn: Decodable {
         var ringid: String
         var by: DeviceRef?
-    }
-
-    private struct Entry: Decodable {
-        var ringid: String
-        var entry: TranscriptEntry
-    }
-
-    private struct Partial: Decodable {
-        var ringid: String
-        var speaker: Account
-        var segmentID: String
-        var text: String
-        enum CodingKeys: String, CodingKey { case ringid, speaker, text; case segmentID = "segment_id" }
     }
 
     private struct VoicemailBody: Decodable { var voicemail: Voicemail }

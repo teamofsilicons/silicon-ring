@@ -155,6 +155,10 @@ export const api = {
   leave: (ringid: string) => request<{ call: Call }>('POST', `/v1/calls/${enc(ringid)}/leave`, { body: {} }),
   invite: (ringid: string, to: string, idempotencyKey = newIdempotencyKey()) =>
     request<{ call: Call; invitation: Invitation }>('POST', `/v1/calls/${enc(ringid)}/invite`, { body: { to }, idempotencyKey }),
+  /** Takes somebody else off the call, or stops it ringing for them. `to` is an id or a uuid. */
+  remove: (ringid: string, to: string) => request<{ call: Call }>('POST', `/v1/calls/${enc(ringid)}/remove`, { body: { to } }),
+  /** Comes onto a call that goes on without me (`canJoin`). */
+  join: (ringid: string) => request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/join`),
   media: (ringid: string) => request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/media`, { body: {} }),
   standby: (ringid: string, invitationId?: string) =>
     request<CallWithMedia>('POST', `/v1/calls/${enc(ringid)}/standby`, { body: { invitation_id: invitationId } }),

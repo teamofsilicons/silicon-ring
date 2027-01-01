@@ -1,29 +1,19 @@
 import LiveKit
 import SwiftUI
 
-/// The call once a camera is on: everyone else in tiles, this person's own camera small in a
-/// corner, and the last words said over the bottom. The Transcript button opens all of it, beside
-/// the video where there is room and below it on a phone.
+/// The call once a camera is on or somebody shares a screen: everyone else in tiles, a shared screen
+/// as large as it can be, and this person's own camera small in a corner.
 struct CallVideoView: View {
     var session: CallSession
-    @State private var showsTranscript = false
 
     var body: some View {
         VStack(spacing: 8) {
-            GeometryReader { geometry in
-                let wide = geometry.size.width > 760
-                let layout = wide ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
-                layout {
-                    stage
-                    if showsTranscript {
-                        TranscriptView(lines: session.visibleLines, myUUID: session.myUUID)
-                            .padding(.horizontal, 8)
-                            .frame(width: wide ? 320 : nil, height: wide ? nil : geometry.size.height * 0.4)
-                            .transition(.opacity)
-                    }
+            VideoGrid(people: session.others, cameras: session.remoteCameras, speaking: session.speakingUUIDs)
+                .overlay {
+                    if let camera = session.localCamera { SelfView(camera: camera) }
                 }
-            }
-            if session.hasSilicon {
+            // While this device shares its screen, the banner below says so about that.
+            if session.hasSilicon, !session.isSharing {
                 Text(session.siliconsSee ? "Silicons on this call can see your video." : "Silicons hear this call but don't see video.")
                     .font(RingFont.ui(13))
                     .foregroundStyle(Palette.textMuted)
@@ -31,63 +21,11 @@ struct CallVideoView: View {
             }
         }
         .padding(.horizontal, 12)
-        .animation(.smooth(duration: 0.25), value: showsTranscript)
-    }
-
-    private var stage: some View {
-        VideoGrid(people: session.others, cameras: session.remoteCameras, speaking: session.speakingUUIDs)
-            .overlay(alignment: .bottom) { captions }
-            .overlay {
-                if let camera = session.localCamera { SelfView(camera: camera) }
-            }
-    }
-
-    /// Above the names in the tiles' lower corners.
-    private var captions: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            if !showsTranscript {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(session.visibleLines.filter { $0.style != .event }.suffix(2)) { line in
-                        caption(line)
-                    }
-                }
-                .animation(.smooth(duration: 0.25), value: session.visibleLines.last?.id)
-            }
-            Spacer(minLength: 0)
-            Button {
-                showsTranscript.toggle()
-            } label: {
-                Text("Transcript")
-                    .pixelLabel(11, color: showsTranscript ? Palette.momentBackground : Palette.momentForeground)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(Capsule().fill(showsTranscript ? Palette.momentForeground : Palette.momentBackground.opacity(0.7)))
-                    .contentShape(Rectangle().inset(by: -7))
-            }
-            .buttonStyle(PressScaleStyle())
-            .accessibilityAddTraits(showsTranscript ? .isSelected : [])
-            .accessibilityHint(showsTranscript ? "Closes the transcript" : "Opens the whole transcript")
-        }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 44)
-    }
-
-    private func caption(_ line: TranscriptLine) -> some View {
-        let who = line.speaker.map { $0.uuid == session.myUUID ? "You" : $0.label } ?? "Someone"
-        return Text("\(Text(who).font(RingFont.ui(15, .medium)))  \(line.text)")
-            .font(RingFont.ui(15))
-            .foregroundStyle(line.style == .partial ? Palette.momentMuted : Palette.momentForeground)
-            .lineLimit(2)
-            // The newest words are the ones to see.
-            .truncationMode(.head)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.momentBackground.opacity(0.7)))
-            .frame(maxWidth: 560, alignment: .leading)
     }
 }
 
-/// One person fills the space, two to four share it, and more than that scroll.
+/// One person fills the space, two to four share it, and more than that scroll. Somebody who shares
+/// their screen gets most of it, with the others in a strip below.
 private struct VideoGrid: View {
     var people: [Account]
     var cameras: [String: CameraFeed]
@@ -95,7 +33,34 @@ private struct VideoGrid: View {
 
     private let spacing: CGFloat = 8
 
+    /// Who shares a screen: the first of them, when more than one does.
+    private var presenter: Account? { people.first { cameras[$0.uuid]?.isScreen == true } }
+
     var body: some View {
+        if let presenter {
+            presentation(by: presenter)
+        } else {
+            tiles
+        }
+    }
+
+    private func presentation(by presenter: Account) -> some View {
+        let others = people.filter { $0.uuid != presenter.uuid }
+        return VStack(spacing: spacing) {
+            tile(presenter)
+            if !others.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: spacing) {
+                        ForEach(others, id: \.uuid) { tile($0, isSmall: true).frame(width: 124) }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: 93)
+            }
+        }
+    }
+
+    private var tiles: some View {
         GeometryReader { geometry in
             let columns = columns(in: geometry.size)
             if people.count > 4 {
@@ -130,16 +95,18 @@ private struct VideoGrid: View {
         stride(from: 0, to: people.count, by: columns).map { Array(people[$0..<min($0 + columns, people.count)]) }
     }
 
-    private func tile(_ person: Account) -> some View {
-        VideoTile(account: person, camera: cameras[person.uuid], isSpeaking: speaking.contains(person.uuid))
+    private func tile(_ person: Account, isSmall: Bool = false) -> some View {
+        VideoTile(account: person, camera: cameras[person.uuid], isSpeaking: speaking.contains(person.uuid), isSmall: isSmall)
     }
 }
 
-/// Someone else on a video call: their camera, or their avatar while it is off.
+/// Someone else on a video call: their camera or the screen they share, or their avatar while neither is on.
 private struct VideoTile: View {
     var account: Account
     var camera: CameraFeed?
     var isSpeaking: Bool
+    /// In the strip below a shared screen.
+    var isSmall = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -147,9 +114,9 @@ private struct VideoTile: View {
             Rectangle().fill(camera == nil ? Palette.surfaceMuted : Palette.momentBackground)
             // Off the screen, nothing is drawn or asked for.
             if let track = camera?.track, scenePhase != .background {
-                CameraPicture(track: track).id(ObjectIdentifier(track))
+                CameraPicture(track: track, isScreen: camera?.isScreen == true).id(ObjectIdentifier(track))
             } else {
-                AvatarView(account: account, size: 84, onMoment: camera != nil)
+                AvatarView(account: account, size: isSmall ? 40 : 84, onMoment: camera != nil)
             }
         }
         .overlay(alignment: .bottomLeading) { name }
@@ -160,7 +127,7 @@ private struct VideoTile: View {
         )
         .animation(.easeOut(duration: 0.15), value: isSpeaking)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(account.label), camera \(camera == nil ? "off" : "on")")
+        .accessibilityLabel("\(account.label), \(camera?.isScreen == true ? "sharing their screen" : "camera \(camera == nil ? "off" : "on")")")
     }
 
     private var name: some View {
@@ -169,23 +136,26 @@ private struct VideoTile: View {
                 .font(RingFont.ui(13, .medium))
                 .foregroundStyle(Palette.momentForeground)
                 .lineLimit(1)
-            if account.isSilicon { Text("Silicon").pixelLabel(10, color: Palette.momentMuted) }
+            if account.isSilicon, !isSmall { Text("Silicon").pixelLabel(10, color: Palette.momentMuted) }
         }
         .padding(.horizontal, 8)
         .frame(height: 24)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.momentBackground.opacity(0.7)))
-        .padding(8)
+        .padding(isSmall ? 4 : 8)
     }
 }
 
 /// A camera's picture, filling its tile unless that would cut most of it away: an upright phone's
-/// picture in a wide tile, or the other way round, shows whole.
+/// picture in a wide tile, or the other way round, shows whole. So does a screen, which is there to
+/// be read.
 private struct CameraPicture: View {
     var track: any VideoTrack
+    var isScreen: Bool
     @StateObject private var observer: TrackDelegateObserver
 
-    init(track: any VideoTrack) {
+    init(track: any VideoTrack, isScreen: Bool) {
         self.track = track
+        self.isScreen = isScreen
         _observer = StateObject(wrappedValue: TrackDelegateObserver(track: track))
     }
 
@@ -196,6 +166,7 @@ private struct CameraPicture: View {
     }
 
     private func fills(_ tile: CGSize) -> Bool {
+        if isScreen { return false }
         guard let picture = observer.dimensions, picture.width > 0, picture.height > 0, tile.width > 0, tile.height > 0 else { return true }
         let ratio = CGFloat(picture.width) / CGFloat(picture.height) / (tile.width / tile.height)
         return max(ratio, 1 / ratio) < 1.8

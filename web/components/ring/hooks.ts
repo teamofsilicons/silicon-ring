@@ -40,7 +40,7 @@ export function useOfferedAway(ringid: string) {
 }
 
 /** Whether the server has a feature that came after the first v1 (`features` in /v1/meta). Older servers have none. */
-export function useFeature(name: 'video' | 'handoff' | typeof SILICON_VIDEO) {
+export function useFeature(name: 'video' | 'handoff' | 'remove' | 'join' | 'screen_share' | typeof SILICON_VIDEO) {
   return useRing(state => state.meta?.features?.includes(name) ?? false);
 }
 

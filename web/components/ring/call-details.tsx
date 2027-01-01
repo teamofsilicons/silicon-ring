@@ -13,11 +13,12 @@ import { Skeleton } from '@teamofsilicons/silicon-ui/skeleton';
 import { Timeline, type TimelineEvent } from '@teamofsilicons/silicon-ui/timeline';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { api, errorMessage, fullTranscript, newIdempotencyKey, reportLink } from '@/lib/api';
-import { callDuration, clock, duration, fullDate, label, otherPeople, outcome, outcomeLabel, spokenDuration } from '@/lib/format';
+import { callDuration, canJoin, clock, duration, fullDate, label, otherPeople, outcome, outcomeLabel, spokenDuration } from '@/lib/format';
 import type { Account, Call, Recording, TranscriptEntry } from '@/lib/types';
 import { AudioPlayer } from './audio-player';
-import { useBlocks, useMe, useVideoWith } from './hooks';
+import { useBlocks, useFeature, useMe, useVideoWith } from './hooks';
 import { NameBlock, PersonAvatar, Pixel, SiliconBadge } from './identity';
+import { JoinButton } from './join-call';
 import { useRing, useRingStore } from './ring-context';
 import { RingRings } from './ring-mark';
 import styles from './details.module.css';
@@ -56,9 +57,11 @@ function timelineEvents(call: Call, entries: TranscriptEntry[]): TimelineEvent[]
       case 'joined':
         events.push({ ...base, title: 'joined' });
         break;
-      case 'left':
-        events.push({ ...base, title: 'left' });
+      case 'left': {
+        const by = entry.data.removed_by as Account | undefined;
+        events.push({ ...base, title: by ? `was removed by ${label(by)}` : 'left' });
         break;
+      }
       case 'invited': {
         const invitee = entry.data.invitee as { display_name?: string | null; id?: string } | undefined;
         events.push({ ...base, title: `invited ${invitee?.display_name || invitee?.id || 'someone'}`, icon: icon(UserPlus) });
@@ -102,6 +105,7 @@ function CallDetails({ ringid }: { ringid: string }) {
   const [recording, setRecording] = useState<Recording | null>(null);
   const [error, setError] = useState<string | null>(null);
   const videoWith = useVideoWith();
+  const join = useFeature('join');
   const [calling, setCalling] = useState<'audio' | 'video' | null>(null);
   const key = useRef(newIdempotencyKey());
   const [now] = useState(() => Date.now());
@@ -146,6 +150,7 @@ function CallDetails({ ringid }: { ringid: string }) {
   const result = outcome(call, meUuid);
   const length = callDuration(call);
   const live = call.state !== 'ended';
+  const joinable = join && canJoin(call, meUuid);
 
   async function callBack(kind: 'audio' | 'video') {
     setCalling(kind);
@@ -168,13 +173,13 @@ function CallDetails({ ringid }: { ringid: string }) {
         <NameBlock account={person} size="title" />
         {people.length > 1 ? <Pixel>With {people.slice(1).map(label).join(', ')}</Pixel> : null}
         <Pixel tone={result === 'missed' || result === 'declined' || result === 'failed' ? 'danger' : 'foreground'}>
-          {[outcomeLabel(result, call.direction), length ? duration(length) : null].filter(Boolean).join(' · ')}
+          {[joinable ? 'Going on now' : outcomeLabel(result, call.direction), length ? duration(length) : null].filter(Boolean).join(' · ')}
         </Pixel>
         <Pixel>{fullDate(call.created_at)}</Pixel>
       </header>
 
       <div className={styles.actions}>
-        {live ? (
+        {joinable ? <JoinButton call={call} /> : live ? (
           <ButtonLink href={`/call?id=${encodeURIComponent(call.ringid)}`} as={Link} variant="primary">Open the call</ButtonLink>
         ) : (
           <>
@@ -271,7 +276,9 @@ function CallDetails({ ringid }: { ringid: string }) {
 
       <section className={styles.card} aria-label="Transcript">
         <Pixel as="h2">Transcript</Pixel>
-        {speech.length ? (
+        {call.state !== 'ended' ? (
+          <p className={styles.muted}>What was said is here once the call is over.</p>
+        ) : speech.length ? (
           <ol className={styles.transcript}>
             {speech.map(entry => (
               <li key={entry.seq} className={styles.transcriptLine}>
@@ -284,7 +291,7 @@ function CallDetails({ ringid }: { ringid: string }) {
             ))}
           </ol>
         ) : (
-          <p className={styles.muted}>{call.answered_at ? 'Nothing was said yet.' : 'The call was never answered, so there is no transcript.'}</p>
+          <p className={styles.muted}>{call.answered_at ? 'Nothing was said.' : 'The call was never answered, so there is no transcript.'}</p>
         )}
       </section>
     </article>

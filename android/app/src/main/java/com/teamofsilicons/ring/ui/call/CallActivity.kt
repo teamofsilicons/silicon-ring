@@ -1,6 +1,8 @@
 package com.teamofsilicons.ring.ui.call
 
+import android.app.KeyguardManager
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -9,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +22,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamofsilicons.ring.call.CallPhase
 import com.teamofsilicons.ring.call.CallUi
 import com.teamofsilicons.ring.call.RecordingNotice
+import com.teamofsilicons.ring.call.Sharing
 import com.teamofsilicons.ring.data.Appearance
 import com.teamofsilicons.ring.ring
 import com.teamofsilicons.ring.ui.MainActivity
@@ -39,6 +43,13 @@ class CallActivity : ComponentActivity() {
 
     private var pendingAnswer by mutableStateOf<PendingAnswer?>(null)
     private var proximity: PowerManager.WakeLock? = null
+
+    /** The system asks what to share, the whole screen or one app, each time. */
+    private val screenConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val consent = result.data
+        val ringid = ring.calls.primary.value?.ringid
+        if (result.resultCode == RESULT_OK && consent != null && ringid != null) ring.calls.shareScreen(ringid, consent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,7 +79,7 @@ class CallActivity : ComponentActivity() {
             }
 
             LaunchedEffect(primary == null) { if (primary == null) finishAndRemoveTask() }
-            LaunchedEffect(primary?.phase, primary?.route, primary?.showsVideo, primary?.cameraOn) { primary?.let(::updateProximity) ?: releaseProximity() }
+            LaunchedEffect(primary?.phase, primary?.route, primary?.showsVideo, primary?.cameraOn, primary?.sharing) { primary?.let(::updateProximity) ?: releaseProximity() }
             LaunchedEffect(pendingAnswer) {
                 val answer = pendingAnswer ?: return@LaunchedEffect
                 pendingAnswer = null
@@ -110,6 +121,7 @@ class CallActivity : ComponentActivity() {
                     // access is undecided, follows the notice that says what it is for.
                     onAgreeToNotice = { permissions.withMicrophone { graph.recordingNotice.agree() } },
                     onOpenSettings = permissions::openAppSettings,
+                    onShareScreen = { askForScreen(ui.ringid) },
                     onMinimize = { moveTaskToBack(true) },
                 )
                 // Taking a call goes through the app, which shows the notice and asks for the microphone.
@@ -142,6 +154,20 @@ class CallActivity : ComponentActivity() {
         }
     }
 
+    /** The system's question does not show over the lock screen, and locking the phone ends the sharing. */
+    private fun askForScreen(ringid: String) {
+        val ask = {
+            runCatching { screenConsent.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()) }
+                .onFailure { ring.calls.shareFailed(ringid) }
+            Unit
+        }
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (!keyguard.isKeyguardLocked) return ask()
+        keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = ask()
+        })
+    }
+
     private fun showOverLockScreen() {
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
@@ -155,7 +181,7 @@ class CallActivity : ComponentActivity() {
 
     /** Turns the screen off at the ear while the call plays through the earpiece. */
     private fun updateProximity(ui: CallUi) {
-        val atEar = ui.joined && ui.phase != CallPhase.Ended && !ui.showsVideo && !ui.cameraOn &&
+        val atEar = ui.joined && ui.phase != CallPhase.Ended && !ui.showsVideo && !ui.cameraOn && ui.sharing == Sharing.Off &&
             (ui.route?.type ?: CallEndpointCompat.TYPE_EARPIECE) == CallEndpointCompat.TYPE_EARPIECE
         if (!atEar) return releaseProximity()
         if (proximity?.isHeld == true) return

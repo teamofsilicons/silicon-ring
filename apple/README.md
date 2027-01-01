@@ -1,6 +1,6 @@
 # Ring for iPhone, iPad and Mac
 
-Last updated: 2026-12-29
+Last updated: 2027-01-01
 
 Native SwiftUI apps for carbons. One xcodegen project builds two targets from shared code:
 
@@ -16,8 +16,8 @@ Native SwiftUI apps for carbons. One xcodegen project builds two targets from sh
 | `RingKit/Models` | Codable mirrors of the wire types, realtime frames and push payloads |
 | `RingKit/Networking` | `APIClient` (async/await, Bearer token, error bodies) and `RealtimeConnection` (`/v1/ws` with ping, backoff, network and wake reconnects) |
 | `RingKit/Auth` | PKCE sign-in through `WebAuthenticationSession`, Keychain session storage |
-| `RingKit/Calls` | `CallMedia` (LiveKit 2.17.0; the microphone is published with platform voice processing, Opus 32 kbps, RED on, DTX off; the camera as VP8 with simulcast, up to 1280x720 at 30 fps, with adaptive stream and dynacast), `CallSession`, the `CallSystem` protocol the platforms implement |
-| `RingKit/App` | `AppModel`: session, history, rings, call flows, the camera (`AppModel+Video`), moving a call between devices (`AppModel+Offers`), reconciliation |
+| `RingKit/Calls` | `CallMedia` (LiveKit 2.17.0; the microphone is published with platform voice processing, Opus 32 kbps, RED on, DTX off; the camera as VP8 with simulcast, up to 1280x720 at 30 fps, with adaptive stream and dynacast), `SharedScreen` (ScreenCaptureKit and the system's own picker), `CallSession`, the `CallSystem` protocol the platforms implement |
+| `RingKit/App` | `AppModel`: session, history, rings, call flows, the camera and the shared screen (`AppModel+Video`), moving a call between devices (`AppModel+Offers`), reconciliation |
 | `RingKit/Views`, `RingKit/Design` | Every screen, the design tokens and components |
 | `iOS/` | App entry, `CallKitBridge` (PushKit + CallKit), the speaker control (earpiece/speaker on iPhone, always speaker on iPad) |
 | `macOS/` | App entry, menu bar, `MacCallSystem` (ringing panel, notification, ringtone), login item |
@@ -51,9 +51,16 @@ xcrun devicectl device process launch --device <udid> com.teamofsilicons.ring
 - A device asked to take a call shows a prompt over the app, and a notification (category `RING_HANDOFF`: Take call, Not now) when the app is not in front: the server's `call.handoff` push on iOS, one the app posts itself on a Mac that is running.
 - `com.teamofsilicons.ring:/call/<ringid>` opens a call: it is taken at once when it stands offered to this device, and otherwise its details open, with the banner to switch while another device carries it.
 
+## People and sharing the screen
+
+- People on a call takes somebody off it (`remove`), Recents and a call's details offer Join on a call that is still going (`join`), and the call screen shares the screen (`screen_share`): each only on a server whose `/v1/meta` lists that feature.
+- What to share is chosen in the system's picker (`SCContentSharingPicker`), so the Mac needs no screen recording permission. On iPhone and iPad this exists from iOS 27, with the `screen-capture` background mode; on earlier versions Share screen does not show. There is no broadcast extension.
+- A person sends one picture: sharing turns the camera off, and turning the camera on ends the sharing. The screen goes out at up to 1920x1080 and 15 pictures a second, without its sound. A still screen is sent again about once a second, because a silicon looks at the newest picture.
+- The simulator has no ScreenCaptureKit; a Debug build draws a screen there.
+
 ## Testing without a camera or microphone
 
-Debug builds take launch arguments (`RingKit/Support/DevHooks.swift`) that sign in with a development session, place, answer, offer and move calls, and, with `-RingDevMedia YES`, use a drawn picture as the camera, keep the audio engine off and ring silently. The simulator always draws its camera. To run a Mac build next to an installed Ring, give it its own identity with `PRODUCT_BUNDLE_IDENTIFIER=com.teamofsilicons.ring.dev`: settings and the Keychain session go by the bundle id.
+Debug builds take launch arguments (`RingKit/Support/DevHooks.swift`) that sign in with a development session, place, answer, join, offer and move calls, share the screen, and, with `-RingDevMedia YES`, use a drawn picture as the camera, keep the audio engine off and ring silently. The simulator always draws its camera. To run a Mac build next to an installed Ring, give it its own identity with `PRODUCT_BUNDLE_IDENTIFIER=com.teamofsilicons.ring.dev`: settings and the Keychain session go by the bundle id.
 
 ## Servers
 

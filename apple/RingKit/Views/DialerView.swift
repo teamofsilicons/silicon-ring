@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// New call (or add person): an id field with a live lookup, and recent people below.
+/// New call, or the people on this one: an id field with a live lookup, and recent people below. On
+/// a call, who is on it comes first, with Remove for those this account may take off it.
 struct DialerView: View {
     var mode: DialerMode
     @Environment(AppModel.self) private var model
@@ -15,7 +16,7 @@ struct DialerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(mode == .call ? "New call" : "Add person")
+                Text(mode == .call ? "New call" : (listsPeople ? "People on this call" : "Add person"))
                     .font(RingFont.display(26))
                     .foregroundStyle(Palette.ink)
                 Spacer()
@@ -24,6 +25,12 @@ struct DialerView: View {
                     .keyboardShortcut(.cancelAction)
             }
             .padding(.bottom, 16)
+
+            if listsPeople, let session = model.activeCall {
+                PeopleOnCall(session: session)
+                    .padding(.bottom, 20)
+                SectionLabel(text: "Add somebody")
+            }
 
             HStack(spacing: 10) {
                 Image(systemName: "at")
@@ -66,6 +73,7 @@ struct DialerView: View {
                     .padding(.top, 16)
             }
 
+            let people = offered
             if !people.isEmpty {
                 SectionLabel(text: "Recent people")
                     .padding(.top, 24)
@@ -106,8 +114,18 @@ struct DialerView: View {
         .background(Palette.background.ignoresSafeArea())
         .animation(.smooth(duration: 0.2), value: lookup?.account.uuid)
         .presentationDetents([.large])
-        .onAppear { focused = true }
+        // A phone's keyboard would cover who is on the call.
+        .onAppear { focused = !listsPeople || !Metrics.isTouch }
         .task(id: text) { await search() }
+    }
+
+    private var listsPeople: Bool { mode == .invite && model.meta?.hasRemove == true }
+
+    /// Recent people, on a call without those it is with already.
+    private var offered: [RecentPerson] {
+        guard mode == .invite, let call = model.activeCall?.call else { return people }
+        let there = Set((call.joined.map(\.account) + call.ringingPeople).map(\.uuid))
+        return people.filter { !there.contains($0.account.uuid) }
     }
 
     private var normalized: String? {
@@ -222,6 +240,79 @@ struct DialerView: View {
             Task {
                 if await model.invite(account.uuid) { dismiss() }
             }
+        }
+    }
+}
+
+/// Who is on the call, or still being rung, and Remove for those this account may take off it.
+private struct PeopleOnCall: View {
+    var session: CallSession
+    @Environment(AppModel.self) private var model
+    @State private var removing: Account?
+    /// Being taken off right now.
+    @State private var busy: Set<String> = []
+
+    var body: some View {
+        let ringing = session.call.ringingPeople
+        let people = session.call.joined.map(\.account).filter { $0.uuid != session.myUUID } + ringing
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLabel(text: "On the call")
+            ViewThatFits(in: .vertical) {
+                rows(people, ringing: ringing)
+                ScrollView { rows(people, ringing: ringing) }
+            }
+            .frame(maxHeight: 230)
+            .fixedSize(horizontal: false, vertical: people.count < 5)
+            .ringCard()
+        }
+        .alert("Remove \(removing?.label ?? "them") from the call?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { person in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { remove(person) }
+        } message: { _ in
+            Text("They can come back only if somebody adds them again.")
+        }
+    }
+
+    private func rows(_ people: [Account], ringing: [Account]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(people.enumerated()), id: \.element.uuid) { index, person in
+                if index > 0 { Hairline().padding(.leading, 56) }
+                row(person, rings: ringing.contains { $0.uuid == person.uuid })
+            }
+        }
+    }
+
+    private func row(_ person: Account, rings: Bool) -> some View {
+        HStack(spacing: 12) {
+            AvatarView(account: person, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(person.label).font(RingFont.ui(15, .medium)).foregroundStyle(Palette.foreground).lineLimit(1)
+                if rings {
+                    Text("Ringing").pixelLabel(10)
+                } else {
+                    Text(person.id).pixelID(10).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            KindBadge(account: person)
+            if session.call.canRemove(person.uuid, me: session.myUUID) {
+                Button(rings ? "Stop" : "Remove") {
+                    if rings { remove(person) } else { removing = person }
+                }
+                .buttonStyle(RingButtonStyle(kind: .secondary, small: true))
+                .disabled(busy.contains(person.uuid))
+                .accessibilityLabel(rings ? "Stop ringing \(person.label)" : "Remove \(person.label)")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func remove(_ person: Account) {
+        busy.insert(person.uuid)
+        Task {
+            await model.remove(person)
+            busy.remove(person.uuid)
         }
     }
 }

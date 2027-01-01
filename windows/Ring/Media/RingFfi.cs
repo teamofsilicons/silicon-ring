@@ -56,8 +56,16 @@ internal static unsafe partial class RingFfi
     [LibraryImport(Library, EntryPoint = "ring_media_camera_push_nv12")]
     public static partial int CameraPushNv12(nint media, byte* y, int yStride, byte* uv, int uvStride, int width, int height);
 
-    [LibraryImport(Library, EntryPoint = "ring_media_camera_stop")]
-    public static partial int CameraStop(nint media);
+    /// <summary>Publishes the screen in place of the camera. Blocks for up to about 10 seconds.</summary>
+    [LibraryImport(Library, EntryPoint = "ring_media_screen_start")]
+    public static partial int ScreenStart(nint media, int width, int height);
+
+    [LibraryImport(Library, EntryPoint = "ring_media_screen_push_bgra")]
+    public static partial int ScreenPushBgra(nint media, byte* bgra, int stride, int width, int height);
+
+    /// <summary>Turns off the camera or the shared screen, whichever is on.</summary>
+    [LibraryImport(Library, EntryPoint = "ring_media_video_stop")]
+    public static partial int VideoStop(nint media);
 
     [LibraryImport(Library, EntryPoint = "ring_media_disconnect")]
     public static partial void Disconnect(nint media);

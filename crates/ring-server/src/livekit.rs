@@ -24,6 +24,7 @@ const SERVER_TOKEN_TTL: Duration = Duration::from_secs(6 * 3600);
 /// LiveKit's `TrackSource` numbers.
 const SOURCE_CAMERA: i32 = 1;
 const SOURCE_MICROPHONE: i32 = 2;
+const SOURCE_SCREEN_SHARE: i32 = 3;
 /// A device publishes its microphone well within this many seconds of joining.
 const MICROPHONE_EXPECTED_SECS: i64 = 5;
 const ON_DEVICE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -78,10 +79,11 @@ impl LiveKit {
         AccessToken::with_api_key(&self.api_key, &self.api_secret)
     }
 
-    /// A grant for one carbon device: join `room`, publish a microphone and a camera, and subscribe.
+    /// A grant for one carbon device: join `room`, publish a microphone and a camera or its screen
+    /// (never the screen's sound), and subscribe.
     /// With `preroll`, the device joins a call in progress, where the recorder is listening: it
     /// may also send data, to stream its microphone's pre-roll to the recorder. `silicon_video`:
-    /// silicons on the call see its camera.
+    /// silicons on the call see its camera or screen.
     pub fn device_grant(
         &self,
         room: &str,
@@ -97,7 +99,7 @@ impl LiveKit {
             can_publish: Some(true),
             can_subscribe: Some(true),
             can_publish_data: Some(preroll),
-            can_publish_sources: vec!["microphone".into(), "camera".into()],
+            can_publish_sources: vec!["microphone".into(), "camera".into(), "screen_share".into()],
             can_update_own_metadata: Some(false),
             ..Default::default()
         };
@@ -192,7 +194,7 @@ impl LiveKit {
                 can_subscribe: true,
                 can_publish: true,
                 can_publish_data: preroll,
-                can_publish_sources: vec![SOURCE_MICROPHONE, SOURCE_CAMERA],
+                can_publish_sources: vec![SOURCE_MICROPHONE, SOURCE_CAMERA, SOURCE_SCREEN_SHARE],
                 hidden: false,
                 can_update_metadata: false,
                 ..Default::default()

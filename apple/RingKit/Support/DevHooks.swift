@@ -11,6 +11,9 @@ import Foundation
 ///   a call offered to this device.
 /// - `-RingDevCall c:…` calls that person once Ring is signed in; with `-RingDevVideo YES` it is a
 ///   video call. `-RingDevVideo YES` also turns the camera on in a call answered or moved here.
+/// - `-RingDevShare YES` shares a screen ten seconds into a call: with `-RingDevMedia YES`, and on the
+///   simulator, a drawn one, or on the Mac Ring's own window; otherwise the system's picker opens.
+/// - `-RingDevJoin YES` joins a call that goes on without this account.
 /// - `-RingDevOffer <device name>` offers the call to that device of this account five seconds in.
 /// - `-RingDevMedia YES` uses a drawn picture for the camera, leaves the audio engine off and rings
 ///   silently, so a test call touches neither the real camera nor the microphone (DevCamera.swift).
@@ -100,6 +103,12 @@ enum DevHooks {
     @MainActor
     static func joined(_ session: CallSession, model: AppModel) {
         if devVideo, session.role != .outgoing { model.setCamera(true) }
+        if launchValue("RingDevShare")?.lowercased() == "yes" {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                if model.activeCall === session { model.shareScreen() }
+            }
+        }
         guard let name = launchValue("RingDevOffer") else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(5))
@@ -130,6 +139,10 @@ enum DevHooks {
 
     @MainActor
     static func callChanged(model: AppModel) {
+        if launchValue("RingDevJoin")?.lowercased() == "yes", model.activeCall?.isLive != true,
+           let call = model.liveCalls.values.first(where: { $0.state == .active && model.canJoin($0) }) {
+            model.joinCall(call)
+        }
         guard autoHandoff, let elsewhere = model.callOnOtherDevice else { return }
         let ringid = elsewhere.call.ringid
         Task { @MainActor in

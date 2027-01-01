@@ -39,7 +39,7 @@ enum Format {
     static func outcome(of call: Call, me: String?) -> String {
         switch call.state {
         case .ringing: return "Ringing"
-        case .active: return "On call"
+        case .active: return me.flatMap(call.participant(uuid:))?.state == .joined ? "On call" : "Going on now"
         case .voicemail: return "Voicemail"
         case .ended, .unknown: break
         }
@@ -59,6 +59,13 @@ enum Format {
         case .serverRestart: return "Dropped"
         case .completed, .unknown, .none: return call.voicemailID != nil ? "Voicemail" : "Ended"
         }
+    }
+
+    /// The line of somebody who is off the call: they left, or were taken off it.
+    static func left(_ entry: TranscriptEntry, who: String, myUUID: String?) -> String {
+        guard let by = entry.data["removed_by"] else { return "\(who) left" }
+        let name = by["uuid"]?.stringValue == myUUID ? "you" : by["display_name"]?.stringValue ?? by["id"]?.stringValue ?? "someone"
+        return "\(who) \(who == "You" ? "were" : "was") removed by \(name)"
     }
 
     /// Whether a Recents row shows as missed (danger colour).

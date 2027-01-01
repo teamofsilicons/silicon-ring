@@ -1,6 +1,6 @@
 # Ring for Windows
 
-Last updated: 2026-12-26
+Last updated: 2027-01-01
 
 The native Windows app for carbons: WinUI 3 in C# on .NET 10 and the Windows App SDK, with call
 audio and video from `ring_ffi.dll`, a small Rust library over `ring-core` and LiveKit (WASAPI with
@@ -20,8 +20,8 @@ Ring sends no telemetry. The .NET CLI's own telemetry is switched off in CI with
 | `Ring/App.xaml(.cs)` | Theme resources and styles, tray, ringing windows, notification actions |
 | `Ring/Themes/Tokens.xaml` | The design tokens of `udd/design.md` as light and dark theme resources |
 | `Ring/Api/` | REST client, wire models (`udd/api.md`) and the realtime socket |
-| `Ring/Services/` | Session (DPAPI), sign-in (PKCE + loopback), call state machine with its cameras and handoff, call links, sounds, notifications, tray, startup |
-| `Ring/Media/` | P/Invoke for `ring_ffi.dll`, the `CallMedia` wrapper, this PC's camera and the newest picture of each camera |
+| `Ring/Services/` | Session (DPAPI), sign-in (PKCE + loopback), call state machine with its cameras, screens and handoff, call links, sounds, notifications, tray, startup |
+| `Ring/Media/` | P/Invoke for `ring_ffi.dll`, the `CallMedia` wrapper, this PC's camera and screen, and the newest picture of everyone else's |
 | `Ring/Views/`, `Ring/Controls/` | Windows, pages and controls |
 | `Ring/SelfTest.cs` | Debug builds only: draws the call screens and checks them |
 | `native/ring_ffi.h` | The C contract of `ring_ffi.dll` (`crates/ring-ffi`) |
@@ -117,8 +117,8 @@ session belongs to the server that issued it, so choosing another one means sign
   `ring_media_connect`. Events (state, active speakers, levels) come back as JSON on a native
   thread and are marshalled to the UI thread. If audio drops, or Ring restarts while the server
   says this PC still carries a call, Ring reclaims it with `POST /v1/calls/{ringid}/media` within
-  the server's 30 s grace period. Interim transcript lines are replaced by the final entry with
-  the same `segment_id`.
+  the server's 30 s grace period. What is being said does not show during a call; the
+  call's own page has it once the call is over.
 - **Video.** Shown where `GET /v1/meta` lists `video`. "Video call" next to Call places the call
   with `"video": true`; answering such a call turns the camera on, "Answer without video" doesn't,
   and any carbon can turn a camera on in any call. The camera is opened with
@@ -127,10 +127,23 @@ session belongs to the server that issued it, so choosing another one means sign
   that has the camera open is joined read-only. Other people's pictures arrive through
   `ring_media_set_frame_callback`, are copied into one buffer per person, and the UI thread draws
   the newest. Leaving a call always stops the camera and its last picture first, then
-  `ring_media_camera_stop`, `ring_media_set_frame_callback(NULL)` and `ring_media_disconnect`.
+  `ring_media_video_stop`, `ring_media_set_frame_callback(NULL)` and `ring_media_disconnect`.
   Ring is unpackaged, so Windows does not ask before it opens the camera; when Settings, Privacy
   and security, Camera keeps desktop apps away from it, the call goes on without your video and
   offers to open that page. The display stays on while video shows.
+- **Sharing a screen.** Where `GET /v1/meta` lists `screen_share`, **Share** on an answered call asks
+  with Windows' own picker (`GraphicsCapturePicker`) which display or window to share, in place of
+  the camera: a person shows one picture at a time. `Windows.Graphics.Capture` draws it into a
+  Direct3D device of Ring's own, and the newest picture goes to `ring_media_screen_push_bgra` at most
+  15 times a second; while nothing moves, the library sends the last one again. Windows marks what
+  is shared with a border, and "Stop sharing", turning the camera on, closing the window or
+  unplugging the display ends it. A screen that somebody else shares takes most of the call screen,
+  with the others in a strip below.
+- **People.** **People** on the call screen lists who is on the call or being rung, and adds
+  somebody. Where `GET /v1/meta` lists `remove`, whoever placed the call can take anyone off it, and
+  the others those they invited (`POST /v1/calls/{ringid}/remove`). Where it lists `join`, a call
+  that goes on without you, because you missed, declined or left it, says "GOING ON NOW" in Recents
+  and on its own page, with **Join** (`POST /v1/calls/{ringid}/join`).
 - **Handoff.** When the call is active on another of your devices, a banner offers
   "On a call with … on <device> · Switch to this PC"; when another device takes it, this one
   disconnects on `call.handoff` and shows "Moved to <device>" (the device's name, else a word

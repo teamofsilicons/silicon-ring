@@ -56,12 +56,8 @@ enum DemoMode {
                 ringid: call.ringid, localUUID: UUID(), role: .outgoing, myUUID: fixtures.me.uuid,
                 call: call, invitationID: call.invitations.first?.invitationID)
             session.mediaState = .connected
-            session.lines = fixtures.lines
-            if let speaking = fixtures.speaking {
-                session.addPartial(speaker: speaking.account, segmentID: "demo-speaking", text: speaking.text)
-                if let identity = call.participant(uuid: speaking.account.uuid)?.mediaIdentity {
-                    session.speakingIdentities = [identity]
-                }
+            if let speaking = fixtures.speaking, let identity = call.participant(uuid: speaking.uuid)?.mediaIdentity {
+                session.speakingIdentities = [identity]
             }
             model.activeCall = session
         }

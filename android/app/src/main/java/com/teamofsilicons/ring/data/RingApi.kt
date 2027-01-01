@@ -132,6 +132,14 @@ class RingApi(
     suspend fun invite(ringid: String, to: String, idempotencyKey: String = UUID.randomUUID().toString()): InvitedCall =
         post("v1/calls/${seg(ringid)}/invite", InviteToCall.serializer(), InviteToCall(to), InvitedCall.serializer(), idempotencyKey)
 
+    /** Takes somebody off the call, or stops it ringing for them. */
+    suspend fun remove(ringid: String, who: String): CallEnvelope =
+        post("v1/calls/${seg(ringid)}/remove", RemoveFromCall.serializer(), RemoveFromCall(who), CallEnvelope.serializer())
+
+    /** Comes onto a call that goes on without this person. */
+    suspend fun join(ringid: String): CallWithMedia =
+        post("v1/calls/${seg(ringid)}/join", JsonObject.serializer(), JsonObject(emptyMap()), CallWithMedia.serializer())
+
     suspend fun media(ringid: String): CallWithMedia =
         post("v1/calls/${seg(ringid)}/media", JsonObject.serializer(), JsonObject(emptyMap()), CallWithMedia.serializer())
 

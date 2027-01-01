@@ -294,6 +294,12 @@ struct Meta: Codable, Sendable {
     var siliconsSeeVideo: Bool { features?.contains(AppInfo.supports) == true }
     /// Offering a call to another device.
     var hasHandoff: Bool { features?.contains("handoff") == true }
+    /// Taking people off a call.
+    var hasRemove: Bool { features?.contains("remove") == true }
+    /// Coming onto a call that goes on without this account.
+    var hasJoin: Bool { features?.contains("join") == true }
+    /// A screen in place of the camera.
+    var hasScreenShare: Bool { features?.contains("screen_share") == true }
 
     enum CodingKeys: String, CodingKey {
         case version, limits, voices, features
@@ -390,9 +396,11 @@ struct Participant: Codable, Sendable, Hashable {
     var device: DeviceRef?
     var representative: RepresentativeInfo?
     var mediaIdentity: String?
+    /// Somebody else took them off the call. Older servers leave it out.
+    var removed: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case account, state, device, representative
+        case account, state, device, representative, removed
         case joinedAt = "joined_at"
         case leftAt = "left_at"
         case invitedBy = "invited_by"
@@ -466,6 +474,31 @@ struct Call: Codable, Sendable, Hashable, Identifiable {
 
     func ringingInvitation(for uuid: String) -> Invitation? {
         invitations.first { $0.to.uuid == uuid && $0.state == .ringing }
+    }
+
+    /// Whether this account can come onto a call that goes on without it: it missed it, declined it
+    /// or left.
+    func canJoin(me: String) -> Bool {
+        guard state == .ringing || state == .active else { return false }
+        let mine = participant(uuid: me)
+        let newest = invitations.filter { $0.to.uuid == me }.max { $0.createdAt < $1.createdAt }
+        return mine?.state != .joined && mine?.removed != true && newest?.state != .cancelled
+    }
+
+    /// Whether this account can take someone off the call: whoever placed it anyone, the others only
+    /// those they invited.
+    func canRemove(_ uuid: String, me: String) -> Bool {
+        guard uuid != me, participant(uuid: me)?.state == .joined else { return false }
+        if createdBy.uuid == me { return true }
+        if let there = participants.last(where: { $0.account.uuid == uuid && $0.state == .joined }) { return there.invitedBy?.uuid == me }
+        let rings = invitations.filter { $0.to.uuid == uuid && $0.state == .ringing }
+        return !rings.isEmpty && rings.allSatisfy { $0.from.uuid == me }
+    }
+
+    /// Everybody it rings for right now, without who is on it already.
+    var ringingPeople: [Account] {
+        var seen = Set(joined.map(\.account.uuid))
+        return invitations.filter { $0.state == .ringing }.map(\.to).filter { seen.insert($0.uuid).inserted }
     }
 
     /// The person this call is "with", from the viewer's side.
@@ -675,6 +708,10 @@ struct InviteToCall: Encodable, Sendable {
     var to: String
 }
 
+struct RemoveFromCall: Encodable, Sendable {
+    var to: String
+}
+
 struct CallEnvelope: Decodable, Sendable {
     var call: Call
 }
@@ -733,9 +770,6 @@ struct TranscriptEntry: Codable, Sendable, Hashable, Identifiable {
     var data: JSONValue
 
     var id: Int { seq }
-
-    /// For `speech`: the id of the `transcript.partial` events this entry finalises, when sent.
-    var segmentID: String? { data["segment_id"]?.stringValue }
 
     enum CodingKeys: String, CodingKey {
         case seq, at, kind, actor, text, data

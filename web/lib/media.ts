@@ -1,7 +1,7 @@
 import {
   type AudioCaptureOptions, ConnectionState, createLocalAudioTrack, createLocalVideoTrack, DisconnectReason, type LocalAudioTrack,
-  type LocalVideoTrack, type Participant, type RemoteTrack, Room, RoomEvent, Track, type TrackPublication, type VideoCaptureOptions,
-  VideoPresets,
+  type LocalTrack, type LocalVideoTrack, type Participant, type RemoteTrack, Room, RoomEvent, type ScreenShareCaptureOptions, ScreenSharePresets, Track, type TrackPublication,
+  type VideoCaptureOptions, VideoPresets,
 } from 'livekit-client';
 import { Preroll } from './preroll';
 import type { MediaGrant } from './types';
@@ -25,11 +25,13 @@ interface StandbyEntry {
   over: () => void;
 }
 
-/** A camera that is on in the room and whose picture has arrived here. */
+/** A camera that is on in the room, or a screen that somebody shares, whose picture has arrived here. */
 export interface CameraFeed {
   /** Whose it is, as in a participant's media_identity. */
   identity: string;
   trackSid: string;
+  /** It is their screen, which is shown whole. */
+  screen: boolean;
   /** This browser's own camera: which one it is, and whether it faces away from the person. */
   own: { deviceId: string | null; facesAway: boolean } | null;
 }
@@ -67,6 +69,20 @@ function cameraMessage(error: unknown) {
   return 'Your camera could not be started.';
 }
 
+/** Why a screen can't be shared; null when the person only chose nothing to share. */
+function screenMessage(error: unknown) {
+  const name = error instanceof DOMException ? error.name : '';
+  // The same error for both, and only its text says which: this computer doesn't let the browser record the screen.
+  if (name === 'NotAllowedError' && /system/i.test((error as DOMException).message)) {
+    return 'This computer doesn’t let your browser record the screen. Allow it in the system’s privacy settings, then open the browser again.';
+  }
+  if (name === 'NotAllowedError' || name === 'AbortError') return null;
+  return 'Your screen could not be shared.';
+}
+
+/** Phones' browsers can't share a screen. */
+export const canShareScreen = () => typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia);
+
 /** Phones and tablets: they have a front and a back camera, and stop the camera of a page that is put away. */
 export function isHandheld() {
   const agent = navigator.userAgent;
@@ -84,9 +100,15 @@ const CAPTURE: AudioCaptureOptions = {
 // At most 1280×720 at 30 frames a second. A phone held upright sends it upright.
 const CAMERA: VideoCaptureOptions = { resolution: VideoPresets.h720.resolution, facingMode: 'user' };
 
+// Sharp text matters more than smooth movement. Never the screen's sound, which the server refuses. This tab is left out
+// of the choice: it would show itself in itself.
+const SCREEN: ScreenShareCaptureOptions = {
+  audio: false, contentHint: 'detail', resolution: ScreenSharePresets.h1080fps15.resolution, selfBrowserSurface: 'exclude', surfaceSwitching: 'include',
+};
+
 /**
  * The LiveKit side of one call on this browser: join with the server's media grant, publish exactly one microphone
- * track and at most one camera track, play every remote audio track, and report who is speaking and whose camera is on
+ * track and at most one picture (the camera or the screen), play every remote audio track, and report who is speaking and whose camera is on
  * by LiveKit identity (matched to participants' media_identity by the caller).
  */
 export class CallMedia {
@@ -483,17 +505,64 @@ export class CallMedia {
     }
   }
 
-  /** Whose cameras are on: a camera publication that isn't muted. `null` when the room is gone. */
+  /**
+   * Lets the person choose a screen, a window or a tab, and returns what publishes it; null when they chose none. Must run
+   * inside a user gesture. The camera has to be off before it is published: a person shows one picture. It ends with
+   * `stopScreen`, or from the browser's own bar, after which LiveKit takes the track back.
+   */
+  async chooseScreen(): Promise<(() => Promise<void>) | null> {
+    const room = this.room;
+    if (room?.state !== ConnectionState.Connected) return null;
+    let track: LocalTrack | undefined;
+    try {
+      [track] = await room.localParticipant.createScreenTracks(SCREEN);
+    } catch (error) {
+      const message = screenMessage(error);
+      if (message) throw new Error(message);
+    }
+    if (!track) return null;
+    return async () => {
+      // The call was left, or the sharing stopped again, while the choice was open.
+      if (this.room !== room || track.mediaStreamTrack.readyState === 'ended') {
+        track.stop();
+        return;
+      }
+      try {
+        await room.localParticipant.publishTrack(track, {
+          source: Track.Source.ScreenShare, screenShareEncoding: ScreenSharePresets.h1080fps15.encoding,
+          // The smaller copy, for small tiles and for silicons, stays large enough to read.
+          screenShareSimulcastLayers: [ScreenSharePresets.h720fps15],
+        });
+      } catch {
+        track.stop();
+        if (this.room === room) throw new Error('Your screen could not be shared.');
+      }
+    };
+  }
+
+  async stopScreen() {
+    await this.room?.localParticipant.setScreenShareEnabled(false);
+  }
+
+  /** What someone shows: their screen while they share one, else their camera. */
+  private shown(participant: Participant): TrackPublication | undefined {
+    return [Track.Source.ScreenShare, Track.Source.Camera]
+      .map(source => participant.getTrackPublication(source))
+      .find(publication => publication?.track && !publication.isMuted);
+  }
+
+  /** Whose cameras are on, and who shares a screen: a publication that isn't muted. `null` when the room is gone. */
   private updateCameras(room: Room | null) {
     if (room && this.room !== room) return;
     const participants: Participant[] = room ? [room.localParticipant, ...room.remoteParticipants.values()] : [];
     const cameras = participants.flatMap((participant): CameraFeed[] => {
-      const publication = participant.getTrackPublication(Track.Source.Camera);
-      if (!publication?.track || publication.isMuted) return [];
+      const publication = this.shown(participant);
+      if (!publication?.track) return [];
       const settings = participant.isLocal ? publication.track.mediaStreamTrack.getSettings() : null;
       return [{
         identity: participant.identity,
         trackSid: publication.trackSid,
+        screen: publication.source === Track.Source.ScreenShare,
         own: settings ? { deviceId: settings.deviceId ?? null, facesAway: settings.facingMode === 'environment' } : null,
       }];
     });
@@ -502,11 +571,11 @@ export class CallMedia {
     this.handlers.onCameras(cameras);
   }
 
-  /** Plays someone's camera in a video element, until the returned function is called. */
+  /** Plays someone's camera or screen in a video element, until the returned function is called. */
   showCamera(trackSid: string, element: HTMLVideoElement): () => void {
     const room = this.room;
     const participants: Participant[] = room ? [room.localParticipant, ...room.remoteParticipants.values()] : [];
-    const track = participants.map(participant => participant.getTrackPublication(Track.Source.Camera)).find(publication => publication?.trackSid === trackSid)?.track;
+    const track = participants.map(participant => participant.trackPublications.get(trackSid)).find(Boolean)?.track;
     track?.attach(element);
     return () => {
       track?.detach(element);

@@ -458,9 +458,15 @@ pub mod features {
     /// Ringing carbon devices can pre-connect silently via `POST /v1/calls/{ringid}/standby`
     /// and unlock in place on `POST /v1/calls/{ringid}/accept`.
     pub const STANDBY: &str = "standby";
+    /// `POST /v1/calls/{ringid}/remove`, and `removed` on a participant.
+    pub const REMOVE: &str = "remove";
+    /// `POST /v1/calls/{ringid}/join`.
+    pub const JOIN: &str = "join";
+    /// Media grants that may publish a screen in place of a camera.
+    pub const SCREEN_SHARE: &str = "screen_share";
 
     /// What every server of this version does.
-    pub const ALL: [&str; 7] = [
+    pub const ALL: [&str; 10] = [
         VIDEO,
         HANDOFF,
         INTERFACE_DEVICES,
@@ -468,6 +474,9 @@ pub mod features {
         OPUS_AUDIO,
         RECORDING_ARCHIVE,
         STANDBY,
+        REMOVE,
+        JOIN,
+        SCREEN_SHARE,
     ];
 }
 
@@ -630,6 +639,9 @@ pub struct RepresentativeInfo {
 pub struct Participant {
     pub account: Account,
     pub state: ParticipantState,
+    /// They are `left` because somebody took them off the call. Absent from older servers.
+    #[serde(default)]
+    pub removed: bool,
     pub joined_at: Time,
     pub left_at: Option<Time>,
     pub invited_by: Option<Account>,
@@ -691,8 +703,8 @@ pub struct Call {
     pub invitations: Vec<Invitation>,
     pub recording: RecordingSummary,
     pub voicemail_id: Option<String>,
-    /// Started as a video call, or someone turned a camera on during it. Absent from older
-    /// servers. Who has a camera on right now is in the LiveKit room, like who is muted.
+    /// Started as a video call, or someone turned a camera on during it (a shared screen is not
+    /// one). Absent from older servers. Who has a camera on right now is in the LiveKit room, like who is muted.
     #[serde(default)]
     pub video: bool,
 }
@@ -710,6 +722,56 @@ impl Call {
         self.invitations
             .iter()
             .find(|i| i.to.uuid == uuid && i.state == InvitationState::Ringing)
+    }
+
+    fn is_on(&self, uuid: &str) -> bool {
+        self.joined().any(|p| p.account.uuid == uuid)
+    }
+
+    /// Everybody the call rings for right now, without who is on it already.
+    pub fn ringing_people(&self) -> Vec<&Account> {
+        let mut people: Vec<&Account> = Vec::new();
+        for invitation in &self.invitations {
+            let to = &invitation.to;
+            if invitation.state == InvitationState::Ringing
+                && !self.is_on(&to.uuid)
+                && !people.iter().any(|a| a.uuid == to.uuid)
+            {
+                people.push(to);
+            }
+        }
+        people
+    }
+
+    /// Whether `me` can come onto this call, which goes on without them: they missed it, declined
+    /// it or left. [`features::JOIN`] says whether the server lets anyone.
+    pub fn can_join(&self, me: &str) -> bool {
+        let mine = self.participants.iter().find(|p| p.account.uuid == me);
+        let invited = self.invitations.iter().rev().find(|i| i.to.uuid == me);
+        matches!(self.state, CallState::Ringing | CallState::Active)
+            && !mine.is_some_and(|p| p.removed || p.state == ParticipantState::Joined)
+            && !invited.is_some_and(|i| i.state == InvitationState::Cancelled)
+    }
+
+    /// Whether `me` can take `uuid` off the call, or stop it ringing for them: whoever placed it
+    /// can for anyone, the others only for those they invited. [`features::REMOVE`] says whether
+    /// the server lets anyone.
+    pub fn can_remove(&self, uuid: &str, me: &str) -> bool {
+        if uuid == me || !self.is_on(me) {
+            return false;
+        }
+        if self.created_by.uuid == me {
+            return true;
+        }
+        if let Some(on) = self.joined().find(|p| p.account.uuid == uuid) {
+            return on.invited_by.as_ref().is_some_and(|by| by.uuid == me);
+        }
+        let mut rings = self
+            .invitations
+            .iter()
+            .filter(|i| i.to.uuid == uuid && i.state == InvitationState::Ringing)
+            .peekable();
+        rings.peek().is_some() && rings.all(|i| i.from.uuid == me)
     }
 }
 
@@ -789,7 +851,7 @@ pub struct AcceptCall {
     pub approval_id: Option<String>,
 }
 
-/// Response of accept and `POST /v1/calls/{ringid}/media`.
+/// Response of accept, join and `POST /v1/calls/{ringid}/media`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallWithMedia {
     pub call: Call,
@@ -859,6 +921,12 @@ pub struct StandbyCall {
 /// `POST /v1/calls/{ringid}/invite`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InviteToCall {
+    pub to: String,
+}
+
+/// `POST /v1/calls/{ringid}/remove`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoveFromCall {
     pub to: String,
 }
 
@@ -962,6 +1030,11 @@ impl TranscriptEntry {
     /// For `speech`: the id of the `transcript.partial` segment this entry finalises, when given.
     pub fn segment_id(&self) -> Option<&str> {
         self.data.get("segment_id").and_then(|v| v.as_str())
+    }
+
+    /// For `left`: who took the actor off the call, when they did not leave by themselves.
+    pub fn removed_by(&self) -> Option<Account> {
+        serde_json::from_value(self.data.get("removed_by")?.clone()).ok()
     }
 }
 
@@ -1635,4 +1708,79 @@ pub fn normalize_actor_ref(input: &str) -> Option<String> {
             }
         });
     if is_uuid { Some(lower) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call Ada placed, with somebody on it and somebody being rung: `(who, invited by, state)`.
+    fn call(state: &str, on: &[(&str, &str, &str)], rung: &[(&str, &str, &str)]) -> Call {
+        let account = |id: &str| serde_json::json!({"uuid": id, "id": format!("c:{id}"), "kind": "carbon", "display_name": null, "pfp_url": null});
+        let at = "2027-01-01T00:00:00.000Z";
+        serde_json::from_value(serde_json::json!({
+            "ringid": "ring_1", "state": state, "created_at": at, "answered_at": null,
+            "ended_at": null, "end_reason": null, "created_by": account("ada"),
+            "direction": "outgoing", "voicemail_id": null,
+            "recording": {"status": "none", "duration_ms": null},
+            "participants": on.iter().map(|(who, by, state)| serde_json::json!({
+                "account": account(who), "joined_at": at, "left_at": null,
+                "state": if *state == "joined" { "joined" } else { "left" },
+                "removed": *state == "removed",
+                "invited_by": if by.is_empty() { serde_json::Value::Null } else { account(by) },
+                "device": null, "representative": null, "media_identity": null,
+            })).collect::<Vec<_>>(),
+            "invitations": rung.iter().enumerate().map(|(i, (who, by, state))| serde_json::json!({
+                "invitation_id": format!("inv_{i}"), "ringid": "ring_1", "from": account(by),
+                "to": account(who), "state": state, "reason": null, "created_at": at,
+                "expires_at": at, "answered_at": null, "silenced": false, "call_uuid": "u",
+            })).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn whoever_was_invited_can_join_a_call_that_goes_on() {
+        let on = [("ada", "", "joined"), ("bea", "ada", "joined")];
+        for state in ["missed", "declined", "busy", "ringing"] {
+            let call = call("active", &on, &[("cat", "ada", state)]);
+            assert!(call.can_join("cat"), "{state}");
+            // They are on it already.
+            assert!(!call.can_join("bea"));
+        }
+        let taken_back = [("cat", "ada", "missed"), ("cat", "ada", "cancelled")];
+        assert!(!call("active", &on, &taken_back).can_join("cat"));
+        let again = [("cat", "ada", "cancelled"), ("cat", "bea", "missed")];
+        assert!(call("active", &on, &again).can_join("cat"));
+        assert!(!call("ended", &on, &again).can_join("cat"));
+        assert!(!call("voicemail", &on, &again).can_join("cat"));
+
+        let left = |how| [("ada", "", "joined"), ("cat", "ada", how)];
+        let accepted = [("cat", "ada", "accepted")];
+        assert!(call("active", &left("left"), &accepted).can_join("cat"));
+        assert!(!call("active", &left("removed"), &accepted).can_join("cat"));
+    }
+
+    #[test]
+    fn people_are_taken_off_by_whoever_placed_the_call_or_invited_them() {
+        let on = [
+            ("ada", "", "joined"),
+            ("bea", "ada", "joined"),
+            ("cat", "bea", "joined"),
+        ];
+        let rung = [("dan", "bea", "ringing"), ("eve", "ada", "declined")];
+        let call = call("active", &on, &rung);
+        for who in ["bea", "cat", "dan"] {
+            assert!(call.can_remove(who, "ada"), "{who}");
+        }
+        assert!(!call.can_remove("ada", "ada"));
+        assert!(call.can_remove("cat", "bea") && call.can_remove("dan", "bea"));
+        assert!(!call.can_remove("ada", "bea"));
+        assert!(!call.can_remove("bea", "cat") && !call.can_remove("dan", "cat"));
+        // Somebody who is not on the call takes nobody off it, and who declined is not on it.
+        assert!(!call.can_remove("bea", "dan") && !call.can_remove("eve", "bea"));
+
+        let ringing: Vec<&str> = (call.ringing_people().iter().map(|a| a.uuid.as_str())).collect();
+        assert_eq!(ringing, ["dan"]);
+    }
 }

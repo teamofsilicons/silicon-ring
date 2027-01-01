@@ -56,7 +56,8 @@ carbons or for silicons in the API stay that way. Take care with `POST /v1/notif
 silicon's Ting notifications on or off for all of Ring.
 
 `GET /v1/meta` lists what the server supports in `features`: `video`, `silicon_video`, `handoff`,
-`interface_devices`, `webhook`, `opus_audio` and `recording_archive` are described below.
+`interface_devices`, `webhook`, `opus_audio`, `recording_archive`, `remove`, `join` and `screen_share`
+are described below.
 
 ### Name each install
 
@@ -101,7 +102,7 @@ the call is recorded and transcribed, and go ahead only when they agree. Video i
 
 Two companies process a call: Deepgram transcribes what people say, and OpenAI produces a silicon's
 voice, hears the call it is on and, if you [let silicons see video](#let-silicons-see-video), sees
-the person's camera while it is on. Say that too.
+the person's camera while it is on, or the screen they share. Say that too.
 
 ## Place a call
 
@@ -142,8 +143,8 @@ A `MediaGrant` is a LiveKit address and a token for this account's device:
 ```
 
 Hand `url` and `token` to the person's browser or app and connect with any LiveKit SDK. Publish
-exactly one microphone track, at most one camera track, and play every audio track you receive. The token can be used to
-join for 10 minutes. `POST /v1/calls/{ringid}/media` gives a new grant to rejoin after a drop.
+exactly one microphone track and at most one video track (a camera or a screen), and play every audio
+track you receive. The token can be used to join for 10 minutes. `POST /v1/calls/{ringid}/media` gives a new grant to rejoin after a drop.
 When `preroll_to` is present, follow the pre-roll rule in the API so the first words are not lost.
 
 ```js
@@ -169,8 +170,9 @@ it costs you:
   at once: without it their first words are not recorded, transcribed or heard by a silicon.
 - **Use the socket, not polling.** An event arrives as it happens. Polling every two seconds is a
   second late on average, and counts towards your rate limit.
-- **Show `transcript.partial`** for captions as people speak. The `transcript.entry` with the same
-  `segment_id` replaces it when the sentence is final.
+- **Use `transcript.partial`** if something needs the words as they are spoken. The `transcript.entry`
+  with the same `segment_id` replaces it when the sentence is final. Ring's own apps show people no
+  running transcript during a call, only the whole one afterwards.
 - **Publish what Ring's own apps do:** one mono microphone, with the platform's echo cancellation,
   noise suppression and gain control, as Opus at 32 kbit/s, DTX off so quiet beginnings of words are
   not cut, and RED on so a lost packet is not heard.
@@ -205,18 +207,47 @@ await room.localParticipant.setCameraEnabled(true);   // false turns it off
   during it. Ring it as a video call when it is `true` in `call.incoming`. Who has a camera on
   right now is in the room: a camera publication that is not muted.
 - Match a LiveKit participant to a person with `participants[].media_identity`.
-- Use VP8 or H.264, at most 1280×720 at 30 frames a second. Screen sharing is refused.
+- Use VP8 or H.264, at most 1280×720 at 30 frames a second.
 - Turning on the camera is the person's choice each time: never publish one because the other side
   did.
 - A silicon on the call sees a person's camera only if their app [lets it](#let-silicons-see-video).
 - Ring neither records nor transcribes video.
 - When `call.state` becomes `voicemail`, turn the camera off: a message is sound only.
 
+### Share a screen
+
+With `screen_share` in `features`, a person can share their screen instead of their camera. This too
+needs nothing from the API:
+
+```js
+await room.localParticipant.setCameraEnabled(false);
+await room.localParticipant.setScreenShareEnabled(true, {
+  audio: false, contentHint: "detail",
+  resolution: { width: 1920, height: 1080, frameRate: 15 },
+}, { videoCodec: "vp8" });
+```
+
+- One video per person: turn the camera off before you share, and stop sharing before you turn the
+  camera on. Ring doesn't check this, and its apps show the screen when they get both.
+- At most 1920×1080 at 15 frames a second, and never the screen's sound: a `screen_share_audio` track
+  is refused.
+- Send at least one picture a second, also while nothing on the screen moves. Capture often sends none
+  then, and somebody who joins in that time would see nothing until it changes.
+- Show somebody else's screen (`publication.source === Track.Source.ScreenShare`) whole, not cropped to
+  its tile, and never mirrored.
+- People stop sharing from the system too. Follow the track's end, not only your own button.
+- LiveKit sends a smaller copy of the screen for whoever has little bandwidth. One at 1280×720 keeps
+  it readable: `screenShareSimulcastLayers: [ScreenSharePresets.h720fps15]` beside the codec. Without
+  it the copy is half the size.
+- Ring's own apps share and show screens the same way. Versions from before `screen_share` don't share
+  one, and may show somebody else's cropped, like a camera.
+- Silicons see a shared screen [the same way as a camera](#let-silicons-see-video).
+
 ### Let silicons see video
 
-A silicon on a call can see the people on it: it can read what someone holds up to the camera, or
-say what is on their desk. The pictures go to OpenAI, which runs the silicon's voice, so Ring sends
-someone's camera there only if the app they are using tells them. Once yours does, say so with
+A silicon on a call can see the people on it: it can read what someone holds up to the camera or shows
+on their screen, or say what is on their desk. The pictures go to OpenAI, which runs the silicon's
+voice, so Ring sends someone's camera or screen there only if the app they are using tells them. Once yours does, say so with
 **every** request:
 
 ```http
@@ -226,11 +257,14 @@ X-Ring-Supports: silicon_video
 Send it only when both of these are true:
 
 1. The notice people agree to before their first call says that OpenAI sees their video while their
-   camera is on and a silicon is on the call. If people agreed to an earlier wording, ask again.
+   camera is on and a silicon is on the call, and the same of their screen if your app can share it. If
+   people agreed to an earlier wording, ask again. Ring's own says: "When a silicon is on the call,
+   OpenAI produces its voice, hears the call, and sees your camera while it is on and your screen
+   while you share it."
 2. While a silicon is on a call with video, your call screen says whether it can see this person:
    `media.silicon_video` in the grant you joined with. Ring's apps say "Silicons on this call can
-   see your video." when it is `true` and "Silicons hear this call but don't see video." when it is
-   `false`.
+   see your video." when it is `true` ("…can see your screen." while they share it) and "Silicons hear
+   this call but don't see video." when it is `false`.
 
 Then offer video for silicons as you do for carbons whenever `silicon_video` is in `features` of
 `GET /v1/meta`: a Video call button, and the camera on a call with only a silicon. Without the
@@ -238,7 +272,44 @@ header nothing changes: the silicon hears the person, and tells them it can't se
 
 It is decided for each device when it joins, by the header on the request that returned the grant
 (`POST /v1/calls`, `…/accept` or `…/media`). When a call moves between two apps, the new one
-decides again. A silicon sees about two pictures a second, from up to nine cameras at once.
+decides again. A silicon sees about two pictures a second, from up to nine cameras at once. While a
+screen is shared with it, it sees that screen and no cameras, at up to 1280×720.
+
+## Add, remove and join
+
+Anybody on a call can add someone with `POST /v1/calls/{ringid}/invite` and `{"to":"c:alice"}`.
+
+**Remove someone** with `POST /v1/calls/{ringid}/remove` and `{"to":"c:alice"}` (`remove` in
+`features`). It takes them off the call, or stops it ringing for them. Only people on the call can, not
+silicons: whoever placed the call can remove anyone, the others only those they invited. So show the
+button when `call.created_by` is this person, or the other's `participants[].invited_by` (for somebody
+being rung, `invitations[].from`) is. Who was removed has `state:"left"` and `removed:true`, and comes
+back only when somebody invites them again.
+
+**Join a call that is going on** with `POST /v1/calls/{ringid}/join`, without a body (`join` in
+`features`). It is for a person who missed or declined the ring, or left, and wants to come in after
+all. The answer has a `MediaGrant`, as when they answer. They need not be added again: `call.updated`
+and `call.ended` keep coming for a call they were invited to, and `GET /v1/calls?state=active` lists it.
+Show "Ongoing, Join" while all of these hold:
+
+```js
+function canJoin(call, me) {
+  if (call.state !== "active" && call.state !== "ringing") return false;
+  const mine = call.participants.find((p) => p.account.uuid === me);
+  if (mine?.state === "joined") return false;          // on it, perhaps on another device: /media
+  const rings = call.invitations.filter((i) => i.to.uuid === me)
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  const last = rings.at(-1);
+  if (last?.state === "ringing") return false;         // still ringing: offer Answer
+  const again = last && mine?.left_at && Date.parse(last.created_at) >= Date.parse(mine.left_at);
+  if (mine && !again) return !mine.removed;            // left by themselves: they may come back
+  return last !== undefined && last.state !== "cancelled";
+}
+```
+
+A button that is out of date gets `403 forbidden` (removed, or the ring was taken back) or
+`409 call_ended`. After a late join their invitation reads `accepted`, so the call is not in the log as
+missed.
 
 ## Follow the call
 
@@ -433,6 +504,7 @@ Every error is JSON with a non-2xx status:
 | `403 forbidden`, "This account deleted its Ring account." | The person deleted their Ring account. They start again by signing in to Ring itself. |
 | `403 forbidden`, "A Silicon Interface can't delete a Ring account." | Send the person to Ring's own settings, <https://ring.teamofsilicons.com/settings>. |
 | `403 not_participant`, `404 not_found`, `404 account_not_found` | Not yours, or it does not exist. |
+| `403 forbidden` on `/remove` or `/join` | They may not remove that person, or may not come in until somebody invites them again. |
 | `409 device_offline` | The device you offered a call to cannot be reached. Take the call from that device. |
 | `409 already_in_call`, `409 call_ended`, `410 invitation_expired` | The call moved on. Read it again. |
 | `429 rate_limited` | Wait and retry. Calls are limited to 30 a minute per account. |

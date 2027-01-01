@@ -1,4 +1,4 @@
-/* A call with a camera on: tiles, your own camera in a corner, and the transcript's last lines over the video. */
+/* A call with a camera on: tiles, and your own camera in a corner. */
 
 .stage {
   position: relative;
@@ -31,6 +31,18 @@
 }
 
 .tiles[data-count="3"] > :last-child {
+  grid-column: 1 / -1;
+}
+
+/* A shared screen is there to be read: it takes the stage, and the others are a strip below it. */
+.tiles[data-sharing] {
+  overflow-y: auto;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  grid-template-rows: minmax(60%, 1fr);
+  grid-auto-rows: clamp(72px, 20cqh, 132px);
+}
+
+.tiles[data-sharing] > :first-child {
   grid-column: 1 / -1;
 }
 
@@ -82,6 +94,11 @@
   inset: 0;
 }
 
+/* A screen is there to be read: nothing of it is cut off. */
+.video[data-screen] {
+  object-fit: contain;
+}
+
 /* Filling a wide tile with an upright picture would leave only its middle, so that one is shown whole. */
 @container tile (min-aspect-ratio: 1 / 1) {
   .video[data-upright] {
@@ -121,43 +138,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* Above the row of names. */
-.captions {
-  position: absolute;
-  right: var(--space-group);
-  bottom: var(--space-page);
-  left: var(--space-group);
-  display: flex;
-  width: fit-content;
-  max-width: 560px;
-  max-height: 7em;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: var(--space-tight);
-  margin: 0 auto;
-  padding: var(--space-related) var(--space-group);
-  overflow: hidden;
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--ring-ink) 72%, transparent);
-  color: var(--ring-cream);
-  font-size: var(--text-sm);
-  line-height: var(--leading-body);
-  overflow-wrap: anywhere;
-  pointer-events: none;
-}
-
-.captionSpeaker {
-  margin-right: var(--space-related);
-  font-family: var(--font-pixel);
-  font-size: var(--text-xs);
-  letter-spacing: var(--tracking-pixel);
-  text-transform: uppercase;
-}
-
-.interim {
-  opacity: 0.8;
 }
 
 .selfArea {

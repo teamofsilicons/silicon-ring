@@ -315,6 +315,62 @@ extension AppModel {
         }
     }
 
+    /// Takes somebody off the call, or stops it ringing for them.
+    func remove(_ account: Account) async {
+        guard let session = activeCall, session.isLive else { return }
+        let ringing = session.call.ringingPeople.contains { $0.uuid == account.uuid }
+        do {
+            callChanged(try await api.remove(session.ringid, account.uuid))
+            show(ringing ? "Stopped ringing \(account.label)." : "You removed \(account.label) from the call.")
+        } catch {
+            handle(error)
+        }
+    }
+
+    // MARK: Joining
+
+    /// A call that goes on without this account, and that it can come onto: it missed it, declined
+    /// it or left.
+    func canJoin(_ call: Call) -> Bool {
+        guard let myUUID, meta?.hasJoin == true, call.canJoin(me: myUUID) else { return false }
+        if let current = activeCall, current.isLive, current.ringid == call.ringid { return false }
+        // Still ringing here: answering is how to join it.
+        return !rings.values.contains { $0.ringid == call.ringid }
+    }
+
+    /// Comes onto a call that goes on without this account.
+    func joinCall(_ call: Call) {
+        guard let myUUID, joiningCall == nil else { return }
+        if let current = activeCall, current.isLive {
+            show("You're already on a call.", style: .error)
+            return
+        }
+        if holdForRecordingNotice(.join(call)) { return }
+        joiningCall = call.ringid
+        Task {
+            defer { joiningCall = nil }
+            do {
+                let joined = try await api.join(call.ringid)
+                guard let grant = joined.media else {
+                    show("Ring couldn't connect this device to the call.", style: .error)
+                    return
+                }
+                // Answered something else while the server answered.
+                if let current = activeCall, current.isLive { await performHangUp(current) }
+                let session = CallSession(
+                    ringid: call.ringid, localUUID: UUID(), role: .handoff, myUUID: myUUID, call: joined.call, invitationID: nil)
+                activeCall = session
+                remember(joined.call)
+                callSystem?.began(session)
+                callSystem?.connected(session)
+                // Not awaited: Join can be used again once this call is over.
+                Task { await join(session, grant: grant) }
+            } catch {
+                handle(error)
+            }
+        }
+    }
+
     // MARK: Handoff
 
     /// A call this account is on, carried by another of its devices.
@@ -400,7 +456,6 @@ extension AppModel {
             #endif
             // Not awaited: the system may be asking for the camera.
             Task { await restoreCallCamera() }
-            await loadTranscript(session)
         } catch {
             DevLog.log("join failed \(session.ringid): \(error)")
             // Another join took over the room (CallMedia.connect): not a failure of this call.
@@ -435,11 +490,6 @@ extension AppModel {
     func explainMicrophoneDenied() {
         guard AVAudioApplication.shared.recordPermission == .denied, notice?.message != Self.microphoneDenied else { return }
         show(Self.microphoneDenied, style: .error)
-    }
-
-    private func loadTranscript(_ session: CallSession) async {
-        guard let entries = try? await api.fullTranscript(session.ringid) else { return }
-        for entry in entries { session.add(entry) }
     }
 
     /// LiveKit gave up on the room; rejoin within the server's grace period if the call is still on.
@@ -498,6 +548,7 @@ extension AppModel {
         session.apply(call)
         // Voicemail takes sound only, and a silicon left alone on the call may see nothing.
         if session.cameraOn, !session.canUseCamera { setCamera(false) }
+        if session.isSharing, !session.canUseCamera { Task { await media.stopSharing() } }
         if let myUUID, let mine = call.participant(uuid: myUUID), session.phase != .ended {
             if let device = mine.device, mine.state == .joined, device.deviceID != myDeviceID,
                Date().timeIntervalSince(session.startedAt) > 3 {
@@ -509,7 +560,7 @@ extension AppModel {
                 // This account left: another device hung up, or the server removed it.
                 session.phase = .ended
                 session.endedAt = Date()
-                session.endSummary = "Call ended"
+                session.endSummary = mine.removed == true ? "Removed from the call" : "Call ended"
             }
         }
         if before != .active && session.phase == .active {
@@ -713,6 +764,8 @@ extension AppModel {
             if let ring = rings[ring.invitationID] { answer(ring, withoutVideo: ring.withoutVideo) }
         case .switchHere(let call):
             if let live = liveCalls[call.ringid], otherDevice(carrying: live) != nil { moveCallHere(live) }
+        case .join(let call):
+            if canJoin(liveCalls[call.ringid] ?? call) { joinCall(call) }
         case .welcome, .answered:
             break
         }
@@ -730,7 +783,7 @@ extension AppModel {
         }
     }
 
-    /// A notice waiting to answer a ring, or to move a call here, goes away with that ring or call:
+    /// A notice waiting to answer a ring, or to join a call or move it here, goes away with that ring or call:
     /// the caller hung up, another device answered or declined, it stopped ringing, or the call
     /// ended or moved. Runs whenever the rings or calls change.
     func dropStaleRecordingNotice() {
@@ -738,6 +791,7 @@ extension AppModel {
         let gone = switch action {
         case .answer(let ring): rings[ring.invitationID] == nil
         case .switchHere(let call): liveCalls[call.ringid].flatMap { otherDevice(carrying: $0) } == nil
+        case .join(let call): liveCalls[call.ringid].map { !canJoin($0) } ?? true
         case .welcome, .place, .answered: false
         }
         if gone { closeRecordingNotice() }
