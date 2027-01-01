@@ -1,5 +1,6 @@
 //! A call with a camera on or a screen shared: the others in tiles (whoever shows nothing as their
-//! avatar), and this computer's own camera in a corner.
+//! avatar), and this computer's own camera in a corner. While somebody shares their screen it takes
+//! most of the room, with the others in a strip below.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -23,14 +24,23 @@ const SELF_SHORT: i32 = 108;
 const NAME_ROOM: i32 = 44;
 /// Up to this many tiles share the space; more scroll.
 const SHARED: usize = 4;
+/// Below a shared screen: how narrow the others' tiles get before they take another row, and
+/// between which heights they are a fifth of the stage.
+const STRIP_WIDTH: i32 = 112;
+const STRIP_HEIGHT: (i32, i32) = (72, 132);
+/// A shared screen is never lower than this. The stage scrolls first.
+const SCREEN_HEIGHT: i32 = 160;
 
 mod imp {
     use super::*;
 
     /// Tiles in a grid: one fills the space, two to four share it, more keep their shape and
-    /// make the grid taller than the window.
+    /// make the grid taller than the window. With a shared screen, which comes first, the others
+    /// are a strip below it.
     #[derive(Default)]
-    pub struct TileLayout;
+    pub struct TileLayout {
+        pub screen: Cell<bool>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for TileLayout {
@@ -65,6 +75,12 @@ mod imp {
                 let width = smallest(orientation, -1);
                 return (width, width, -1, -1);
             }
+            if let Some((_, strip)) = self.strip(&tiles) {
+                let least = least(strip, for_size);
+                let (_, rows) = strip_grid(for_size, strip.len(), least.0);
+                let total = SCREEN_HEIGHT + rows * (GAP + least.1);
+                return (total, total, -1, -1);
+            }
             let columns = columns(tiles.len(), for_size);
             let rows = tiles.len().div_ceil(columns) as i32;
             let width = tile_side(for_size, columns);
@@ -78,30 +94,82 @@ mod imp {
 
         fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
             let tiles = tiles(widget);
+            if let Some((screen, strip)) = self.strip(&tiles) {
+                let least = least(strip, width);
+                let (columns, rows) = strip_grid(width, strip.len(), least.0);
+                let tile_height = strip_height(height, rows, least.1);
+                let top = height - rows * (GAP + tile_height);
+                place(screen, 0, 0, width, top);
+                let size = (tile_side(width, columns), tile_height);
+                fill(strip, width, top + GAP, columns, size);
+                return;
+            }
             let columns = columns(tiles.len(), width);
             let rows = tiles.len().div_ceil(columns);
-            let tile_width = tile_side(width, columns);
-            let tile_height = tile_side(height, rows.max(1));
-            for (row, line) in tiles.chunks(columns).enumerate() {
-                // A last row that is not full sits in the middle.
-                let used = line.len() as i32 * (tile_width + GAP) - GAP;
-                let start = (width - used) / 2;
-                for (column, tile) in line.iter().enumerate() {
-                    let (least_width, ..) = tile.measure(gtk::Orientation::Horizontal, -1);
-                    let tile_width = tile_width.max(least_width);
-                    let (least_height, ..) = tile.measure(gtk::Orientation::Vertical, tile_width);
-                    tile.size_allocate(
-                        &gdk::Rectangle::new(
-                            start + column as i32 * (tile_width + GAP),
-                            row as i32 * (tile_height + GAP),
-                            tile_width,
-                            tile_height.max(least_height),
-                        ),
-                        -1,
-                    );
-                }
+            let size = (tile_side(width, columns), tile_side(height, rows.max(1)));
+            fill(&tiles, width, 0, columns, size);
+        }
+    }
+
+    impl TileLayout {
+        /// The shared screen and the others, while there is both.
+        fn strip<'a>(
+            &self,
+            tiles: &'a [gtk::Widget],
+        ) -> Option<(&'a gtk::Widget, &'a [gtk::Widget])> {
+            let (screen, others) = tiles.split_first()?;
+            (self.screen.get() && !others.is_empty()).then_some((screen, others))
+        }
+    }
+
+    /// The least width and height any of `tiles` takes, for tiles as wide as a strip has them.
+    fn least(tiles: &[gtk::Widget], width: i32) -> (i32, i32) {
+        let most = |orientation, for_size| {
+            tiles
+                .iter()
+                .map(|tile| tile.measure(orientation, for_size).0)
+                .max()
+                .unwrap_or(0)
+        };
+        let wide = most(gtk::Orientation::Horizontal, -1).max(STRIP_WIDTH);
+        let (columns, _) = strip_grid(width, tiles.len(), wide);
+        let high = most(
+            gtk::Orientation::Vertical,
+            tile_side(width, columns).max(wide),
+        );
+        (wide, high.max(STRIP_HEIGHT.0))
+    }
+
+    /// Rows of tiles of one size from `top` down. A last row that is not full sits in the middle.
+    fn fill(
+        tiles: &[gtk::Widget],
+        width: i32,
+        top: i32,
+        columns: usize,
+        (tile_width, tile_height): (i32, i32),
+    ) {
+        for (row, line) in tiles.chunks(columns).enumerate() {
+            let used = line.len() as i32 * (tile_width + GAP) - GAP;
+            let start = (width - used) / 2;
+            for (column, tile) in line.iter().enumerate() {
+                place(
+                    tile,
+                    start + column as i32 * (tile_width + GAP),
+                    top + row as i32 * (tile_height + GAP),
+                    tile_width,
+                    tile_height,
+                );
             }
         }
+    }
+
+    /// Gives a tile its place, and never less than it needs.
+    fn place(tile: &gtk::Widget, x: i32, y: i32, width: i32, height: i32) {
+        let (least_width, ..) = tile.measure(gtk::Orientation::Horizontal, -1);
+        let width = width.max(least_width);
+        let (least_height, ..) = tile.measure(gtk::Orientation::Vertical, width);
+        let place = gdk::Rectangle::new(x, y, width, height.max(least_height));
+        tile.size_allocate(&place, -1);
     }
 
     fn tiles(widget: &gtk::Widget) -> Vec<gtk::Widget> {
@@ -127,6 +195,23 @@ mod imp {
         }
     }
 
+    /// Columns and rows of the strip below a shared screen, for `tiles` no narrower than `least`.
+    pub(super) fn strip_grid(width: i32, tiles: usize, least: i32) -> (usize, i32) {
+        let fit = (width.max(0) + GAP) / (least.max(1) + GAP);
+        let columns = (fit as usize).clamp(1, tiles.max(1));
+        (columns, tiles.div_ceil(columns) as i32)
+    }
+
+    /// The height of each row of the strip: a fifth of the stage, less when many rows would take
+    /// more than two fifths of it, and never less than the tiles need.
+    pub(super) fn strip_height(height: i32, rows: i32, least: i32) -> i32 {
+        let fair = (height * 2 / 5) / rows.max(1) - GAP;
+        (height / 5)
+            .clamp(STRIP_HEIGHT.0, STRIP_HEIGHT.1)
+            .min(fair)
+            .max(least)
+    }
+
     fn tile_side(whole: i32, parts: usize) -> i32 {
         let parts = parts as i32;
         if whole < 0 {
@@ -138,6 +223,15 @@ mod imp {
 
 glib::wrapper! {
     pub struct TileLayout(ObjectSubclass<imp::TileLayout>) @extends gtk::LayoutManager;
+}
+
+impl TileLayout {
+    /// Whether the first tile is a shared screen.
+    fn set_screen(&self, screen: bool) {
+        if self.imp().screen.replace(screen) != screen {
+            self.layout_changed();
+        }
+    }
 }
 
 /// A picture that takes the space it is given and never asks for more.
@@ -254,7 +348,10 @@ impl Tile {
 struct Inner {
     root: gtk::Overlay,
     grid: gtk::Box,
+    layout: TileLayout,
     tiles: RefCell<Vec<Tile>>,
+    /// Who the grid has first, because they share their screen.
+    first: RefCell<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -262,9 +359,8 @@ pub struct Stage(Rc<Inner>);
 
 impl Stage {
     pub fn new() -> Stage {
-        let grid = gtk::Box::builder()
-            .layout_manager(&glib::Object::new::<TileLayout>())
-            .build();
+        let layout = glib::Object::new::<TileLayout>();
+        let grid = gtk::Box::builder().layout_manager(&layout).build();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
@@ -275,7 +371,9 @@ impl Stage {
         Stage(Rc::new(Inner {
             root,
             grid,
+            layout,
             tiles: RefCell::default(),
+            first: RefCell::default(),
         }))
     }
 
@@ -305,6 +403,8 @@ impl Stage {
                 self.0.grid.append(&tile.root);
                 tiles.push(tile);
             }
+            self.0.first.replace(None);
+            self.0.layout.set_screen(false);
         }
         for (tile, (_, ringing)) in tiles.iter().zip(people) {
             if *ringing {
@@ -317,9 +417,28 @@ impl Stage {
 
     /// Whose cameras are on, by account, and whether it is their screen that shows.
     pub fn set_cameras(&self, on: &HashMap<String, bool>) {
-        for tile in self.0.tiles.borrow().iter() {
+        let tiles = self.0.tiles.borrow();
+        for tile in tiles.iter() {
             tile.set_camera(on.get(&tile.uuid).copied());
         }
+        // Whoever shares their screen comes first. When two do, the one who was first stays it.
+        let shares = |uuid: &String| on.get(uuid) == Some(&true);
+        let first = (self.0.first.borrow().clone())
+            .filter(shares)
+            .or_else(|| tiles.iter().map(|tile| tile.uuid.clone()).find(shares));
+        if *self.0.first.borrow() == first {
+            return;
+        }
+        let mut before: Option<&gtk::Overlay> = None;
+        let (screen, others): (Vec<&Tile>, Vec<&Tile>) = tiles
+            .iter()
+            .partition(|tile| first.as_ref() == Some(&tile.uuid));
+        for tile in screen.into_iter().chain(others) {
+            self.0.grid.reorder_child_after(&tile.root, before);
+            before = Some(&tile.root);
+        }
+        self.0.layout.set_screen(first.is_some());
+        self.0.first.replace(first);
     }
 
     pub fn draw(&self, uuid: &str, frame: Frame) {
@@ -441,5 +560,24 @@ impl SelfView {
     pub fn clear(&self) {
         self.root.set_visible(false);
         self.picture.set_paintable(None::<&gdk::Paintable>);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_others_are_a_strip_below_a_shared_screen() {
+        // As many columns as fit, and no more than there are people.
+        assert_eq!(imp::strip_grid(900, 3, 112), (3, 1));
+        assert_eq!(imp::strip_grid(360, 5, 112), (3, 2));
+        assert_eq!(imp::strip_grid(50, 2, 112), (1, 2));
+        // A fifth of the stage, within bounds.
+        assert_eq!(imp::strip_height(600, 1, 72), 120);
+        assert_eq!(imp::strip_height(2000, 1, 72), 132);
+        // Two fifths are the most the strip takes, unless its tiles need more.
+        assert_eq!(imp::strip_height(600, 2, 72), 110);
+        assert_eq!(imp::strip_height(300, 3, 100), 100);
     }
 }

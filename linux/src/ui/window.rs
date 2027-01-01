@@ -67,12 +67,10 @@ impl MainWindow {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&stack));
         window.set_content(Some(&toasts));
-        // A window has one breakpoint in force at a time, so the screens share this one.
         let narrow = adw::Breakpoint::new(
             adw::BreakpointCondition::parse("max-width: 640sp").expect("valid breakpoint"),
         );
         home.adapt(&narrow);
-        call.adapt(&narrow);
         window.add_breakpoint(narrow);
 
         window.connect_close_request(|window| {
@@ -88,7 +86,7 @@ impl MainWindow {
         // The camera is on only while the window that shows it is.
         window.connect_visible_notify(|_| {
             if let Some(app) = App::try_get() {
-                app.sync_camera();
+                app.sync_video();
                 app.keep_awake(app.window().call.shows_video());
                 app.show_offered_here();
             }

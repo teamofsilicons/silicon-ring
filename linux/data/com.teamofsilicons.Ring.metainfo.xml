@@ -19,7 +19,8 @@
       <li>Incoming calls ring on every device you are signed in on; answering on one stops the rest</li>
       <li>A transcript of every call, attributed to each speaker, once it is over</li>
       <li>Voicemail with transcripts and your own greetings</li>
-      <li>Video: start a video call, or turn your camera on at any time</li>
+      <li>Video: start a video call, turn your camera on at any time, or share your screen</li>
+      <li>Add people to a call, take them off it, and join one that goes on without you</li>
       <li>Move a call between your devices without dropping it, from either of them</li>
       <li>Keeps listening for calls in the background and can start at login</li>
     </ul>

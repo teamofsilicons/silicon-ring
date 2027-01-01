@@ -1,5 +1,5 @@
 //! The call screen: outgoing ringing, voicemail recording and the live call, with the people in the
-//! middle. With a camera on or a screen shared, the video takes their place (`stage`). What is being
+//! middle. With somebody's camera or screen on, the video takes their place (`stage`). What is being
 //! said does not show here: people read it in the call's details once the call is over.
 
 use std::cell::{Cell, RefCell};
@@ -20,10 +20,13 @@ use crate::ui::dialer;
 use crate::ui::recording;
 use crate::ui::stage::{SelfView, Stage};
 use crate::ui::widgets;
+use crate::ui::wrap::WrapLayout;
 use crate::{APP_ID, frames};
 
 const CAMERA_ON: &str = "Turn the camera off";
 const CAMERA_OFF: &str = "Turn the camera on";
+const SHARE: &str = "Share your screen";
+const STOP_SHARING: &str = "Stop sharing your screen";
 
 struct Tile {
     frame: gtk::Box,
@@ -41,12 +44,23 @@ struct ViewState {
     cameras: HashMap<String, bool>,
     /// This device's own camera is on.
     own_camera: bool,
-    /// The server knows about cameras and moving calls (`Meta.features`).
-    video: bool,
-    handoff: bool,
-    /// Silicons on the call see this computer's camera.
+    /// This computer's screen is shared, in place of its camera.
+    sharing: bool,
+    /// What the server knows about (`Meta.features`).
+    features: Features,
+    /// Silicons on the call see this computer's camera and screen.
     silicons_see: bool,
     ended: bool,
+}
+
+/// What the server can do beyond the first v1, as far as the call screen shows it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Features {
+    /// Cameras.
+    pub video: bool,
+    pub screen_share: bool,
+    /// Moving calls.
+    pub handoff: bool,
 }
 
 struct Inner {
@@ -59,6 +73,8 @@ struct Inner {
     status_line: gtk::Box,
     move_call: gtk::MenuButton,
     asking: adw::Banner,
+    /// "You're sharing your screen."
+    sharing: adw::Banner,
     people: gtk::FlowBox,
     voicemail_note: gtk::Box,
     /// The people and the note, in the middle while the stage is not there.
@@ -73,12 +89,16 @@ struct Inner {
     mute: gtk::ToggleButton,
     camera: gtk::ToggleButton,
     camera_box: gtk::Box,
+    share: gtk::ToggleButton,
+    share_box: gtk::Box,
+    /// The person is being asked what to share.
+    choosing: Cell<bool>,
     /// Set while the mute control is changed to show the call's state rather than by the person.
     syncing: Rc<Cell<bool>>,
     mute_box: gtk::Box,
     level: gtk::LevelBar,
     devices_box: gtk::Box,
-    add_box: gtk::Box,
+    people_box: gtk::Box,
     hangup_box: gtk::Box,
     done_box: gtk::Box,
     state: RefCell<ViewState>,
@@ -133,6 +153,10 @@ impl CallView {
         asking.set_use_markup(false);
         asking.set_button_label(Some("Cancel"));
         asking.connect_button_clicked(|_| App::get().withdraw_handoff());
+
+        let sharing = adw::Banner::new("You\u{2019}re sharing your screen.");
+        sharing.set_button_label(Some("Stop sharing"));
+        sharing.connect_button_clicked(|_| App::get().stop_sharing());
 
         let status = gtk::Label::new(None);
         status.add_css_class("pixel");
@@ -260,6 +284,20 @@ impl CallView {
         let camera_box = control(&camera, "Camera");
         camera_box.set_visible(false);
 
+        let share = gtk::ToggleButton::builder()
+            .icon_name(format!("{APP_ID}-share-symbolic"))
+            .tooltip_text(SHARE)
+            .build();
+        share.add_css_class("call-control");
+        let guard = syncing.clone();
+        share.connect_toggled(move |_| {
+            if !guard.get() {
+                App::get().toggle_sharing();
+            }
+        });
+        let share_box = control(&share, "Share");
+        share_box.set_visible(false);
+
         let devices = gtk::MenuButton::builder()
             .icon_name("audio-speakers-symbolic")
             .tooltip_text("Audio devices")
@@ -271,9 +309,12 @@ impl CallView {
         devices.set_popover(Some(&popover));
         let devices_box = control(&devices, "Audio");
 
-        let add = round_button("contact-new-symbolic", "Add someone to this call");
-        add.connect_clicked(|_| dialer::present(dialer::Mode::Invite));
-        let add_box = control(&add, "Add");
+        let people_button = round_button(
+            &format!("{APP_ID}-people-symbolic"),
+            "See who is on this call, and add or remove people",
+        );
+        people_button.connect_clicked(|_| dialer::present(dialer::Mode::Invite));
+        let people_box = control(&people_button, "People");
 
         let hangup = round_button("call-stop-symbolic", "Hang up");
         hangup.add_css_class("hangup");
@@ -287,15 +328,17 @@ impl CallView {
         done.connect_clicked(|_| App::get().hang_up());
         let done_box = control(&done, "Done");
 
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 28);
-        controls.set_halign(gtk::Align::Center);
+        let controls = gtk::Box::builder()
+            .layout_manager(&WrapLayout::new())
+            .build();
         controls.set_margin_top(8);
         controls.set_margin_bottom(28);
         for part in [
             &mute_box,
             &camera_box,
+            &share_box,
             &devices_box,
-            &add_box,
+            &people_box,
             &hangup_box,
             &done_box,
         ] {
@@ -313,6 +356,7 @@ impl CallView {
         let root = adw::ToolbarView::new();
         root.add_top_bar(&header);
         root.add_top_bar(&asking);
+        root.add_top_bar(&sharing);
         root.set_content(Some(&column));
 
         CallView(Rc::new(Inner {
@@ -324,6 +368,7 @@ impl CallView {
             status_line,
             move_call,
             asking,
+            sharing,
             people,
             voicemail_note,
             talk,
@@ -335,11 +380,14 @@ impl CallView {
             mute,
             camera,
             camera_box,
+            share,
+            share_box,
+            choosing: Cell::new(false),
             syncing,
             mute_box,
             level,
             devices_box,
-            add_box,
+            people_box,
             hangup_box,
             done_box,
             state: RefCell::default(),
@@ -349,11 +397,6 @@ impl CallView {
 
     pub fn root(&self) -> &adw::ToolbarView {
         &self.0.root
-    }
-
-    /// On a narrow window the controls move together.
-    pub fn adapt(&self, breakpoint: &adw::Breakpoint) {
-        breakpoint.add_setter(&self.0.controls, "spacing", Some(&10.to_value()));
     }
 
     fn clear(&self) {
@@ -367,14 +410,14 @@ impl CallView {
         self.set_muted(false);
         self.set_held(false);
         self.show_camera(false);
+        self.show_sharing(false, false);
         self.set_asking(None);
         self.0.move_call.set_visible(false);
         {
             let mut state = self.0.state.borrow_mut();
             *state = ViewState {
                 me: std::mem::take(&mut state.me),
-                video: state.video,
-                handoff: state.handoff,
+                features: state.features,
                 ..Default::default()
             };
         }
@@ -382,24 +425,16 @@ impl CallView {
         self.arrange();
     }
 
-    /// What the server can do with cameras and with moving calls.
-    pub fn set_features(&self, video: bool, handoff: bool) {
-        {
-            let mut state = self.0.state.borrow_mut();
-            state.video = video;
-            state.handoff = handoff;
-        }
+    pub fn set_features(&self, features: Features) {
+        self.0.state.borrow_mut().features = features;
         self.sync_call_buttons();
     }
 
-    /// Whether silicons on this call see this computer's camera, as its media grant says.
+    /// Whether silicons on this call see this computer's camera and screen, as its media grant
+    /// says.
     pub fn set_silicons_see(&self, see: bool) {
         self.0.state.borrow_mut().silicons_see = see;
-        self.0.silicon_note.set_label(if see {
-            "Silicons on this call can see your video."
-        } else {
-            "Silicons hear this call but don\u{2019}t see video."
-        });
+        self.arrange();
         self.sync_call_buttons();
     }
 
@@ -439,20 +474,21 @@ impl CallView {
         self.0.state.borrow_mut().local_identity = Some(identity.to_string());
     }
 
-    fn show_controls(&self, mute: bool, devices: bool, add: bool, hangup: bool, done: bool) {
+    fn show_controls(&self, mute: bool, devices: bool, people: bool, hangup: bool, done: bool) {
         self.0.mute_box.set_visible(mute);
         self.0.devices_box.set_visible(devices);
-        self.0.add_box.set_visible(add);
+        self.0.people_box.set_visible(people);
         self.0.hangup_box.set_visible(hangup);
         self.0.done_box.set_visible(done);
         self.0
             .controls
-            .set_visible(mute || devices || add || hangup || done);
+            .set_visible(mute || devices || people || hangup || done);
         self.sync_call_buttons();
     }
 
-    /// The camera and Move call: only while ringing or on the call. The camera is for someone who
-    /// can see it, on the call or being rung, but stays while it is on so it can be turned off.
+    /// The camera, Share and Move call: only while ringing or on the call, and Share only on it.
+    /// The camera and the screen are for someone who can see them, on the call or being rung, but
+    /// their controls stay while they are on so they can be turned off.
     fn sync_call_buttons(&self) {
         let state = self.0.state.borrow();
         let live = state.call.as_ref().filter(|call| {
@@ -463,12 +499,17 @@ impl CallView {
                 .iter()
                 .any(|account| account.kind == AccountKind::Carbon || state.silicons_see)
         });
+        let features = state.features;
         self.0
             .camera_box
-            .set_visible(live.is_some() && state.video && (seen || state.own_camera));
+            .set_visible(live.is_some() && features.video && (seen || state.own_camera));
+        let active = live.is_some_and(|call| call.state == CallState::Active);
+        self.0
+            .share_box
+            .set_visible(active && features.screen_share && (seen || state.sharing));
         self.0
             .move_call
-            .set_visible(live.is_some() && state.handoff);
+            .set_visible(live.is_some() && features.handoff);
     }
 
     fn add_tile(&self, account: &Account, large: bool, ringing: bool) {
@@ -717,6 +758,7 @@ impl CallView {
         } else {
             CAMERA_OFF
         }));
+        self.sync_share();
     }
 
     pub fn set_level(&self, level: f32) {
@@ -789,6 +831,38 @@ impl CallView {
         }
     }
 
+    /// Shows this computer's screen as shared or not, without acting on it. `choosing`: the person
+    /// is being asked what to share.
+    pub fn show_sharing(&self, on: bool, choosing: bool) {
+        self.0.syncing.set(true);
+        self.0.share.set_active(on);
+        self.0.syncing.set(false);
+        self.0.choosing.set(choosing);
+        self.sync_share();
+        self.0.sharing.set_revealed(on);
+        let changed = {
+            let mut state = self.0.state.borrow_mut();
+            std::mem::replace(&mut state.sharing, on) != on
+        };
+        if changed {
+            self.arrange();
+            self.sync_call_buttons();
+        }
+    }
+
+    /// The Share control follows the recording notice, and the question what to share.
+    fn sync_share(&self) {
+        let held = !self.0.mute.is_sensitive();
+        self.0.share.set_sensitive(!held && !self.0.choosing.get());
+        self.0.share.set_tooltip_text(Some(if held {
+            "Agree to the recording notice first"
+        } else if self.0.share.is_active() {
+            STOP_SHARING
+        } else {
+            SHARE
+        }));
+    }
+
     /// What someone shows: nothing, their camera (false) or their screen (true).
     pub fn set_remote_camera(&self, identity: &str, shows: Option<bool>) {
         {
@@ -811,10 +885,12 @@ impl CallView {
         self.arrange();
     }
 
-    /// Whether any video shows, this device's own included, in a window that is open.
+    /// Whether any video shows, this device's own included, in a window that is open; or others
+    /// look at this computer's screen.
     pub fn shows_video(&self) -> bool {
-        self.0.root.is_visible()
-            && (self.0.state.borrow().own_camera || self.0.stage.root().get_visible())
+        let state = self.0.state.borrow();
+        state.sharing
+            || self.0.root.is_visible() && (state.own_camera || self.0.stage.root().get_visible())
     }
 
     /// The newest picture of someone (a LiveKit identity, or `frames::SELF`).
@@ -847,7 +923,7 @@ impl CallView {
     fn arrange(&self) {
         let others = self.cameras_of_others();
         self.0.stage.set_cameras(&others);
-        let (video, silicon) = {
+        let (video, silicon, sharing, seen) = {
             let state = self.0.state.borrow();
             let call = state
                 .call
@@ -859,12 +935,21 @@ impl CallView {
                     call.joined()
                         .any(|p| p.account.kind == AccountKind::Silicon)
                 }),
+                call.is_some() && state.sharing,
+                state.silicons_see,
             )
         };
 
         self.0.talk.set_visible(!video);
         self.0.stage.root().set_visible(video);
-        self.0.silicon_note.set_visible(video && silicon);
+        self.0
+            .silicon_note
+            .set_visible((video || sharing) && silicon);
+        self.0.silicon_note.set_label(match (seen, sharing) {
+            (true, true) => "Silicons on this call can see your screen.",
+            (true, false) => "Silicons on this call can see your video.",
+            (false, _) => "Silicons hear this call but don\u{2019}t see video.",
+        });
         // One line over the video, so it keeps the height.
         self.0.status_line.set_orientation(if video {
             gtk::Orientation::Horizontal

@@ -17,7 +17,29 @@ pub struct RecentsPage {
     stack: gtk::Stack,
     list: gtk::ListBox,
     error: adw::StatusPage,
-    calls: Rc<RefCell<HashMap<String, Call>>>,
+    /// The calls listed, and what their rows say.
+    calls: Rc<RefCell<HashMap<String, (Call, Says)>>>,
+}
+
+/// What the row of a call says, as far as it changes while the call goes on.
+#[derive(Debug, PartialEq, Eq)]
+struct Says {
+    people: Vec<String>,
+    outcome: String,
+    join: bool,
+}
+
+impl Says {
+    fn of(call: &Call, me: &str) -> Says {
+        Says {
+            people: widgets::others(call, me)
+                .into_iter()
+                .map(|a| a.uuid)
+                .collect(),
+            outcome: widgets::outcome(call, me),
+            join: App::get().can_join(call),
+        }
+    }
 }
 
 /// A page with a serif title above scrolling content, as every home section has.
@@ -91,10 +113,11 @@ impl RecentsPage {
         stack.set_visible_child_name("loading");
 
         let root = section_frame("Recents", &stack);
-        let calls: Rc<RefCell<HashMap<String, Call>>> = Rc::default();
+        let calls: Rc<RefCell<HashMap<String, (Call, Says)>>> = Rc::default();
         let lookup = calls.clone();
         list.connect_row_activated(move |_, row| {
-            let call = lookup.borrow().get(row.widget_name().as_str()).cloned();
+            let call =
+                (lookup.borrow().get(row.widget_name().as_str())).map(|(call, _)| call.clone());
             if let Some(call) = call {
                 crate::ui::details::present(&call);
             }
@@ -120,6 +143,32 @@ impl RecentsPage {
         }
     }
 
+    /// Shows a call that goes on as it is now. False when the list does not have it.
+    pub fn update(&self, call: &Call, me: &str) -> bool {
+        let says = Says::of(call, me);
+        match self.calls.borrow_mut().get_mut(&call.ringid) {
+            Some(shown) => {
+                shown.0 = call.clone();
+                // Calls change often, and a row says little of them.
+                if shown.1 == says {
+                    return true;
+                }
+                shown.1 = says;
+            }
+            None => return false,
+        }
+        let mut index = 0;
+        while let Some(old) = self.list.row_at_index(index) {
+            if old.widget_name() == call.ringid {
+                self.list.remove(&old);
+                self.list.insert(&row(call, me), index);
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
     pub fn set_calls(&self, calls: Vec<Call>, me: &str) {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
@@ -128,7 +177,7 @@ impl RecentsPage {
         index.clear();
         for call in &calls {
             self.list.append(&row(call, me));
-            index.insert(call.ringid.clone(), call.clone());
+            index.insert(call.ringid.clone(), (call.clone(), Says::of(call, me)));
         }
         self.stack
             .set_visible_child_name(if calls.is_empty() { "empty" } else { "list" });
@@ -138,6 +187,7 @@ impl RecentsPage {
 fn row(call: &Call, me: &str) -> gtk::ListBoxRow {
     let people = widgets::others(call, me);
     let missed = widgets::is_missed(call, me);
+    let join = App::get().can_join(call);
     let first = people
         .first()
         .cloned()
@@ -189,7 +239,11 @@ fn row(call: &Call, me: &str) -> gtk::ListBoxRow {
     let meta = widgets::pixel(&format!(
         "{} · {}",
         widgets::format_when(&call.created_at),
-        widgets::outcome(call, me)
+        if join {
+            widgets::GOING_ON.to_string()
+        } else {
+            widgets::outcome(call, me)
+        }
     ));
     meta.add_css_class("tiny");
     meta.add_css_class(if missed { "danger-text" } else { "muted" });
@@ -197,6 +251,17 @@ fn row(call: &Call, me: &str) -> gtk::ListBoxRow {
     text.append(&meta_line);
     line.append(&text);
 
+    let finish = |line: &gtk::Box| {
+        gtk::ListBoxRow::builder()
+            .child(line)
+            .activatable(true)
+            .name(call.ringid.as_str())
+            .build()
+    };
+    if join {
+        line.append(&widgets::join_button(call, me));
+        return finish(&line);
+    }
     if let Some(video) = widgets::video_button(&first) {
         video.add_css_class("flat");
         video.add_css_class("circular");
@@ -212,10 +277,5 @@ fn row(call: &Call, me: &str) -> gtk::ListBoxRow {
     let to = first.id.clone();
     redial.connect_clicked(move |_| App::get().start_call(to.clone()));
     line.append(&redial);
-
-    gtk::ListBoxRow::builder()
-        .child(&line)
-        .activatable(true)
-        .name(call.ringid.as_str())
-        .build()
+    finish(&line)
 }

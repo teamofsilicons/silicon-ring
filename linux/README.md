@@ -41,10 +41,18 @@ This directory is its own Cargo workspace (not a member of the root workspace).
   every Call button (for a silicon only when `silicon_video` is listed too), "is video calling" with "Answer without video" in the ringing
   window and its notification, and a camera button next to mute while someone who can see it is on
   the call or ringing. With a silicon on the call, a line says whether it sees the video. With a camera on, everyone is a tile (`src/ui/stage.rs`; people without a camera show
-  their avatar). Somebody's shared screen takes the place of their camera and shows whole. The mirrored
+  their avatar). Somebody's shared screen takes the place of their camera, shows whole and takes
+  most of the room, with the others in a strip below. The mirrored
   self view can be dragged to another corner. The screen stays on while video shows. Video is never
   recorded. Without video
   the call screen is the one above.
+- **Share**, when the server lists `screen_share`: your screen or one window in place of your camera,
+  chosen in the desktop's own dialog (`src/screen.rs`, below). A banner says so and stops it, as the
+  desktop's own control does. It goes on while Ring's window is closed to the background.
+- **People** lists who is on the call or being rung, with Remove (or Stop) for those you may take off
+  it when the server lists `remove`, above the dialer that adds people.
+- **Join**, when the server lists `join`: a call that goes on without you, because you missed it,
+  declined it or left, says "Going on now" in Recents and in its details, with Join in place of Call.
 - **Moving calls.** "Move call" on the call screen lists the account's other devices and asks the
   chosen one (`POST /v1/calls/{ringid}/handoff`); the call stays here until it is taken there. A
   call offered to this computer shows "Continue your call with … here?", and a notification with
@@ -53,8 +61,8 @@ This directory is its own Cargo workspace (not a member of the root workspace).
 - **Links.** `com.teamofsilicons.ring:/call/<ringid>` (the desktop entry's `MimeType`, opened
   through GApplication) takes the call when it is offered to this computer, else shows it, with
   "Switch to this computer" when another of your devices is on it.
-- **Recording notice** (as on Apple 1.0.1): after sign-in, and before placing, answering in the
-  ringing window or switching a call here until this computer agrees, a dialog says that calls
+- **Recording notice** (as on Apple 1.0.1): after sign-in, and before placing, joining, answering in
+  the ringing window or switching a call here until this computer agrees, a dialog says that calls
   are recorded and transcribed, by whom, and links the privacy policy ("Agree and continue" is
   Enter, "Not now" is Esc and cancels the action). A call answered from the notification first
   joins with the microphone muted before it is published and the mute control locked; the notice
@@ -80,10 +88,10 @@ Serif) and pixel labels and timers (Geist Pixel Square).
 |---|---|
 | `src/main.rs` | GApplication setup and command-line options |
 | `src/app.rs` | The controller: session, realtime events, call state, media |
-| `src/app/video.rs`, `src/app/handoff.rs` | Its camera, and moving calls and links |
-| `src/camera.rs`, `src/frames.rs` | Capturing the camera with GStreamer, and handing pictures to the main loop |
+| `src/app/video.rs`, `src/app/handoff.rs` | Its camera and shared screen, and moving calls and links |
+| `src/camera.rs`, `src/screen.rs`, `src/frames.rs` | Capturing the camera and the screen with GStreamer, and handing pictures to the main loop |
 | `src/runtime.rs` | The Tokio runtime and the bridge to the GLib main loop |
-| `src/ui/` | Screens: window, home, recents, voicemail, settings, call, stage (video), handoff, incoming, dialer, details, player |
+| `src/ui/` | Screens: window, home, recents, voicemail, settings, call, stage (video), handoff, incoming, dialer, people, share, details, player |
 | `src/style.rs`, `src/fonts.rs` | Design tokens and app-local fonts |
 | `src/secret.rs`, `src/notify.rs`, `src/autostart.rs`, `src/sound.rs` | Platform integration |
 | `data/` | Desktop entry, AppStream metainfo, D-Bus service, the symbolic icons |
@@ -112,6 +120,21 @@ and opening the window brings it back.
 
 Debug builds read `RING_TEST_CAMERA` instead of using a camera: a `videotestsrc` pattern (`smpte`,
 `ball`), `jpeg` (a camera that only gives JPEG), `none` or `denied`.
+
+## Sharing the screen
+
+`src/screen.rs` asks the XDG ScreenCast portal, which shows the desktop's own dialog for a screen or a
+window and hands over the pictures through PipeWire (GNOME, KDE, wlroots; always under Flatpak). X11
+desktops without that portal (XFCE, Cinnamon, MATE) let Ring capture a monitor with `ximagesrc`, and
+Ring asks first (`src/ui/share.rs`). Elsewhere Ring says that the desktop doesn't let it.
+
+The newest picture waits for its turn, 15 times a second, so the last change always goes out. A
+window that comes as a part of a larger picture (`GstVideoCropMeta`, as GNOME gives them) is cut out.
+ring-core scales the picture to 1920x1080 at most and sends it again about once a second while nothing
+changes.
+
+Debug builds read `RING_TEST_SCREEN` instead of asking: a `videotestsrc` pattern, `x11` (skip the
+portal), `none` or `cancel`.
 
 ## Building
 
@@ -147,7 +170,7 @@ ring-desktop --background       # start hidden (what autostart runs); exits if n
 ring-desktop --new-call         # open the dialer
 ring-desktop com.teamofsilicons.ring:/call/<ringid>   # open a call, as a link does
 ring-desktop --audio-devices    # list the microphones and speakers libwebrtc can open
-ring-desktop --media-plugins    # list the GStreamer plugins behind the sounds and the camera
+ring-desktop --media-plugins    # list the GStreamer plugins behind the sounds, the camera and the screen
 RUST_LOG=ring_desktop=debug ring-desktop
 ```
 
@@ -176,7 +199,7 @@ patchelf pass moves the resources they embed and GTK then aborts at start-up. Wi
 `appimagetool` alone it builds an AppImage that uses the system's GTK4 and libadwaita.
 
 GStreamer refuses plugins of a newer version than its core library, and hosts have any version, so
-the AppImage also bundles the plugins behind the sounds and the camera (`GST_PLUGINS` in
+the AppImage also bundles the plugins behind the sounds, the camera and the screen (`GST_PLUGINS` in
 `package.sh`), the scanner that loads them, the libraries they need and their licences. The hook
 `ring.sh` points GStreamer at those alone, with a registry of their own in Ring's cache that starts
 empty each time. `package.sh` fails when one of them does not load from the finished AppDir. The
@@ -202,7 +225,8 @@ icons, and `/usr/share/com.teamofsilicons.Ring/{fonts,sounds}`.
 - **AppImage sounds and camera.** The AppImage uses only the GStreamer plugins it bundles, never the
   host's, which are for the host's version of GStreamer. It bundles `libpulse` too, which works
   with other versions of PulseAudio and with PipeWire. `libpipewire` is the host's, because it loads
-  the host's modules; without it cameras are opened directly instead of through the portal.
+  the host's modules; without it cameras are opened directly instead of through the portal, and
+  a screen can only be shared on X11.
 - **AppImage links.** Links to a call open in the AppImage only once its desktop entry is installed
   (by AppImageLauncher or a similar tool).
 - **Camera and minimised windows.** GTK doesn't say reliably whether a window is minimised or

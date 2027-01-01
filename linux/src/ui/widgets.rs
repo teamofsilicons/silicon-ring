@@ -366,6 +366,30 @@ pub fn video_button(account: &Account) -> Option<gtk::Button> {
     })
 }
 
+/// What a call says that goes on without this person, who can join it.
+pub const GOING_ON: &str = "Going on now";
+
+/// Comes onto a call that goes on without this person (`App::can_join`).
+pub fn join_button(call: &Call, me: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .child(
+            &adw::ButtonContent::builder()
+                .icon_name("call-start-symbolic")
+                .label("Join")
+                .build(),
+        )
+        .valign(gtk::Align::Center)
+        .tooltip_text(format!(
+            "Join the call with {}",
+            sentence_names(&people_on(call, me))
+        ))
+        .build();
+    button.add_css_class("suggested-action");
+    let call = call.clone();
+    button.connect_clicked(move |_| App::get().join(&call));
+    button
+}
+
 /// Whether a call counts as missed for this viewer (an incoming call nobody here answered).
 pub fn is_missed(call: &Call, me: &str) -> bool {
     call.direction == Direction::Incoming
