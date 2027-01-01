@@ -515,9 +515,12 @@ async fn the_check_finds_a_difference_in_every_column() {
     };
     let old = Old::new(5);
     moves(&old.path(), &new.url, &[]);
+    // Without the columns of migrations after the move, which the old database has nothing for.
     let columns = sqlx::query(
         "SELECT table_name::text, column_name::text, data_type::text FROM information_schema.columns
-          WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY table_name, ordinal_position",
+          WHERE table_schema = 'public' AND table_name = ANY($1)
+            AND (table_name, column_name) NOT IN (('participants', 'removed'))
+          ORDER BY table_name, ordinal_position",
     )
     .bind(tables())
     .fetch_all(&mut new.conn)
