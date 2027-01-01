@@ -119,11 +119,11 @@ function useHangUp(call: Call) {
   return { hangUp, busy };
 }
 
-function Halo({ account, waves, speaking, recording, size = 'xl' }: { account: Account; waves?: boolean; speaking?: boolean; recording?: boolean; size?: 'lg' | 'xl' }) {
+function Halo({ account, waves, speaking, recording }: { account: Account; waves?: boolean; speaking?: boolean; recording?: boolean }) {
   const classes = [styles.halo, waves ? styles.waves : '', speaking ? styles.speaking : '', recording ? styles.recording : ''].filter(Boolean).join(' ');
   return (
     <span className={classes}>
-      <PersonAvatar account={account} size={size} />
+      <PersonAvatar account={account} size="xl" />
     </span>
   );
 }
@@ -268,7 +268,7 @@ function ParticipantTile({ participant, speaking, meUuid, solo }: { participant:
   const account = participant.account;
   return (
     <li className={solo ? styles.soloTile : styles.tile}>
-      <Halo account={account} speaking={speaking} size={solo ? 'xl' : 'lg'} />
+      <Halo account={account} speaking={speaking} />
       {solo ? (
         <NameBlock account={account} />
       ) : (
