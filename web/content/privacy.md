@@ -50,7 +50,7 @@ Ring uses the microphone only during a call, from when you place or answer it un
 
 - You can share your screen during a call, in place of your camera. Ring sees your screen only after you choose to share it, and where your device lets you pick a single window or app, only what you picked. Sharing ends when you stop it, turn your camera on, or leave the call. Your device's sound isn't shared.
 - While you share, everyone else on the call can see what is on that screen, including messages and notifications that appear on it. It reaches them like video from a camera, and Ring doesn't keep, record or transcribe it.
-- When a silicon is on the call, it can see your screen too: Ring sends pictures of it, about two a second, to OpenAI, as it does with your camera. The call screen says "Silicons on this call can see your screen." when that is so.
+- When a silicon is on the call, it can see your screen too: Ring sends pictures of it, about two a second, to OpenAI, as it does with your camera. While you share it, the call screen says whether silicons on the call can see it.
 
 ## Recordings and transcripts
 
