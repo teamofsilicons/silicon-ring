@@ -216,6 +216,8 @@ def two_people_call():
         ("POST", "/v1/calls/{ringid}/silence", {}),
         ("POST", "/v1/calls/{ringid}/leave", {}),
         ("POST", "/v1/calls/{ringid}/invite", {"to": "c:eve"}),
+        ("POST", "/v1/calls/{ringid}/remove", {"to": "c:eve"}),
+        ("POST", "/v1/calls/{ringid}/join", None),
         ("POST", "/v1/calls/{ringid}/media", {}),
         ("POST", "/v1/calls/{ringid}/standby", {}),
         ("POST", "/v1/calls/{ringid}/handoff", {"device_id": W.eve.device}),
@@ -225,7 +227,7 @@ def two_people_call():
         ("POST", "/v1/calls/{ringid}/recording/restore", None),
         ("GET", "/v1/calls/{ringid}/delegations", None),
     ):
-        stranger_body = {"to": "c:ada"} if route.endswith("/invite") else body
+        stranger_body = {"to": "c:ada"} if route.endswith(("/invite", "/remove")) else body
         stranger = ring(method, route, W.eve, stranger_body, ringid=call)
         status(f"a stranger: {method} {route}", stranger, 200 if route.endswith("/delegations") else 403, 404)
         if route.endswith("/delegations"):
@@ -326,6 +328,56 @@ def one_key_one_call():
     status("the same key for something else", ring("POST", "/v1/calls", W.eve, {"to": "c:ada"}, headers=key), 409, code="idempotency_conflict")
     status("the caller hangs up while it rings", ring("POST", "/v1/calls/{ringid}/leave", W.eve, {}, ringid=calls[0]["ringid"]), 200)
     check("then nobody can answer", ring("POST", "/v1/calls/{ringid}/accept", W.bob, {}, ringid=calls[0]["ringid"]).status in (404, 409, 410))
+
+
+def joined_late_and_removed():
+    b = W.bob.listen(1)
+    made = ring("POST", "/v1/calls", W.ada, {"to": "c:bob"}, copy=0)
+    status("a call for more than two", made, 201)
+    call = made.json["call"]["ringid"]
+    act = lambda what, who, body=None, **more: ring("POST", "/v1/calls/{ringid}/" + what, who, body, ringid=call, **more)  # noqa: E731
+    joins(call, W.ada.sound)
+    status("Bob answers", act("accept", W.bob, {}), 200)
+    joins(call, W.bob.sound)
+    status("Ada adds Eve", act("invite", W.ada, {"to": "c:eve"}), 200, 201)
+    status("Eve declines", act("decline", W.eve, {}), 200)
+
+    active = ring("GET", "/v1/calls", W.eve, query="?state=active")
+    check("Eve still sees that the call goes on", call in [c["ringid"] for c in active.json["items"]], active)
+    late = act("join", W.eve)
+    status("she joins without being added again", late, 200)
+    grant = json.loads(base64.urlsafe_b64decode(late.json["media"]["token"].split(".")[1] + "=="))["video"]
+    check("she may show her camera or her screen", {"camera", "screen_share"} <= set(grant.get("canPublishSources") or ()), grant)
+    joins(call, W.eve.sound)
+    status("joining twice", act("join", W.eve), 409, code="conflict")
+    status("Eve may not remove Bob, whom Ada called", act("remove", W.eve, {"to": "c:bob"}), 403, code="forbidden")
+    status("nobody removes themselves", act("remove", W.ada, {"to": "c:ada"}), 400)
+    status("remove nobody", act("remove", W.ada, {}), 400, 422)
+
+    answers = at_once(*[lambda copy=copy: act("remove", W.ada, {"to": "c:bob"}, copy=copy) for copy in (0, 1)])
+    check("removing him on two copies at once does it once", sorted(x.status for x in answers) == [200, 409], answers)
+    gone = lambda m: any(p["account"]["id"] == "c:bob" and p["removed"] for p in m["data"]["call"]["participants"])  # noqa: E731
+    check("he hears of it, on the other copy", b.wait("call.updated", lambda m: m["data"]["call"]["ringid"] == call and gone(m)), b.messages[-2:])
+    check("his sound leaves the room", until(lambda: [call, W.bob.sound] in control(8092)["removed"]), control(8092)["removed"])
+    status("he can't join by himself", act("join", W.bob), 403, code="forbidden")
+    status("nor get back with another grant", act("media", W.bob, {}), 403)
+    status("Ada adds him again", act("invite", W.ada, {"to": "c:bob"}), 200, 201)
+    status("and then he can", act("join", W.bob), 200)
+    joins(call, W.bob.sound)
+
+    status("Ada adds a silicon", act("invite", W.ada, {"to": W.helper.id}), 200, 201)
+    stopped = act("remove", W.ada, {"to": W.helper.id})
+    status("and takes that back while it rings", stopped, 200)
+    rings = [i["state"] for i in stopped.json["call"]["invitations"] if i["to"]["id"] == W.helper.id]
+    check("it stops ringing", rings == ["cancelled"], stopped)
+    status("the silicon can't answer any more", act("accept", W.helper, {"start": "Hello."}), 403, 404, 409, 410)
+    lines = [e for e in ring("GET", "/v1/calls/{ringid}/transcript", W.ada, ringid=call).json["items"] if e["kind"] == "left"]
+    check("the call's story says who removed him", [e["data"]["removed_by"]["id"] for e in lines] == ["c:ada"], lines)
+    for who in (W.eve, W.bob, W.ada):
+        act("leave", who, {})
+    check("the call is over", until(lambda: ring("GET", "/v1/calls/{ringid}", W.ada, ringid=call).json["state"] == "ended"))
+    status("nobody joins it then", act("join", W.eve), 409, code="call_ended")
+    b.close()
 
 
 def left_alone():
@@ -655,7 +707,7 @@ def main():
     W.media = [Media(0, "media-1"), Media(1, "media-2")]
     check("two media workers connect", all(m.status == 101 for m in W.media))
     for part in (
-        health, sign_in, website_sign_in, me_and_devices, people, preferences, two_people_call, one_key_one_call,
+        health, sign_in, website_sign_in, me_and_devices, people, preferences, two_people_call, one_key_one_call, joined_late_and_removed,
         nobody_answers, left_alone, silicon_calls, no_livekit, voicemail, notifications, webhooks, ended_at_accounts, signing_out, lambda: without_sign_in(routes),
         nobody_answered, too_many,
     ):  # fmt: skip
