@@ -51,6 +51,7 @@ import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.Navigator
 import com.teamofsilicons.ring.ui.Route
 import com.teamofsilicons.ring.ui.call.ElsewhereBanners
+import com.teamofsilicons.ring.ui.call.JoinButton
 import com.teamofsilicons.ring.ui.call.rememberRecordingNotice
 import com.teamofsilicons.ring.ui.components.Avatar
 import com.teamofsilicons.ring.ui.components.CardGroup
@@ -107,6 +108,7 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
 
     // Opened while the call was on: once it is over, what was said is there to read.
     val calls by graph.repo.calls.collectAsStateWithLifecycle()
+    val here by graph.calls.calls.collectAsStateWithLifecycle()
     val over = calls.items.any { it.ringid == ringid && it.state == CallState.ENDED }
     var endedHere by remember { mutableStateOf(false) }
     LaunchedEffect(over) { if (over && call?.state.let { it != null && it != CallState.ENDED }) endedHere = true }
@@ -137,7 +139,10 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
             return@Column
         }
         val people = Format.counterpart(current, me)
-        val outcome = Format.outcome(current, me)
+        // The call as it is right now, while it goes on.
+        val live = calls.items.firstOrNull { it.ringid == ringid } ?: current
+        val outcome = Format.outcome(live, me)
+        val joinable = remember(live, here, meta) { graph.calls.canJoin(live) }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 40.dp)) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -153,6 +158,10 @@ fun CallDetailsScreen(graph: AppGraph, nav: Navigator, ringid: String) {
             ElsewhereBanners(graph, permissions, ringid)
             Spacer(Modifier.height(16.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (joinable) {
+                    JoinButton(graph, permissions, live) { error = it }
+                    return@FlowRow
+                }
                 val person = people.first()
                 PrimaryButton("Call ${person.label}", icon = R.drawable.ms_call_fill, onClick = { place(person, false) })
                 if (meta?.offersVideo(person) == true) {

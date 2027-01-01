@@ -30,18 +30,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,13 +51,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.telecom.CallEndpointCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.teamofsilicons.ring.AppGraph
 import com.teamofsilicons.ring.R
 import com.teamofsilicons.ring.call.AudioRoute
 import com.teamofsilicons.ring.call.CallPhase
 import com.teamofsilicons.ring.call.CallUi
 import com.teamofsilicons.ring.call.CameraTrouble
+import com.teamofsilicons.ring.call.Sharing
 import com.teamofsilicons.ring.data.Account
+import com.teamofsilicons.ring.data.ServerFeature
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.components.Avatar
 import com.teamofsilicons.ring.ui.components.Banner
@@ -76,12 +75,10 @@ import com.teamofsilicons.ring.ui.components.SiliconBadge
 import com.teamofsilicons.ring.ui.components.SlideToAnswer
 import com.teamofsilicons.ring.ui.components.SpeakingRing
 import com.teamofsilicons.ring.ui.components.TextAction
-import com.teamofsilicons.ring.ui.dialer.DialerContent
 import com.teamofsilicons.ring.ui.theme.MarkColors
 import com.teamofsilicons.ring.ui.theme.Ring
 import com.teamofsilicons.ring.ui.theme.RingType
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.Instant
 
 @Composable
@@ -91,6 +88,7 @@ fun CallScreen(
     onAnswer: (camera: Boolean) -> Unit,
     onAgreeToNotice: () -> Unit,
     onOpenSettings: () -> Unit,
+    onShareScreen: () -> Unit,
     onMinimize: () -> Unit,
 ) {
     if (ui.phase == CallPhase.Incoming) {
@@ -101,7 +99,7 @@ fun CallScreen(
             onSilence = { graph.calls.silence(ui.ringid) },
         )
     } else {
-        ActiveCallScreen(ui, graph, onAgreeToNotice, onOpenSettings, onMinimize)
+        ActiveCallScreen(ui, graph, onAgreeToNotice, onOpenSettings, onShareScreen, onMinimize)
     }
 }
 
@@ -249,20 +247,20 @@ private fun CallerIdentity(account: Account, nameColor: Color, idColor: Color, n
  * Outgoing, voicemail and in-call screen. Paper in light mode, ink in dark mode. A call that went
  * on before this device agreed to the recording notice shows the notice over the people, with the
  * microphone off until it is answered ([onAgreeToNotice]). With anyone's camera on or screen shared,
- * the people give way to the [VideoStage].
+ * the people give way to the [VideoStage]. [onShareScreen] asks the system for this device's screen.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveCallScreen(
     ui: CallUi,
     graph: AppGraph,
     onAgreeToNotice: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onShareScreen: () -> Unit = {},
     onMinimize: () -> Unit,
 ) {
     val c = Ring.colors
     var now by remember { mutableStateOf(Instant.now()) }
-    var inviting by remember { mutableStateOf(false) }
+    var showsPeople by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     LaunchedEffect(ui.phase) {
         while (ui.phase == CallPhase.Active) {
@@ -315,7 +313,8 @@ fun ActiveCallScreen(
                     Spacer(Modifier.height(12.dp))
                     VideoStage(ui, graph, ui.onCall, Modifier.weight(1f).fillMaxWidth())
                     RingingOthers(ui)
-                    if (ui.siliconListens) {
+                    // While this device shares its screen, the banner below says so about that.
+                    if (ui.siliconListens && ui.sharing != Sharing.On) {
                         Text(
                             if (ui.siliconsSee) "Silicons on this call can see your video." else "Silicons hear this call but don't see video.",
                             style = RingType.bodySmall,
@@ -365,13 +364,15 @@ fun ActiveCallScreen(
 
         if (ui.phase != CallPhase.Ended) {
             ui.move?.let { MoveBanner(it, onCancel = { graph.calls.cancelMove(ui.ringid) }) }
+            if (ui.sharing == Sharing.On) SharingBanner(ui, onStop = { graph.calls.stopSharing(ui.ringid) })
+            if (ui.shareFailed) Banner("Ring couldn't share your screen.", action = null, onAction = {})
             when (ui.cameraTrouble) {
                 CameraTrouble.Denied -> Banner("Allow the camera in Settings to show your video.", action = "Settings", onAction = onOpenSettings)
                 CameraTrouble.Failed -> Banner("The camera isn't available right now.", action = null, onAction = {})
                 null -> Unit
             }
             Spacer(Modifier.height(16.dp))
-            Controls(ui, graph, onInvite = { inviting = true })
+            Controls(ui, graph, onPeople = { showsPeople = true }, onShareScreen = onShareScreen)
         } else {
             Spacer(Modifier.height(96.dp))
         }
@@ -388,39 +389,7 @@ fun ActiveCallScreen(
             onDismiss = { moving = false },
         )
     }
-    if (inviting) {
-        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val scope = rememberCoroutineScope()
-        var error by remember { mutableStateOf<String?>(null) }
-        var busy by remember { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = { inviting = false },
-            sheetState = sheet,
-            containerColor = c.surfaceRaised,
-            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-        ) {
-            Box(Modifier.fillMaxWidth().height(560.dp)) {
-                DialerContent(
-                    graph = graph,
-                    title = "Add person",
-                    actionLabel = "Add",
-                    prefill = null,
-                    externalError = error,
-                    busy = busy,
-                    onClose = { inviting = false },
-                    exclude = ui.others.map { it.uuid }.toSet() + setOfNotNull(graph.repo.myUuid),
-                    onPick = { account ->
-                        busy = true
-                        scope.launch {
-                            error = graph.calls.invite(ui.ringid, account.id)
-                            busy = false
-                            if (error == null) inviting = false
-                        }
-                    },
-                )
-            }
-        }
-    }
+    if (showsPeople && ui.phase == CallPhase.Active) PeopleSheet(ui, graph, onDismiss = { showsPeople = false })
 }
 
 /** The others who are on the call now. */
@@ -471,8 +440,22 @@ private fun RingingOthers(ui: CallUi) {
     }
 }
 
+/**
+ * While this device's screen is on the call. In words, not as a picture: a screen that shows itself
+ * goes on for ever.
+ */
 @Composable
-private fun Controls(ui: CallUi, graph: AppGraph, onInvite: () -> Unit) {
+private fun SharingBanner(ui: CallUi, onStop: () -> Unit) {
+    val silicons = when {
+        !ui.siliconListens -> ""
+        ui.siliconsSee -> " Silicons on this call can see it."
+        else -> " Silicons hear this call but don't see it."
+    }
+    Banner("You're sharing your screen." + silicons, action = "Stop sharing", onAction = onStop, accent = true)
+}
+
+@Composable
+private fun Controls(ui: CallUi, graph: AppGraph, onPeople: () -> Unit, onShareScreen: () -> Unit) {
     val c = Ring.colors
     val idle = if (c.dark) c.beige else c.surface
     val outline = BorderStroke(1.dp, c.border)
@@ -483,19 +466,27 @@ private fun Controls(ui: CallUi, graph: AppGraph, onInvite: () -> Unit) {
         }
         return
     }
+    val meta by graph.repo.meta.collectAsStateWithLifecycle()
     val camera = ui.canUseCamera || ui.cameraOn
-    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        // With the camera button there are more than a narrow phone has room for at full size.
-        val count = 3 + (if (camera) 1 else 0) + if (ui.phase == CallPhase.Active) 1 else 0
-        val spacing = ((maxWidth - 60.dp * count - 4.dp) / (count - 1)).coerceIn(10.dp, 18.dp)
-        val size = ((maxWidth - 4.dp - spacing * (count - 1)) / count).coerceAtMost(60.dp)
-        Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
-            MuteButton(ui, graph, idle, outline, size)
-            if (camera) CameraButton(ui, graph, idle, outline, size)
-            RouteButton(ui, idle, outline, size) { graph.calls.setRoute(ui.ringid, it) }
-            if (ui.phase == CallPhase.Active) {
-                RoundButton(R.drawable.ms_person_add, "Add person", onInvite, size = size, background = idle, tint = c.foreground, border = outline)
-            }
+    val share = ui.canShare || ui.sharing != Sharing.Off
+    val people = ui.phase == CallPhase.Active
+    // What this person sends first, then the rest.
+    val sends: List<@Composable (Dp) -> Unit> = buildList {
+        add { MuteButton(ui, graph, idle, outline, it) }
+        if (camera) add { CameraButton(ui, graph, idle, outline, it) }
+        if (share) add { ShareButton(ui, graph, idle, outline, it, onShareScreen) }
+    }
+    val rest: List<@Composable (Dp) -> Unit> = buildList {
+        add { size -> RouteButton(ui, idle, outline, size) { graph.calls.setRoute(ui.ringid, it) } }
+        if (people) add { size ->
+            val lists = meta?.has(ServerFeature.REMOVE) == true
+            RoundButton(
+                if (lists) R.drawable.ms_group else R.drawable.ms_person_add,
+                if (lists) "People on this call" else "Add person",
+                onPeople, size = size, background = idle, tint = c.foreground, border = outline,
+            )
+        }
+        add { size ->
             RoundButton(
                 icon = R.drawable.ms_call_end_fill,
                 contentDescription = "Hang up",
@@ -506,6 +497,41 @@ private fun Controls(ui: CallUi, graph: AppGraph, onInvite: () -> Unit) {
             )
         }
     }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // With the camera and the screen there are more than a narrow phone has room for at full size.
+        val count = sends.size + rest.size
+        val spacing = ((maxWidth - 60.dp * count - 4.dp) / (count - 1)).coerceIn(10.dp, 18.dp)
+        val size = ((maxWidth - 4.dp - spacing * (count - 1)) / count).coerceAtMost(60.dp)
+        if (size >= 48.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
+                (sends + rest).forEach { it(size) }
+            }
+        } else {
+            // Too small to hit: three and three, as on the phone's own call screen.
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                listOf(sends, rest).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) { row.forEach { it(60.dp) } }
+                }
+            }
+        }
+    }
+}
+
+/** This device's screen, in place of the camera. The system asks what to share, every time. */
+@Composable
+private fun ShareButton(ui: CallUi, graph: AppGraph, idle: Color, outline: BorderStroke, size: Dp, onShare: () -> Unit) {
+    val c = Ring.colors
+    val on = ui.sharing != Sharing.Off
+    RoundButton(
+        icon = if (on) R.drawable.ms_screen_share_fill else R.drawable.ms_screen_share,
+        contentDescription = if (on) "Stop sharing" else "Share screen",
+        onClick = { if (on) graph.calls.stopSharing(ui.ringid) else onShare() },
+        size = size,
+        background = if (on) c.ink else idle,
+        tint = if (on) c.background else c.foreground,
+        border = if (on) null else outline,
+        enabled = ui.sharing != Sharing.Starting,
+    )
 }
 
 /** This device's camera, on or off; off until the person agrees to the recording notice. */

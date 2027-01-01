@@ -112,7 +112,8 @@ fun DialerScreen(graph: AppGraph, nav: Navigator, prefill: String?, message: Str
 
 /**
  * The dialer: an id field with a live lookup card, and recent people below. Shared by New call
- * and by "add person" during a call. With [onVideo], carbons can also be called with video.
+ * and by the people on a call, who come first ([above]); [exclude] is who can't be picked. With
+ * [onVideo], carbons can also be called with video.
  */
 @Composable
 fun DialerContent(
@@ -125,6 +126,7 @@ fun DialerContent(
     onClose: () -> Unit,
     onPick: (Account) -> Unit,
     exclude: Set<String> = emptySet(),
+    above: (@Composable () -> Unit)? = null,
     onVideo: ((Account) -> Unit)? = null,
 ) {
     val c = Ring.colors
@@ -139,7 +141,8 @@ fun DialerContent(
     var recent by remember { mutableStateOf<List<RecentPerson>>(emptyList()) }
     val focus = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) { if (prefill == null) runCatching { focus.requestFocus() } }
+    // The keyboard would cover what comes above.
+    LaunchedEffect(Unit) { if (prefill == null && above == null) runCatching { focus.requestFocus() } }
 
     LaunchedEffect(query) {
         val text = query.trim()
@@ -183,7 +186,7 @@ fun DialerContent(
                 IconAction(R.drawable.ms_close, "Close", onClose, tint = c.foreground)
                 Text(title, style = RingType.pageTitle.copy(fontSize = RingType.heading.fontSize), color = c.foreground, modifier = Modifier.padding(start = 4.dp))
             }
-            Spacer(Modifier.height(12.dp))
+            if (above != null) above() else Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -213,11 +216,13 @@ fun DialerContent(
             Spacer(Modifier.height(12.dp))
             LookupCard(result, actionLabel, busy, enabled = result.account.uuid !in exclude, onVideo = videoFor(result.account)) { onPick(result.account) }
         }
-        if (recent.isNotEmpty()) {
+        // On a call, without those it is with already.
+        val offered = if (above == null) recent else recent.filter { it.account.uuid !in exclude }
+        if (offered.isNotEmpty()) {
             item { SectionHeader(if (query.isBlank()) "Recent" else "Matching recent") }
             item {
                 CardGroup {
-                    recent.forEachIndexed { index, person ->
+                    offered.forEachIndexed { index, person ->
                         if (index > 0) Divider(inset = 64.dp)
                         GroupRow(onClick = if (person.account.uuid in exclude || busy) null else ({ onPick(person.account) })) {
                             Avatar(person.account, 36.dp)

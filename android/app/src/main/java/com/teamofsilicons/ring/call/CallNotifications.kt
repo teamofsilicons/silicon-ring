@@ -143,6 +143,7 @@ object CallNotifications {
             else -> when {
                 // Held for the recording notice, which shows on the call screen.
                 ui.waitsForNotice -> "On call · microphone off"
+                ui.sharing == Sharing.On -> if (ui.muted) "Sharing your screen · muted" else "Sharing your screen"
                 ui.muted -> "On call · muted"
                 else -> "On call"
             }

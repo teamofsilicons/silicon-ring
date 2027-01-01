@@ -92,6 +92,12 @@ data class Meta(
 object ServerFeature {
     const val VIDEO = "video"
     const val HANDOFF = "handoff"
+    /** Taking people off a call. */
+    const val REMOVE = "remove"
+    /** Coming onto a call that goes on without this person. */
+    const val JOIN = "join"
+    /** A screen in place of the camera. */
+    const val SCREEN_SHARE = "screen_share"
 
     /**
      * Silicons see the video of people whose app tells them so, as this one does (the recording
@@ -233,6 +239,31 @@ data class Call(
         invitations.firstOrNull { it.to.uuid == uuid && it.ringing }
 
     fun latestInvitationFor(uuid: String): Invitation? = invitations.lastOrNull { it.to.uuid == uuid }
+
+    /** Everybody it rings for right now, without who is on it already. */
+    fun ringingPeople(): List<Account> {
+        val there = joined().map { it.account.uuid }.toSet()
+        return invitations.filter { it.ringing && it.to.uuid !in there }.map { it.to }.distinctBy { it.uuid }
+    }
+
+    /** Whether [me] can come onto this call, which goes on without them: they missed it, declined it or left. */
+    fun canJoin(me: String): Boolean {
+        if (state != CallState.RINGING && state != CallState.ACTIVE) return false
+        val mine = participant(me)
+        return mine?.joined != true && mine?.removed != true && latestInvitationFor(me)?.state != InvitationState.CANCELLED
+    }
+
+    /**
+     * Whether [me] can take [uuid] off the call: whoever placed it can take off anyone, the others
+     * only those they invited.
+     */
+    fun canRemove(uuid: String, me: String): Boolean {
+        if (uuid == me || participant(me)?.joined != true) return false
+        if (createdBy.uuid == me) return true
+        participants.lastOrNull { it.account.uuid == uuid && it.joined }?.let { return it.invitedBy?.uuid == me }
+        val rings = invitations.filter { it.to.uuid == uuid && it.ringing }
+        return rings.isNotEmpty() && rings.all { it.from.uuid == me }
+    }
 
     /** The people this call is "with", from the viewer's side: everyone except [me]. */
     fun others(me: String): List<Account> {
@@ -433,6 +464,9 @@ data class SilenceCall(val invitationId: String? = null)
 
 @Serializable
 data class InviteToCall(val to: String)
+
+@Serializable
+data class RemoveFromCall(val to: String)
 
 @Serializable
 data class VoicemailPatch(val read: Boolean)

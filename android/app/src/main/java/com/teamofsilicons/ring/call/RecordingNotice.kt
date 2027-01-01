@@ -26,6 +26,8 @@ class RecordingNotice(private val prefs: AppPrefs) {
         data class Answer(val ringid: String) : Action
         /** Moving this call here from another device. */
         data class SwitchHere(val ringid: String) : Action
+        /** Coming onto this call, which goes on without this person. */
+        data class Join(val ringid: String) : Action
         /**
          * A call this device carried before it agreed. While it is live the notice shows on its
          * call screen ([CallUi.waitsForNotice]); if it ends first, the notice shows in the app.
@@ -110,6 +112,6 @@ class RecordingNotice(private val prefs: AppPrefs) {
 
     companion object {
         /** Raise this when the notice's wording changes enough that people should agree again. */
-        const val VERSION = 2
+        const val VERSION = 3
     }
 }

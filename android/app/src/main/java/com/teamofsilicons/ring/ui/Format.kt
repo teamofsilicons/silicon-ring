@@ -66,7 +66,7 @@ object Format {
         val outgoing = call.createdBy.uuid == me
         val answered = call.answeredAt != null
         val duration = callDurationMs(call)
-        if (call.state == CallState.ACTIVE) return Outcome("On call", false, if (outgoing) R.drawable.ms_call_made else R.drawable.ms_call_received)
+        if (call.state == CallState.ACTIVE) return Outcome(if (call.participant(me)?.joined == true) "On call" else "Going on now", false, if (outgoing) R.drawable.ms_call_made else R.drawable.ms_call_received)
         if (call.state == CallState.RINGING) return Outcome(if (outgoing) "Calling" else "Ringing", false, if (outgoing) R.drawable.ms_call_made else R.drawable.ms_call_received)
         if (outgoing) {
             val theirs = call.invitations.firstOrNull { it.from.uuid == me }
