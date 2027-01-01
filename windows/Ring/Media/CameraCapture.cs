@@ -6,7 +6,6 @@ using Windows.Graphics.Imaging;
 using Windows.Media.Capture;
 using Windows.Media.Capture.Frames;
 using Windows.Media.MediaProperties;
-using WinRT;
 
 namespace Ring.Media;
 
@@ -41,14 +40,12 @@ public sealed class CameraException(CameraProblem problem, Exception? inner = nu
 /// most 30 a second. Pictures arrive on Windows' own threads, one at a time; none arrives after
 /// <see cref="StopAsync"/> has finished.
 /// </summary>
-public sealed class CameraCapture
+public sealed class CameraCapture : IVideoSource
 {
     /// <summary>The picture is only valid during the call.</summary>
     public delegate void FrameHandler(in Nv12Frame frame);
 
     private const int TargetRate = 30;
-
-    private static readonly Guid MemoryBufferByteAccess = new("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D");
 
     // One capture at a time in this app: a call that rejoins opens the camera again only after
     // the capture before it has let go of it.
@@ -243,7 +240,7 @@ public sealed class CameraCapture
         }
         var luma = buffer.GetPlaneDescription(0);
         var chroma = buffer.GetPlaneDescription(1);
-        var bytes = Bytes(reference);
+        var bytes = BitmapMemory.Of(reference);
         if (bytes is null)
         {
             return;
@@ -264,30 +261,6 @@ public sealed class CameraCapture
         fixed (byte* scaled = _scaled)
         {
             _onFrame(Nv12.ScaleDown(frame, scaled, width, height));
-        }
-    }
-
-    /// <summary>
-    /// The memory behind a buffer reference: IMemoryBufferByteAccess.GetBuffer, the one method of
-    /// that interface after IUnknown's three. Called directly, so 30 pictures a second leave no
-    /// wrappers behind for the garbage collector.
-    /// </summary>
-    private static unsafe byte* Bytes(Windows.Foundation.IMemoryBufferReference reference)
-    {
-        if (((IWinRTObject)reference).NativeObject.TryAs(MemoryBufferByteAccess, out nint access) < 0 || access == 0)
-        {
-            return null;
-        }
-        try
-        {
-            byte* data;
-            uint capacity;
-            var getBuffer = (delegate* unmanaged[Stdcall]<nint, byte**, uint*, int>)(*(void***)access)[3];
-            return getBuffer(access, &data, &capacity) < 0 ? null : data;
-        }
-        finally
-        {
-            Marshal.Release(access);
         }
     }
 
@@ -335,10 +308,6 @@ public sealed class CameraCapture
 
     // ---- stopping ---------------------------------------------------------------------------------
 
-    /// <summary>
-    /// Turns the camera off and lets go of it. When it has finished, no picture is being handled
-    /// and none will be. Safe to call more than once.
-    /// </summary>
     public Task StopAsync()
     {
         lock (_gate)

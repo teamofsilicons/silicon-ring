@@ -6,7 +6,8 @@
     xmlns:controls="using:Ring.Controls"
     xmlns:views="using:Ring.Views"
     xmlns:vm="using:Ring.ViewModels"
-    FontFamily="{StaticResource RingSansFont}">
+    FontFamily="{StaticResource RingSansFont}"
+    SizeChanged="OnSizeChanged">
     <Grid Background="{ThemeResource RingBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
@@ -190,35 +191,52 @@
             </InfoBar>
         </StackPanel>
 
-        <!-- Handoff note: "Moved to iPhone". -->
-        <Border
-            Grid.Row="1"
-            Margin="0,0,0,12"
-            HorizontalAlignment="Center"
-            Style="{StaticResource RingBannerStyle}"
-            Visibility="{x:Bind Call.BannerVisibility, Mode=OneWay}">
-            <TextBlock Style="{StaticResource RingBodyTextStyle}" Text="{x:Bind Call.Banner, Mode=OneWay}" />
-        </Border>
+        <!-- What goes on with the call, over the controls. -->
+        <StackPanel Grid.Row="1" HorizontalAlignment="Center">
+            <!-- This PC's screen is shared; Windows marks it with a border too. -->
+            <Border
+                Margin="0,0,0,12"
+                HorizontalAlignment="Center"
+                Style="{StaticResource RingBannerStyle}"
+                Visibility="{x:Bind Call.SharingVisibility, Mode=OneWay}">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <TextBlock VerticalAlignment="Center" Style="{StaticResource RingBodyTextStyle}" Text="You're sharing your screen." />
+                    <Button
+                        Click="OnStopSharingClick"
+                        Content="Stop sharing"
+                        Style="{StaticResource RingTextButtonStyle}" />
+                </StackPanel>
+            </Border>
 
-        <!-- Another device was asked to take the call: "Asking iPhone…". -->
-        <Border
-            Grid.Row="1"
-            Margin="0,0,0,12"
-            HorizontalAlignment="Center"
-            Style="{StaticResource RingBannerStyle}"
-            Visibility="{x:Bind Call.AskingVisibility, Mode=OneWay}">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <TextBlock VerticalAlignment="Center" Style="{StaticResource RingBodyTextStyle}" Text="{x:Bind Call.Asking, Mode=OneWay}" />
-                <Button
-                    AutomationProperties.Name="Stop asking"
-                    Click="OnCancelMoveClick"
-                    Content="Cancel"
-                    Style="{StaticResource RingTextButtonStyle}" />
-            </StackPanel>
-        </Border>
+            <!-- Handoff note: "Moved to iPhone". -->
+            <Border
+                Margin="0,0,0,12"
+                HorizontalAlignment="Center"
+                Style="{StaticResource RingBannerStyle}"
+                Visibility="{x:Bind Call.BannerVisibility, Mode=OneWay}">
+                <TextBlock Style="{StaticResource RingBodyTextStyle}" Text="{x:Bind Call.Banner, Mode=OneWay}" />
+            </Border>
+
+            <!-- Another device was asked to take the call: "Asking iPhone…". -->
+            <Border
+                Margin="0,0,0,12"
+                HorizontalAlignment="Center"
+                Style="{StaticResource RingBannerStyle}"
+                Visibility="{x:Bind Call.AskingVisibility, Mode=OneWay}">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <TextBlock VerticalAlignment="Center" Style="{StaticResource RingBodyTextStyle}" Text="{x:Bind Call.Asking, Mode=OneWay}" />
+                    <Button
+                        AutomationProperties.Name="Stop asking"
+                        Click="OnCancelMoveClick"
+                        Content="Cancel"
+                        Style="{StaticResource RingTextButtonStyle}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
 
         <!-- Controls -->
         <StackPanel
+            x:Name="ControlRow"
             Grid.Row="2"
             Margin="0,8,0,32"
             HorizontalAlignment="Center"
@@ -270,6 +288,30 @@
                 <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="CAMERA" />
             </StackPanel>
 
+            <StackPanel Spacing="8" Visibility="{x:Bind Call.ShareVisibility, Mode=OneWay}">
+                <Grid>
+                    <Button
+                        AutomationProperties.Name="Share screen"
+                        Click="OnShareClick"
+                        IsEnabled="{x:Bind Call.CanToggleSharing, Mode=OneWay}"
+                        Style="{StaticResource RingCircleButtonStyle}"
+                        ToolTipService.ToolTip="Share screen"
+                        Visibility="{x:Bind Call.NotSharingVisibility, Mode=OneWay}">
+                        <FontIcon Glyph="&#xE7F4;" />
+                    </Button>
+                    <Button
+                        AutomationProperties.Name="Stop sharing"
+                        Click="OnShareClick"
+                        IsEnabled="{x:Bind Call.CanToggleSharing, Mode=OneWay}"
+                        Style="{StaticResource RingInkCircleButtonStyle}"
+                        ToolTipService.ToolTip="Stop sharing"
+                        Visibility="{x:Bind Call.SharingVisibility, Mode=OneWay}">
+                        <FontIcon Glyph="&#xE7F4;" />
+                    </Button>
+                </Grid>
+                <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="SHARE" />
+            </StackPanel>
+
             <StackPanel Spacing="8">
                 <Button x:Name="DevicesButton" AutomationProperties.Name="Audio devices" Style="{StaticResource RingCircleButtonStyle}">
                     <FontIcon Glyph="&#xE7F6;" />
@@ -281,10 +323,14 @@
             </StackPanel>
 
             <StackPanel Spacing="8">
-                <Button AutomationProperties.Name="Add person" Click="OnAddPersonClick" Style="{StaticResource RingCircleButtonStyle}">
-                    <FontIcon Glyph="&#xE8FA;" />
+                <Button
+                    AutomationProperties.Name="People on this call"
+                    Click="OnPeopleClick"
+                    Style="{StaticResource RingCircleButtonStyle}"
+                    ToolTipService.ToolTip="See who is on this call, and add or remove people">
+                    <FontIcon Glyph="&#xE716;" />
                 </Button>
-                <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="ADD" />
+                <TextBlock HorizontalAlignment="Center" FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="PEOPLE" />
             </StackPanel>
 
             <StackPanel Spacing="8" Visibility="{x:Bind Call.MoveVisibility, Mode=OneWay}">

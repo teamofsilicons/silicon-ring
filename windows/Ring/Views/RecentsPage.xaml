@@ -80,8 +80,24 @@
                                 Click="OnRedialClick"
                                 Style="{StaticResource RingTextButtonStyle}"
                                 Tag="{x:Bind CallTarget}"
-                                ToolTipService.ToolTip="Call">
+                                ToolTipService.ToolTip="Call"
+                                Visibility="{x:Bind CallVisibility}">
                                 <FontIcon FontSize="16" Foreground="{ThemeResource RingAccentTextBrush}" Glyph="&#xE717;" />
+                            </Button>
+                            <!-- The call goes on without you. -->
+                            <Button
+                                Grid.Column="3"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="{x:Bind JoinName}"
+                                Click="OnJoinClick"
+                                Style="{StaticResource RingPrimaryButtonStyle}"
+                                Tag="{x:Bind}"
+                                ToolTipService.ToolTip="{x:Bind JoinName}"
+                                Visibility="{x:Bind JoinVisibility}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon FontSize="14" Glyph="&#xE717;" />
+                                    <TextBlock Text="Join" />
+                                </StackPanel>
                             </Button>
                         </Grid>
                     </DataTemplate>

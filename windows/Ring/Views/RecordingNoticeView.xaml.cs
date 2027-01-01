@@ -81,6 +81,7 @@ public sealed partial class RecordingNoticeView : UserControl
         RecordingNoticeAction.Place => "Doesn't place the call",
         RecordingNoticeAction.Answer => "Doesn't answer the call",
         RecordingNoticeAction.SwitchHere => "Leaves the call on your other device",
+        RecordingNoticeAction.Join => "Doesn't join the call",
         _ => Placement == RecordingNoticePlacement.CallScreen ? "Ends the call" : "Closes the notice",
     };
 

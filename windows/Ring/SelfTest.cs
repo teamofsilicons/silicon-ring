@@ -13,6 +13,7 @@ using Ring.ViewModels;
 using Ring.Views;
 using Windows.Foundation;
 using Windows.Graphics;
+using Windows.Graphics.Capture;
 using Windows.Graphics.Imaging;
 
 namespace Ring;
@@ -20,7 +21,8 @@ namespace Ring;
 /// <summary>
 /// Debug builds only. <c>Ring.exe --self-test &lt;folder&gt;</c> draws the call screens with made-up
 /// people and pictures, saves a screenshot of each, checks that the pictures are where they belong,
-/// and tries the camera and ring_ffi.dll as far as they go without a server. It signs in nowhere and
+/// captures a window of its own, and tries the camera and ring_ffi.dll as far as they go without a
+/// server. It signs in nowhere and
 /// calls no one. It ends with 0, or with 1 and the reasons in self-test.txt; Ring's own log is
 /// copied beside it.
 /// </summary>
@@ -62,8 +64,11 @@ internal static class SelfTest
         });
         try
         {
+            Rules();
             await ScreensAsync();
+            await PeopleAsync();
             await RingingAsync();
+            await CaptureAsync();
             await CameraAsync();
             await MediaAsync();
         }
@@ -72,6 +77,33 @@ internal static class SelfTest
             Check("no exception", false, ex.ToString());
         }
         Finish();
+    }
+
+    // ---- who may come onto a call, and take people off it -------------------------------------------
+
+    private static void Rules()
+    {
+        var bea = Carbon("bea", "Bea");
+        var chen = Carbon("chen", "Chen");
+        Call With(Participant mine, params Invitation[] invitations) => new()
+        {
+            State = CallStates.Active,
+            CreatedBy = Alice,
+            Participants = [new Participant { Account = Alice }, new Participant { Account = bea, InvitedBy = Alice }, mine],
+            Invitations = [.. invitations],
+        };
+        Invitation Rings(Account from, Account to, string state) => new() { From = from, To = to, State = state };
+
+        var left = new Participant { Account = Me, State = "left", InvitedBy = Alice };
+        Check("who left can come back", With(left, Rings(Alice, Me, InvitationStates.Accepted)).CanJoin(Me.Uuid), "");
+        Check("who missed it can join", With(new Participant { Account = chen }, Rings(Alice, Me, InvitationStates.Missed)).CanJoin(Me.Uuid), "");
+        Check("who was removed can't", !With(new Participant { Account = Me, State = "left", Removed = true }).CanJoin(Me.Uuid), "");
+        Check("nor can who was asked no longer", !With(left, Rings(Alice, Me, InvitationStates.Cancelled)).CanJoin(Me.Uuid), "");
+        Check("nor who is on it", !With(new Participant { Account = Me }).CanJoin(Me.Uuid), "");
+
+        var call = With(new Participant { Account = Me, InvitedBy = Alice }, Rings(Me, chen, InvitationStates.Ringing));
+        Check("whoever placed the call takes anyone off it", call.CanRemove(bea.Uuid, Alice.Uuid) && call.CanRemove(chen.Uuid, Alice.Uuid), "");
+        Check("the others those they invited", call.CanRemove(chen.Uuid, Me.Uuid) && !call.CanRemove(bea.Uuid, Me.Uuid) && !call.CanRemove(Alice.Uuid, Me.Uuid), "");
     }
 
     // ---- the call screen ----------------------------------------------------------------------------
@@ -151,6 +183,37 @@ internal static class SelfTest
         Check("people beyond the space scroll", Find<ScrollViewer>(root, s => s.Content is TilesPanel) is { ScrollableHeight: > 100 },
             $"{Find<ScrollViewer>(root, s => s.Content is TilesPanel)?.ScrollableHeight:0}");
 
+        // Somebody shares a screen: it is large and whole, and the others are a strip below it.
+        while (call.Peers.Count > 4)
+        {
+            call.Peers.RemoveAt(call.Peers.Count - 1);
+        }
+        bea.Feed = pictures.Add(1600, 900);
+        bea.IsScreen = true;
+        call.RaiseVideoChanged();
+        shot = await ShootAsync(root, "9-shared-screen");
+        CheckHalves(shot, root, bea.Feed, mirrored: false, "a shared screen");
+        CheckHalves(shot, root, alice.Feed, mirrored: false, "a camera below it");
+        var (large, small) = (SurfaceOf(root, bea.Feed), SurfaceOf(root, alice.Feed));
+        Check("the shared screen takes most of the room", large?.ActualHeight > 2.5 * small?.ActualHeight && large?.ActualWidth > 3 * small?.ActualWidth, $"{Size(large)} and {Size(small)}");
+        bea.IsScreen = false;
+        bea.Feed = null;
+
+        // This PC shares its own, and the silicon may see it.
+        call.IsCameraWanted = false;
+        call.IsCameraOn = false;
+        call.OffersSharing = true;
+        call.SiliconsSee = true;
+        call.IsSharing = true;
+        alice.Feed = null;
+        call.RaiseVideoChanged();
+        await ShootAsync(root, "10-sharing");
+        Check("the people show while only this PC shares", call.RosterVisibility == Visibility.Visible && call.SiliconNote.Contains("screen"), call.SiliconNote);
+        call.IsSharing = false;
+        call.SiliconsSee = false;
+        alice.Feed = pictures.Add(1280, 720);
+        call.RaiseVideoChanged();
+
         // A question from another device, a move that waits, and no camera.
         while (call.Peers.Count > 1)
         {
@@ -183,6 +246,38 @@ internal static class SelfTest
         window.Close();
     }
 
+    // ---- the people on the call ---------------------------------------------------------------------
+
+    private static async Task PeopleAsync()
+    {
+        var call = new ActiveCall(CallWith(Alice), isOutgoing: true, Alice) { Phase = CallPhase.Active };
+        var view = new DialerView { Call = call, Margin = new Thickness(24) };
+        var root = new Grid { Background = (Brush)Application.Current.Resources["RingSurfaceBrush"] };
+        root.Children.Add(view);
+        var window = new Window { Title = "Ring self test", Content = root };
+        window.AppWindow.Resize(new SizeInt32(620, 620));
+        window.Activate();
+        await ShootAsync(root, "11-only-you");
+
+        var alice = Peer(Alice);
+        alice.IsRemovable = true;
+        var chen = Peer(Carbon("chen", "Chen"));
+        chen.IsRinging = true;
+        chen.IsRemovable = true;
+        call.Peers.Add(alice);
+        call.Peers.Add(chen);
+        call.Peers.Add(Peer(new Account { Uuid = "silicon", Id = "si:gardener", Kind = AccountKind.Silicon, DisplayName = "Gardener" }));
+        await ShootAsync(root, "12-people");
+        var labels = new[] { alice, chen, call.Peers[2] }
+            .Select(peer => Find<Button>(root, b => ReferenceEquals(b.Tag, peer)) is { Visibility: Visibility.Visible } button ? $"{button.Content}" : "none");
+        Check("who can be taken off has a button", string.Join(", ", labels) == "Remove, Stop, none", string.Join(", ", labels));
+        call.Peers.Remove(alice);
+        await Task.Delay(Settle);
+        Check("the list follows the call", Find<Button>(root, b => ReferenceEquals(b.Tag, alice)) is null, "");
+        view.Call = null;
+        window.Close();
+    }
+
     // ---- the ringing window -------------------------------------------------------------------------
 
     private static async Task RingingAsync()
@@ -198,6 +293,75 @@ internal static class SelfTest
             Check("a video call can be answered without video", without is { Visibility: Visibility.Visible }, $"{without?.Visibility}");
         }
         window.CloseIfOpen();
+    }
+
+    // ---- this PC's screen ---------------------------------------------------------------------------
+
+    /// <summary>Captures a window that is red on the left and blue on the right, as Share does with what the person chose.</summary>
+    private static async Task CaptureAsync()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) || !ScreenCapture.IsSupported)
+        {
+            Note("this Windows can't capture a window without asking");
+            return;
+        }
+        var halves = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() } };
+        halves.Children.Add(new Border { Background = new SolidColorBrush(Microsoft.UI.Colors.Red) });
+        var blue = new Border { Background = new SolidColorBrush(Microsoft.UI.Colors.Blue) };
+        Grid.SetColumn(blue, 1);
+        halves.Children.Add(blue);
+        var window = new Window { Title = "Ring self test", Content = halves };
+        window.AppWindow.Resize(new SizeInt32(900, 600));
+        window.Activate();
+        await Task.Delay(Settle);
+
+        var gate = new object();
+        var count = 0;
+        var last = "no picture";
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string Last()
+        {
+            lock (gate)
+            {
+                return last;
+            }
+        }
+        var item = GraphicsCaptureItem.TryCreateFromWindowId(new Windows.UI.WindowId { Value = window.AppWindow.Id.Value });
+        var screen = ScreenCapture.Open(item, () => ended.TrySetResult());
+        // The window stands still: its one picture has to wait for the call to be ready for it.
+        await Task.Delay(Settle);
+        screen.Send((bgra, stride, width, height) =>
+        {
+            lock (gate)
+            {
+                count++;
+                last = $"{width}x{height}, {ColorAt(bgra, stride, width / 4, height / 2)} and {ColorAt(bgra, stride, width * 3 / 4, height / 2)}";
+            }
+        });
+        await Task.Delay(Settle);
+        Check("a window that stands still is captured", Last().EndsWith("red and blue", StringComparison.Ordinal) && Math.Abs(screen.Width - 900) < 40, Last());
+
+        window.AppWindow.Resize(new SizeInt32(640, 480));
+        await Task.Delay(Settle);
+        Check("its pictures follow its size", Last().EndsWith("red and blue", StringComparison.Ordinal) && Math.Abs(screen.Width - 640) < 40, $"{Last()}, {count} pictures");
+
+        window.Close();
+        Check("closing it ends the capture", await Task.WhenAny(ended.Task, Task.Delay(TimeSpan.FromSeconds(5))) == ended.Task, "");
+        await screen.StopAsync();
+        var stoppedAt = count;
+        await Task.Delay(Settle);
+        Check("no picture after the capture stopped", count == stoppedAt, $"{count - stoppedAt}");
+    }
+
+    private static unsafe string ColorAt(nint bgra, int stride, int x, int y)
+    {
+        var pixel = (byte*)bgra + y * stride + x * 4;
+        return (pixel[2] > 200, pixel[0] > 200) switch
+        {
+            (true, false) => "red",
+            (false, true) => "blue",
+            _ => $"({pixel[2]}, {pixel[1]}, {pixel[0]})",
+        };
     }
 
     // ---- the camera and the library -----------------------------------------------------------------

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Ring.Controls;
@@ -9,7 +10,8 @@ namespace Ring.Views;
 
 /// <summary>
 /// A call with a camera on or a screen shared: everyone else in tiles, and your own camera in a
-/// corner.
+/// corner. While somebody shares a screen it takes most of the room, with the others in a strip
+/// below.
 /// </summary>
 public sealed partial class VideoStageView : UserControl
 {
@@ -32,7 +34,15 @@ public sealed partial class VideoStageView : UserControl
         {
             _peers.CollectionChanged -= OnPeersChanged;
         }
+        if (Call is not null)
+        {
+            Call.PropertyChanged -= OnCallPropertyChanged;
+        }
         Call = call;
+        if (call is not null)
+        {
+            call.PropertyChanged += OnCallPropertyChanged;
+        }
         _peers = call?.Peers;
         if (_peers is not null)
         {
@@ -43,6 +53,15 @@ public sealed partial class VideoStageView : UserControl
     }
 
     private void OnPeersChanged(object? sender, NotifyCollectionChangedEventArgs e) => UpdateTiles();
+
+    /// <summary>A camera or a screen went on or off.</summary>
+    private void OnCallPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ActiveCall.HasVideo))
+        {
+            UpdateTiles();
+        }
+    }
 
     /// <summary>One tile a person, in the call's order; the tiles of those who stay are kept.</summary>
     private void UpdateTiles()
@@ -62,6 +81,7 @@ public sealed partial class VideoStageView : UserControl
                 Tiles.Children.Insert(i, new VideoTile { Peer = peers[i] });
             }
         }
+        Tiles.Screen = Tiles.Children.FirstOrDefault(t => t is VideoTile { Peer: { IsScreen: true, Feed: not null } });
     }
 
     private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e)

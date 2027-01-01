@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -9,13 +11,18 @@ using Windows.System;
 
 namespace Ring.Views;
 
-/// <summary>The dialer: type an id for a live lookup, or pick someone recent.</summary>
+/// <summary>
+/// The dialer: type an id for a live lookup, or pick someone recent. Over a call it also lists who
+/// is on it, with Remove for those this person may take off it.
+/// </summary>
 public sealed partial class DialerView : UserControl
 {
     private readonly ObservableCollection<PersonItem> _recent = [];
+    // The recent people last found, before those on the call are left out.
+    private List<RecentPerson> _found = [];
     private CancellationTokenSource? _lookup;
     private AccountLookup? _result;
-    private bool _invite;
+    private ActiveCall? _call;
 
     public DialerView()
     {
@@ -28,14 +35,25 @@ public sealed partial class DialerView : UserControl
         };
     }
 
-    /// <summary>Adding someone to the current call rather than starting a new one.</summary>
-    public bool Invite
+    /// <summary>The call someone is added to, rather than starting a new one.</summary>
+    public ActiveCall? Call
     {
-        get => _invite;
+        get => _call;
         set
         {
-            _invite = value;
-            ResultCallLabel.Text = value ? "Add" : "Call";
+            if (_call is not null)
+            {
+                _call.Peers.CollectionChanged -= OnPeersChanged;
+            }
+            _call = value;
+            if (value is not null)
+            {
+                value.Peers.CollectionChanged += OnPeersChanged;
+            }
+            OnCallPanel.Visibility = Vis.Of(value is not null);
+            OnCallList.ItemsSource = value?.Peers;
+            ResultCallLabel.Text = value is null ? "Call" : "Add";
+            ShowPeople();
         }
     }
 
@@ -46,22 +64,93 @@ public sealed partial class DialerView : UserControl
 
     private async Task LoadRecentAsync()
     {
+        if (!Services.IsSignedIn)
+        {
+            // Nobody's recent people: the self test.
+            return;
+        }
         try
         {
-            var people = await Services.Api.GetRecentPeopleAsync(limit: 8);
-            _recent.Clear();
-            foreach (var person in people)
-            {
-                var meta = $"{Format.Pixel(person.Account.Id)} · {Format.When(person.LastCallAt)}";
-                _recent.Add(new PersonItem(person.Account, meta));
-            }
+            _found = await Services.Api.GetRecentPeopleAsync(limit: 8);
         }
         catch (ApiException)
         {
             // The list is a shortcut; typing an id still works.
         }
+        ShowRecent();
+    }
+
+    private void ShowRecent()
+    {
+        _recent.Clear();
+        foreach (var person in _found.Where(p => !IsOnCall(p.Account)))
+        {
+            var meta = $"{Format.Pixel(person.Account.Id)} · {Format.When(person.LastCallAt)}";
+            _recent.Add(new PersonItem(person.Account, meta));
+        }
         RecentHeader.Visibility = _recent.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
+
+    // ---- who is on the call -------------------------------------------------------------------------
+
+    private bool IsOnCall(Account account) => _call?.Peers.Any(p => p.Uuid == account.Uuid) == true;
+
+    private void OnPeersChanged(object? sender, NotifyCollectionChangedEventArgs e) => ShowPeople();
+
+    /// <summary>Somebody came or went: who can be added follows.</summary>
+    private void ShowPeople()
+    {
+        OnlyYouText.Visibility = Vis.Of(_call?.Peers.Count == 0);
+        ShowRecent();
+        if (_result is { } result)
+        {
+            ShowResult(result);
+        }
+    }
+
+    /// <summary>Ringing just stops; whoever talks on the call is asked about first.</summary>
+    private async void OnRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: CallPeer peer } button)
+        {
+            return;
+        }
+        if (peer.IsRinging)
+        {
+            await RemoveAsync(peer);
+            return;
+        }
+        RemoveQuestion.Text = $"Remove {peer.Name} from the call?";
+        ConfirmRemoveButton.Tag = peer;
+        RemoveFlyout.ShowAt(button);
+    }
+
+    private void OnKeepClick(object sender, RoutedEventArgs e) => RemoveFlyout.Hide();
+
+    private async void OnConfirmRemoveClick(object sender, RoutedEventArgs e)
+    {
+        RemoveFlyout.Hide();
+        if (ConfirmRemoveButton.Tag is CallPeer peer)
+        {
+            await RemoveAsync(peer);
+        }
+    }
+
+    private async Task RemoveAsync(CallPeer peer)
+    {
+        // Gone meanwhile, by themselves or taken off by somebody else.
+        if (peer.IsLeaving || _call?.Peers.Contains(peer) != true)
+        {
+            return;
+        }
+        peer.IsLeaving = true;
+        var error = await Services.Calls.RemoveAsync(peer.Account);
+        peer.IsLeaving = false;
+        RemoveError.Text = error ?? "";
+        RemoveError.Visibility = Vis.Of(error is not null);
+    }
+
+    // ---- looking somebody up ------------------------------------------------------------------------
 
     private async void OnQueryChanged(object sender, TextChangedEventArgs e)
     {
@@ -115,8 +204,10 @@ public sealed partial class DialerView : UserControl
         ResultName.Text = lookup.Account.Label;
         ResultHandle.Text = Format.Pixel(lookup.Account.Id);
         SiliconBadge.Visibility = lookup.Account.IsSilicon ? Visibility.Visible : Visibility.Collapsed;
-        OnRingText.Text = lookup.OnRing ? "ON RING" : "NOT ON RING YET";
-        ResultVideoButton.Visibility = !_invite && Services.Calls.OffersVideo(lookup.Account) ? Visibility.Visible : Visibility.Collapsed;
+        var isOnCall = IsOnCall(lookup.Account);
+        OnRingText.Text = isOnCall ? "ON THE CALL" : lookup.OnRing ? "ON RING" : "NOT ON RING YET";
+        ResultCallButton.Visibility = Vis.Of(!isOnCall);
+        ResultVideoButton.Visibility = Vis.Of(_call is null && Services.Calls.OffersVideo(lookup.Account));
         ResultCard.Visibility = Visibility.Visible;
     }
 
@@ -132,7 +223,7 @@ public sealed partial class DialerView : UserControl
 
     private void PickResult(bool video)
     {
-        if (_result is { } result)
+        if (_result is { } result && !IsOnCall(result.Account))
         {
             Picked?.Invoke(new DialerChoice(result.Account.Id, video));
         }
@@ -162,15 +253,16 @@ public sealed record DialerChoice(string Id, bool Video);
 /// <summary>Shows the dialer in a dialog and returns the choice, or null.</summary>
 public static class DialerDialog
 {
-    public static async Task<DialerChoice?> PickAsync(XamlRoot xamlRoot, bool invite)
+    /// <summary>For a new call, or to see and change who is on <paramref name="call"/>.</summary>
+    public static async Task<DialerChoice?> PickAsync(XamlRoot xamlRoot, ActiveCall? call = null)
     {
-        var view = new DialerView { Invite = invite };
+        var view = new DialerView { Call = call };
         var dialog = new ContentDialog
         {
             XamlRoot = xamlRoot,
-            Title = invite ? "Add to call" : "New call",
+            Title = call is null ? "New call" : "People on this call",
             Content = view,
-            CloseButtonText = "Cancel",
+            CloseButtonText = call is null ? "Cancel" : "Close",
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
         }.WithAppTheme();
         DialerChoice? picked = null;
@@ -179,6 +271,17 @@ public static class DialerDialog
             picked = choice;
             dialog.Hide();
         };
+        void OnCallPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (call is { IsEnded: true })
+            {
+                dialog.Hide();
+            }
+        }
+        if (call is not null)
+        {
+            call.PropertyChanged += OnCallPropertyChanged;
+        }
         try
         {
             await dialog.ShowAsync();
@@ -187,6 +290,14 @@ public static class DialerDialog
         {
             // Another dialog is already open on this window.
             return null;
+        }
+        finally
+        {
+            view.Call = null;
+            if (call is not null)
+            {
+                call.PropertyChanged -= OnCallPropertyChanged;
+            }
         }
         return picked;
     }

@@ -12,8 +12,8 @@ namespace Ring.Views;
 public sealed partial class CallDetailsPage : Page
 {
     private string? _callTarget;
-    private Account? _target;
     private string? _ringid;
+    private Call? _call;
     // The call was still on when the page last loaded.
     private bool _isOpen;
 
@@ -27,9 +27,10 @@ public sealed partial class CallDetailsPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        Services.MetaChanged += UpdateVideoCall;
+        Services.MetaChanged += OnMetaChanged;
         Services.RecordingRestored += OnRecordingRestored;
         Services.Calls.HistoryChanged += OnHistoryChanged;
+        Services.Calls.CallChanged += OnCallChanged;
         if (e.Parameter is string ringid)
         {
             _ringid = ringid;
@@ -40,9 +41,10 @@ public sealed partial class CallDetailsPage : Page
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
-        Services.MetaChanged -= UpdateVideoCall;
+        Services.MetaChanged -= OnMetaChanged;
         Services.RecordingRestored -= OnRecordingRestored;
         Services.Calls.HistoryChanged -= OnHistoryChanged;
+        Services.Calls.CallChanged -= OnCallChanged;
         RecordingPlayer.MediaPlayer?.Pause();
         RecordingPlayer.Source = null;
     }
@@ -83,6 +85,7 @@ public sealed partial class CallDetailsPage : Page
 
     private void ShowCall(Call call)
     {
+        _call = call;
         var me = Services.Me?.Uuid ?? "";
         var people = new List<PersonItem>();
         foreach (var account in new[] { call.CreatedBy }
@@ -99,11 +102,12 @@ public sealed partial class CallDetailsPage : Page
         PeopleList.ItemsSource = people;
         var target = people.FirstOrDefault()?.Account;
         _callTarget = target?.Id;
-        _target = target;
-        CallAgainButton.Visibility = _callTarget is null ? Visibility.Collapsed : Visibility.Visible;
-        UpdateVideoCall();
+        var canJoin = Services.Calls.CanJoin(call);
+        JoinButton.Visibility = Vis.Of(canJoin);
+        CallAgainButton.Visibility = Vis.Of(_callTarget is not null && !canJoin);
+        VideoCallButton.Visibility = Vis.Of(target is not null && !canJoin && Services.Calls.OffersVideo(target));
 
-        var item = new RecentCallItem(call, me);
+        var item = new RecentCallItem(call, me, canJoin);
         OutcomeText.Text = item.Meta;
         var waited = call.AnsweredAt is { } answered ? $" · ANSWERED AFTER {Format.Duration(answered - call.CreatedAt)}" : "";
         WhenText.Text = $"{call.CreatedAt.ToLocalTime():f}".ToUpperInvariant() + waited;
@@ -243,8 +247,31 @@ public sealed partial class CallDetailsPage : Page
         }
     }
 
-    private void UpdateVideoCall() =>
-        VideoCallButton.Visibility = _target is { } target && Services.Calls.OffersVideo(target) ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>Somebody came or went while the call is on, or it can be joined no longer.</summary>
+    private void OnCallChanged(Call call)
+    {
+        if (call.Ringid == _ringid && call.IsOpen)
+        {
+            ShowCall(call);
+        }
+    }
+
+    /// <summary>The server may offer video calls and joining now, or no longer.</summary>
+    private void OnMetaChanged()
+    {
+        if (_call is { } call)
+        {
+            ShowCall(call);
+        }
+    }
+
+    private async void OnJoinClick(object sender, RoutedEventArgs e)
+    {
+        if (_call is { } call)
+        {
+            await Services.Calls.JoinAsync(call);
+        }
+    }
 
     private async void OnCallAgainClick(object sender, RoutedEventArgs e)
     {

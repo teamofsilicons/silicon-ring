@@ -7,6 +7,83 @@
     xmlns:vm="using:Ring.ViewModels"
     FontFamily="{StaticResource RingSansFont}">
     <StackPanel Width="420" Spacing="14">
+        <!-- Who is on the call that people are added to. -->
+        <StackPanel x:Name="OnCallPanel" Visibility="Collapsed">
+            <!-- A dialog can't open over this one, so the question is on the button. -->
+            <FlyoutBase.AttachedFlyout>
+                <Flyout x:Name="RemoveFlyout">
+                    <StackPanel MaxWidth="300" Spacing="12">
+                        <TextBlock
+                            x:Name="RemoveQuestion"
+                            Style="{StaticResource RingStrongTextStyle}"
+                            TextTrimming="None"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            Style="{StaticResource RingSecondaryTextStyle}"
+                            Text="They can come back only if somebody adds them again."
+                            TextWrapping="Wrap" />
+                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+                            <Button Click="OnKeepClick" Content="Cancel" Style="{StaticResource RingTextButtonStyle}" />
+                            <Button
+                                x:Name="ConfirmRemoveButton"
+                                Click="OnConfirmRemoveClick"
+                                Content="Remove"
+                                Foreground="{ThemeResource RingDangerBrush}"
+                                Style="{StaticResource RingSecondaryButtonStyle}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Flyout>
+            </FlyoutBase.AttachedFlyout>
+            <TextBlock Style="{StaticResource RingSectionHeaderStyle}" Text="ON THE CALL" />
+            <ItemsControl x:Name="OnCallList">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:CallPeer">
+                        <Grid Padding="4,6" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <controls:Avatar VerticalAlignment="Center" Account="{x:Bind Account, Mode=OneWay}" Size="36" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Style="{StaticResource RingStrongTextStyle}" Text="{x:Bind Name, Mode=OneWay}" />
+                                    <Border Style="{StaticResource RingSiliconBadgeStyle}" Visibility="{x:Bind SiliconBadgeVisibility, Mode=OneWay}">
+                                        <TextBlock Style="{StaticResource RingSiliconBadgeTextStyle}" Text="SILICON" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock FontSize="11" Style="{StaticResource RingPixelLabelStyle}" Text="{x:Bind StatusText, Mode=OneWay}" />
+                            </StackPanel>
+                            <Button
+                                Grid.Column="2"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="{x:Bind RemoveName, Mode=OneWay}"
+                                Click="OnRemoveClick"
+                                Content="{x:Bind RemoveLabel, Mode=OneWay}"
+                                Foreground="{ThemeResource RingDangerBrush}"
+                                IsEnabled="{x:Bind CanRemove, Mode=OneWay}"
+                                Style="{StaticResource RingTextButtonStyle}"
+                                Tag="{x:Bind}"
+                                Visibility="{x:Bind RemoveVisibility, Mode=OneWay}" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock
+                x:Name="OnlyYouText"
+                Margin="4,6"
+                Style="{StaticResource RingSecondaryTextStyle}"
+                Text="Only you" />
+            <TextBlock
+                x:Name="RemoveError"
+                Margin="4,6"
+                Foreground="{ThemeResource RingDangerBrush}"
+                Style="{StaticResource RingBodyTextStyle}"
+                TextWrapping="Wrap"
+                Visibility="Collapsed" />
+            <TextBlock Margin="4,14,0,0" Style="{StaticResource RingSectionHeaderStyle}" Text="ADD SOMEBODY" />
+        </StackPanel>
+
         <TextBox
             x:Name="QueryBox"
             IsSpellCheckEnabled="False"

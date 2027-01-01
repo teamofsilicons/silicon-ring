@@ -27,6 +27,7 @@ public sealed partial class RecentsPage : Page
     {
         base.OnNavigatedTo(e);
         Services.Calls.HistoryChanged += OnHistoryChanged;
+        Services.Calls.CallChanged += OnCallChanged;
         Services.MetaChanged += OnMetaChanged;
         _ = LoadAsync(reset: true);
     }
@@ -35,6 +36,7 @@ public sealed partial class RecentsPage : Page
     {
         base.OnNavigatedFrom(e);
         Services.Calls.HistoryChanged -= OnHistoryChanged;
+        Services.Calls.CallChanged -= OnCallChanged;
         Services.MetaChanged -= OnMetaChanged;
     }
 
@@ -42,11 +44,39 @@ public sealed partial class RecentsPage : Page
 
     private void OnMetaChanged()
     {
-        // Video calls may be offered now, or no longer.
-        if (_items.Any(i => i.CanVideo != Services.Calls.OffersVideo(i.Peer)))
+        // Video calls and joining may be offered now, or no longer.
+        if (_items.Any(i => !i.LooksLike(ItemFor(i.Call))))
         {
             _ = LoadAsync(reset: true);
         }
+    }
+
+    /// <summary>Who is on a call that goes on, and whether it can be joined, changes while the list shows.</summary>
+    private void OnCallChanged(Call call)
+    {
+        var item = ItemFor(call);
+        for (var i = 0; i < _items.Count; i++)
+        {
+            if (_items[i].Ringid == call.Ringid)
+            {
+                if (!_items[i].LooksLike(item))
+                {
+                    _items[i] = item;
+                }
+                return;
+            }
+        }
+        if (item.CanJoin)
+        {
+            _ = LoadAsync(reset: true);
+        }
+    }
+
+    private static RecentCallItem ItemFor(Call call)
+    {
+        var item = new RecentCallItem(call, Services.Me?.Uuid ?? "", Services.Calls.CanJoin(call));
+        item.CanVideo = Services.Calls.OffersVideo(item.Peer);
+        return item;
     }
 
     private async Task LoadAsync(bool reset)
@@ -61,16 +91,13 @@ public sealed partial class RecentsPage : Page
         try
         {
             var page = await Services.Api.ListCallsAsync(new CallQuery(Direction: "all", Limit: 50, Cursor: reset ? null : _cursor));
-            var me = Services.Me?.Uuid ?? "";
             if (reset)
             {
                 _items.Clear();
             }
             foreach (var call in page.Items)
             {
-                var item = new RecentCallItem(call, me);
-                item.CanVideo = Services.Calls.OffersVideo(item.Peer);
-                _items.Add(item);
+                _items.Add(ItemFor(call));
             }
             _cursor = page.NextCursor;
         }
@@ -110,6 +137,14 @@ public sealed partial class RecentsPage : Page
         if (sender is FrameworkElement { Tag: string target })
         {
             await Services.Calls.StartCallAsync(target);
+        }
+    }
+
+    private async void OnJoinClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: RecentCallItem item })
+        {
+            await Services.Calls.JoinAsync(item.Call);
         }
     }
 
