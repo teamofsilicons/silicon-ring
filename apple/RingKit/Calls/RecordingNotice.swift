@@ -5,7 +5,7 @@ import Foundation
 /// remembers the answer.
 enum RecordingNotice {
     /// Raise this when the notice's wording changes enough that people should agree again.
-    static let version = 2
+    static let version = 3
     private static let acceptedKey = "ring.recordingNotice.version"
     /// The version last put to the person signed in here and answered with "Not now".
     private static let offeredKey = "ring.recordingNotice.offered"
@@ -44,6 +44,8 @@ struct RecordingNoticeRequest: Identifiable, Equatable, Sendable {
         case answer(IncomingRing)
         /// Moving this call here from another device.
         case switchHere(Call)
+        /// Coming onto this call, which goes on without this account.
+        case join(Call)
         /// A call this device already carries, connected before it agreed (answered from the system
         /// call screen, or with a newer notice). It goes on with this device's microphone off
         /// (`CallSession.waitsForNotice`), and the notice shows on its call screen above the

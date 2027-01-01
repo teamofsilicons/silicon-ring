@@ -50,6 +50,19 @@ enum DevCamera {
         }
     }
 
+    /// A drawn screen, for sharing one without the system's picker. Until the task is cancelled.
+    static func drawScreen(on capturer: BufferCapturer) -> Task<Void, Never> {
+        Task { @MainActor [weak capturer] in
+            var step = 0
+            while !Task.isCancelled, let running = capturer {
+                if let picture = draw(step: step, size: CGSize(width: 1920, height: 1080), title: "Shared screen",
+                                      color: CGColor(red: 0.20, green: 0.22, blue: 0.44, alpha: 1)) { running.capture(picture) }
+                step += 1
+                try? await Task.sleep(for: .milliseconds(66))
+            }
+        }
+    }
+
     /// Upright on a phone, wide on iPad and Mac.
     private static var size: CGSize {
         #if os(iOS)
@@ -59,7 +72,11 @@ enum DevCamera {
     }
 
     private static func draw(step: Int, front: Bool) -> CVPixelBuffer? {
-        let size = size
+        draw(step: step, size: size, title: front ? "Front camera" : "Back camera",
+             color: front ? CGColor(red: 0.16, green: 0.30, blue: 0.36, alpha: 1) : CGColor(red: 0.36, green: 0.24, blue: 0.16, alpha: 1))
+    }
+
+    private static func draw(step: Int, size: CGSize, title: String, color: CGColor) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
         CVPixelBufferCreate(nil, Int(size.width), Int(size.height), kCVPixelFormatType_32BGRA, attributes, &buffer)
@@ -70,13 +87,13 @@ enum DevCamera {
             data: CVPixelBufferGetBaseAddress(buffer), width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
             bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-        context.setFillColor(front ? CGColor(red: 0.16, green: 0.30, blue: 0.36, alpha: 1) : CGColor(red: 0.36, green: 0.24, blue: 0.16, alpha: 1))
+        context.setFillColor(color)
         context.fill(CGRect(origin: .zero, size: size))
         let angle = Double(step) / 15
         let center = CGPoint(x: size.width * (0.5 + 0.28 * cos(angle)), y: size.height * (0.5 + 0.28 * sin(angle)))
         context.setFillColor(CGColor(red: 0.93, green: 0.91, blue: 0.88, alpha: 1))
         context.fillEllipse(in: CGRect(x: center.x - 70, y: center.y - 70, width: 140, height: 140))
-        let text = NSAttributedString(string: front ? "Front camera" : "Back camera", attributes: [
+        let text = NSAttributedString(string: title, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 84, nil),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1, green: 1, blue: 1, alpha: 1),
         ])

@@ -48,7 +48,7 @@ struct RecordingNoticeView: View {
             paragraph("Every call is recorded and transcribed, so the people on it can read it and play it back later. Everyone on a call sees the same transcript. Video isn't recorded.")
             VStack(alignment: .leading, spacing: 10) {
                 item("text.bubble", "Deepgram transcribes what people say.")
-                item("waveform", "When a silicon is on the call, OpenAI produces its voice, hears the call and sees your video while your camera is on.")
+                item("waveform", "When a silicon is on the call, OpenAI produces its voice, hears the call, and sees your camera while it is on and your screen while you share it.")
             }
             Text("Some places require everyone's consent to record a call. Let the people you call know.")
                 .font(RingFont.ui(13))
@@ -116,6 +116,7 @@ struct RecordingNoticeView: View {
         case .place: "Doesn't place the call"
         case .answer: "Doesn't answer the call"
         case .switchHere: "Leaves the call on your other device"
+        case .join: "Doesn't join the call"
         case .answered: placement == .callScreen ? "Ends the call" : "Closes the notice"
         }
     }

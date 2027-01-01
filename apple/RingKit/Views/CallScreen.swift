@@ -443,7 +443,7 @@ struct InCallView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
-    @State private var inviting = false
+    @State private var showsPeople = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -475,18 +475,25 @@ struct InCallView: View {
                     .padding(.top, 10)
                     .transition(.opacity)
             }
+            if session.isSharing {
+                SharingBanner(session: session)
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            }
             controls
         }
         .animation(.smooth(duration: 0.25), value: model.pendingOffer?.to)
+        .animation(.smooth(duration: 0.25), value: session.isSharing)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.background.ignoresSafeArea())
-        .sheet(isPresented: $inviting) {
+        .sheet(isPresented: $showsPeople) {
             DialerView(mode: .invite)
         }
         // A sheet covers the incoming screen and the recording notice: make way for them.
-        .onChange(of: model.inAppRing?.invitationID) { _, id in if id != nil { inviting = false } }
-        .onChange(of: model.recordingNoticePlacement) { _, placement in if placement != nil { inviting = false } }
-        .onChange(of: model.offeredCall?.ringid) { _, ringid in if ringid != nil { inviting = false } }
+        .onChange(of: model.inAppRing?.invitationID) { _, id in if id != nil { showsPeople = false } }
+        .onChange(of: model.recordingNoticePlacement) { _, placement in if placement != nil { showsPeople = false } }
+        .onChange(of: model.offeredCall?.ringid) { _, ringid in if ringid != nil { showsPeople = false } }
+        .onChange(of: session.isLive) { _, live in if !live { showsPeople = false } }
     }
 
     /// The recording notice, when it is about this call.
@@ -596,24 +603,99 @@ struct InCallView: View {
 
     private var canMove: Bool { model.meta?.hasHandoff == true && session.phase == .active }
 
+    /// One row of buttons where they fit, otherwise two: three and three, as on the phone's own call
+    /// screen.
     private var controls: some View {
         let camera = model.canUseCamera(session)
         // A fifth button on a phone takes a little from each.
         let size: CGFloat = isPhone && camera ? 56 : 60
-        return HStack(spacing: isPhone && camera ? 16 : (Metrics.isTouch ? 26 : 32)) {
-            RoundCallButton(symbol: session.muted ? "mic.slash.fill" : "mic.slash", label: session.muted ? "Unmute" : "Mute",
-                            kind: session.muted ? .toggled : .normal, size: size, onMoment: false) { model.toggleMute() }
-                .disabled(session.waitsForNotice)
-            if camera { CameraButton(session: session, size: size) }
-            AudioRouteButton(onMoment: false, size: size)
-            RoundCallButton(symbol: "person.badge.plus", label: "Add", size: size, onMoment: false) { inviting = true }
-            if canMove, !isPhone { MoveCallButton() }
-            RoundCallButton(symbol: "phone.down.fill", label: session.isLive ? "End" : "Close", kind: .danger, size: size, onMoment: false) {
-                model.hangUp()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: isPhone && camera ? 16 : (Metrics.isTouch ? 26 : 32)) {
+                firstControls(size: size, camera: camera)
+                lastControls(size: size)
+            }
+            HStack(spacing: 14) {
+                firstControls(size: size, camera: camera)
+                lastControls(size: size)
+            }
+            VStack(spacing: 16) {
+                HStack(spacing: Metrics.isTouch ? 36 : 32) { firstControls(size: size, camera: camera) }
+                HStack(spacing: Metrics.isTouch ? 36 : 32) { lastControls(size: size) }
             }
         }
         .padding(.top, 12)
         .padding(.bottom, 32)
+    }
+
+    /// What this person sends: their voice, and one picture.
+    @ViewBuilder
+    private func firstControls(size: CGFloat, camera: Bool) -> some View {
+        RoundCallButton(symbol: session.muted ? "mic.slash.fill" : "mic.slash", label: session.muted ? "Unmute" : "Mute",
+                        kind: session.muted ? .toggled : .normal, size: size, onMoment: false) { model.toggleMute() }
+            .disabled(session.waitsForNotice)
+        if camera { CameraButton(session: session, size: size) }
+        if model.canShareScreen(session) { ShareButton(session: session, size: size) }
+    }
+
+    @ViewBuilder
+    private func lastControls(size: CGFloat) -> some View {
+        AudioRouteButton(onMoment: false, size: size)
+        RoundCallButton(symbol: model.meta?.hasRemove == true ? "person.2" : "person.badge.plus",
+                        label: model.meta?.hasRemove == true ? "People" : "Add", size: size, onMoment: false) { showsPeople = true }
+            .accessibilityHint("Shows who is on the call, and adds people")
+        if canMove, !isPhone { MoveCallButton() }
+        RoundCallButton(symbol: "phone.down.fill", label: session.isLive ? "End" : "Close", kind: .danger, size: size, onMoment: false) {
+            model.hangUp()
+        }
+    }
+}
+
+/// Shares this device's screen in place of the camera; filled while it does.
+struct ShareButton: View {
+    var session: CallSession
+    var size: CGFloat
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        RoundCallButton(symbol: session.isSharing ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle", label: "Share",
+                        kind: session.isSharing ? .toggled : .normal, size: size, onMoment: false) { model.toggleSharing() }
+            .disabled(session.waitsForNotice || session.mediaState != .connected)
+            .accessibilityLabel(session.isSharing ? "Stop sharing" : "Share screen")
+    }
+}
+
+/// While this device's screen is on the call. In words, not as a picture: a screen that shows
+/// itself goes on for ever.
+struct SharingBanner: View {
+    var session: CallSession
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "rectangle.on.rectangle")
+                .font(.system(size: 15, weight: .light))
+                .foregroundStyle(Palette.accentText)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("You're sharing your screen")
+                    .font(RingFont.ui(14, .medium))
+                    .foregroundStyle(Palette.foreground)
+                if session.hasSilicon {
+                    Text(session.siliconsSee ? "Silicons on this call can see it." : "Silicons hear this call but don't see it.")
+                        .font(RingFont.ui(13))
+                        .foregroundStyle(Palette.textMuted)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Stop") { model.toggleSharing() }
+                .buttonStyle(RingButtonStyle(kind: .secondary, small: true))
+                .accessibilityLabel("Stop sharing")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 420)
+        .ringCard()
+        .padding(.horizontal, 16)
     }
 }
 

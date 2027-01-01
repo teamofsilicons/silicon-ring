@@ -26,7 +26,11 @@ extension AppModel {
         guard let session = activeCall, session.isLive, !on || canUseCamera(session) else { return }
         session.cameraOn = on
         if on {
-            Task { await restoreCallCamera() }
+            Task {
+                // One picture each: the camera takes the place of the screen.
+                await media.stopSharing()
+                await restoreCallCamera()
+            }
         } else {
             media.setCamera(false)
         }
@@ -90,6 +94,52 @@ extension AppModel {
     /// Someone's camera went on or off: the platform keeps the screen on while video shows, and a
     /// phone moves to the loudspeaker.
     func videoChanged() {
+        #if os(macOS)
+        // Sharing keeps the Mac's screen on too: it is what the others look at.
+        callSystem?.videoChanged(showing: activeCall?.showsVideo == true || activeCall?.isSharing == true)
+        #else
         callSystem?.videoChanged(showing: activeCall?.showsVideo == true)
+        #endif
+    }
+
+    // MARK: Screen
+
+    /// This device can share its screen, this server takes it, and someone on this call can see it.
+    func canShareScreen(_ session: CallSession) -> Bool {
+        SharedScreen.isAvailable && meta?.hasScreenShare == true && session.phase == .active && session.canUseCamera
+    }
+
+    func toggleSharing() {
+        guard let session = activeCall else { return }
+        if session.isSharing {
+            Task { await media.stopSharing() }
+        } else {
+            shareScreen()
+        }
+    }
+
+    /// Lets the person choose a screen in the system's picker, and shows it instead of their camera.
+    func shareScreen() {
+        guard let session = activeCall, session.isLive, session.mediaState == .connected, !session.waitsForNotice,
+              canShareScreen(session), !choosingScreen else { return }
+        choosingScreen = true
+        Task {
+            defer { choosingScreen = false }
+            do {
+                guard let screen = try await SharedScreen.choose() else { return }
+                // The call ended, or everybody who could see it left, while the person chose.
+                guard activeCall === session, session.isLive, canShareScreen(session) else {
+                    screen.stop()
+                    return
+                }
+                if session.cameraOn { setCamera(false) }
+                try await media.share(screen)
+            } catch is CancellationError {
+            } catch {
+                DevLog.log("screen could not be shared: \(error)")
+                guard activeCall === session, session.isLive else { return }
+                show("Ring couldn't share your screen.", style: .error)
+            }
+        }
     }
 }

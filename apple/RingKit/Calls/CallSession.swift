@@ -44,6 +44,8 @@ struct IncomingRing: Identifiable, Hashable, Sendable {
 @MainActor
 @Observable
 final class CallSession: Identifiable {
+    /// `handoff`: it was going on before this device took it, from another device of this account or
+    /// by joining it.
     enum Role: Sendable { case outgoing, incoming, handoff }
 
     enum Phase: Equatable, Sendable {
@@ -73,6 +75,8 @@ final class CallSession: Identifiable {
     var siliconsSee = false
     /// This device's camera while it runs.
     var localCamera: LocalCamera?
+    /// This device's screen is on the call, instead of the camera.
+    var isSharing = false
     /// The cameras that are on and the screens that are shared, by LiveKit identity, without this device's own.
     var cameras: [String: CameraFeed] = [:]
     var endSummary: String?

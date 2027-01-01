@@ -173,6 +173,18 @@ struct APIClient: Sendable {
         try await send("POST", "/v1/calls/\(escape(ringid))/invite", body: InviteToCall(to: ref), idempotencyKey: idempotencyKey)
     }
 
+    /// Takes somebody off the call, or stops it ringing for them.
+    @discardableResult
+    func remove(_ ringid: String, _ ref: String) async throws -> Call {
+        let envelope: CallEnvelope = try await send("POST", "/v1/calls/\(escape(ringid))/remove", body: RemoveFromCall(to: ref))
+        return envelope.call
+    }
+
+    /// Comes onto a call that goes on without this account.
+    func join(_ ringid: String) async throws -> CallWithMedia {
+        try await send("POST", "/v1/calls/\(escape(ringid))/join", body: EmptyBody())
+    }
+
     func media(_ ringid: String) async throws -> CallWithMedia {
         try await send("POST", "/v1/calls/\(escape(ringid))/media", body: EmptyBody())
     }

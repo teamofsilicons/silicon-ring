@@ -1,8 +1,8 @@
 import LiveKit
 import SwiftUI
 
-/// The call once a camera is on or somebody shares a screen: everyone else in tiles, and this person's
-/// own camera small in a corner.
+/// The call once a camera is on or somebody shares a screen: everyone else in tiles, a shared screen
+/// as large as it can be, and this person's own camera small in a corner.
 struct CallVideoView: View {
     var session: CallSession
 
@@ -12,7 +12,8 @@ struct CallVideoView: View {
                 .overlay {
                     if let camera = session.localCamera { SelfView(camera: camera) }
                 }
-            if session.hasSilicon {
+            // While this device shares its screen, the banner below says so about that.
+            if session.hasSilicon, !session.isSharing {
                 Text(session.siliconsSee ? "Silicons on this call can see your video." : "Silicons hear this call but don't see video.")
                     .font(RingFont.ui(13))
                     .foregroundStyle(Palette.textMuted)
@@ -23,7 +24,8 @@ struct CallVideoView: View {
     }
 }
 
-/// One person fills the space, two to four share it, and more than that scroll.
+/// One person fills the space, two to four share it, and more than that scroll. Somebody who shares
+/// their screen gets most of it, with the others in a strip below.
 private struct VideoGrid: View {
     var people: [Account]
     var cameras: [String: CameraFeed]
@@ -31,7 +33,34 @@ private struct VideoGrid: View {
 
     private let spacing: CGFloat = 8
 
+    /// Who shares a screen: the first of them, when more than one does.
+    private var presenter: Account? { people.first { cameras[$0.uuid]?.isScreen == true } }
+
     var body: some View {
+        if let presenter {
+            presentation(by: presenter)
+        } else {
+            tiles
+        }
+    }
+
+    private func presentation(by presenter: Account) -> some View {
+        let others = people.filter { $0.uuid != presenter.uuid }
+        return VStack(spacing: spacing) {
+            tile(presenter)
+            if !others.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: spacing) {
+                        ForEach(others, id: \.uuid) { tile($0, isSmall: true).frame(width: 124) }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: 93)
+            }
+        }
+    }
+
+    private var tiles: some View {
         GeometryReader { geometry in
             let columns = columns(in: geometry.size)
             if people.count > 4 {
@@ -66,8 +95,8 @@ private struct VideoGrid: View {
         stride(from: 0, to: people.count, by: columns).map { Array(people[$0..<min($0 + columns, people.count)]) }
     }
 
-    private func tile(_ person: Account) -> some View {
-        VideoTile(account: person, camera: cameras[person.uuid], isSpeaking: speaking.contains(person.uuid))
+    private func tile(_ person: Account, isSmall: Bool = false) -> some View {
+        VideoTile(account: person, camera: cameras[person.uuid], isSpeaking: speaking.contains(person.uuid), isSmall: isSmall)
     }
 }
 
@@ -76,6 +105,8 @@ private struct VideoTile: View {
     var account: Account
     var camera: CameraFeed?
     var isSpeaking: Bool
+    /// In the strip below a shared screen.
+    var isSmall = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -85,7 +116,7 @@ private struct VideoTile: View {
             if let track = camera?.track, scenePhase != .background {
                 CameraPicture(track: track, isScreen: camera?.isScreen == true).id(ObjectIdentifier(track))
             } else {
-                AvatarView(account: account, size: 84, onMoment: camera != nil)
+                AvatarView(account: account, size: isSmall ? 40 : 84, onMoment: camera != nil)
             }
         }
         .overlay(alignment: .bottomLeading) { name }
@@ -105,12 +136,12 @@ private struct VideoTile: View {
                 .font(RingFont.ui(13, .medium))
                 .foregroundStyle(Palette.momentForeground)
                 .lineLimit(1)
-            if account.isSilicon { Text("Silicon").pixelLabel(10, color: Palette.momentMuted) }
+            if account.isSilicon, !isSmall { Text("Silicon").pixelLabel(10, color: Palette.momentMuted) }
         }
         .padding(.horizontal, 8)
         .frame(height: 24)
         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.momentBackground.opacity(0.7)))
-        .padding(8)
+        .padding(isSmall ? 4 : 8)
     }
 }
 
