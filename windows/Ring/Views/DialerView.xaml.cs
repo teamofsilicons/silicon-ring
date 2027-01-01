@@ -160,7 +160,7 @@ public sealed partial class DialerView : UserControl
         var text = QueryBox.Text;
         if (string.IsNullOrWhiteSpace(text))
         {
-            StatusText.Visibility = Visibility.Collapsed;
+            LookupStatus.Visibility = Visibility.Collapsed;
             return;
         }
         var reference = Format.ActorReference(text);
@@ -199,7 +199,7 @@ public sealed partial class DialerView : UserControl
     private void ShowResult(AccountLookup lookup)
     {
         _result = lookup;
-        StatusText.Visibility = Visibility.Collapsed;
+        LookupStatus.Visibility = Visibility.Collapsed;
         ResultAvatar.Account = lookup.Account;
         ResultName.Text = lookup.Account.Label;
         ResultHandle.Text = Format.Pixel(lookup.Account.Id);
@@ -213,8 +213,8 @@ public sealed partial class DialerView : UserControl
 
     private void SetStatus(string text)
     {
-        StatusText.Text = text;
-        StatusText.Visibility = Visibility.Visible;
+        LookupStatus.Text = text;
+        LookupStatus.Visibility = Visibility.Visible;
     }
 
     private void OnResultCallClick(object sender, RoutedEventArgs e) => PickResult(video: false);

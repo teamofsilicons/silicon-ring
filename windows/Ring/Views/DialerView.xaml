@@ -92,7 +92,7 @@
             TextChanged="OnQueryChanged" />
 
         <TextBlock
-            x:Name="StatusText"
+            x:Name="LookupStatus"
             Style="{StaticResource RingPixelLabelStyle}"
             Visibility="Collapsed" />
 
