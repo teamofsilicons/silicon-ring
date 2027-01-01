@@ -31,10 +31,10 @@ function CameraVideo({ feed, name }: { feed: CameraFeed; name: string }) {
       className={styles.video}
       data-upright={upright || undefined}
       data-screen={screen || undefined}
-      data-mirrored={(own && !own.facesAway) || undefined}
+      data-mirrored={(own && !screen && !own.facesAway) || undefined}
       muted
       playsInline
-      aria-label={own ? 'Your camera' : `${name}’s ${screen ? 'screen' : 'camera'}`}
+      aria-label={own ? `Your ${screen ? 'screen' : 'camera'}` : `${name}’s ${screen ? 'screen' : 'camera'}`}
       // A phone that turns over changes the shape of its picture during the call.
       onResize={event => setUpright(event.currentTarget.videoHeight > event.currentTarget.videoWidth)}
     />
@@ -93,7 +93,7 @@ function CameraSwitch({ feed }: { feed: CameraFeed }) {
   );
 }
 
-/** Your own camera, in a corner of the nearest positioned box. It can be dragged to another corner. */
+/** Your own camera, or the screen you share, in a corner of the nearest positioned box. It can be dragged to another corner. */
 export function SelfView({ feed }: { feed: CameraFeed }) {
   const area = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -135,7 +135,7 @@ export function SelfView({ feed }: { feed: CameraFeed }) {
         onPointerCancel={drop}
       >
         <CameraVideo key={feed.trackSid} feed={feed} name="You" />
-        <span className={styles.selfSwitch}><CameraSwitch feed={feed} /></span>
+        {feed.screen ? null : <span className={styles.selfSwitch}><CameraSwitch feed={feed} /></span>}
       </div>
     </div>
   );
@@ -143,7 +143,7 @@ export function SelfView({ feed }: { feed: CameraFeed }) {
 
 /**
  * A call with any camera on: everyone else in tiles (whoever has no camera on as their avatar), and your own camera in
- * a corner.
+ * a corner. While somebody shares a screen it takes most of the room, with the others in a strip below.
  */
 export function VideoStage({ others, cameras, speaking }: {
   others: Participant[];
@@ -151,14 +151,17 @@ export function VideoStage({ others, cameras, speaking }: {
   speaking: Set<string>;
 }) {
   const own = cameras.find(feed => feed.own);
+  const feedOf = (participant: Participant) => cameras.find(feed => !feed.own && feed.identity === participant.media_identity);
+  const sharer = others.find(participant => feedOf(participant)?.screen);
+  const people = sharer ? [sharer, ...others.filter(participant => participant !== sharer)] : others;
   return (
     <div className={styles.stage}>
-      <ul className={styles.tiles} data-count={others.length > 4 ? 'many' : others.length} aria-label="On the call">
-        {others.map(participant => (
+      <ul className={styles.tiles} data-count={others.length > 4 ? 'many' : others.length} data-sharing={sharer && others.length > 1 ? '' : undefined} aria-label="On the call">
+        {people.map(participant => (
           <VideoTile
             key={participant.account.uuid}
             participant={participant}
-            feed={cameras.find(feed => !feed.own && feed.identity === participant.media_identity)}
+            feed={feedOf(participant)}
             speaking={Boolean(participant.media_identity && speaking.has(participant.media_identity))}
             solo={others.length === 1}
           />

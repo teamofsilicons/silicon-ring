@@ -34,6 +34,18 @@
   grid-column: 1 / -1;
 }
 
+/* A shared screen is there to be read: it takes the stage, and the others are a strip below it. */
+.tiles[data-sharing] {
+  overflow-y: auto;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  grid-template-rows: minmax(60%, 1fr);
+  grid-auto-rows: clamp(72px, 20cqh, 132px);
+}
+
+.tiles[data-sharing] > :first-child {
+  grid-column: 1 / -1;
+}
+
 /* Two rows fill the stage; the rest scroll. */
 .tiles[data-count="many"] {
   overflow-y: auto;

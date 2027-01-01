@@ -19,6 +19,7 @@ function notNowHint(action: RecordingNoticeAction) {
     case 'welcome': return 'Asks again before your first call';
     case 'place': return 'Doesn’t place the call';
     case 'answer': return 'Doesn’t answer the call';
+    case 'join': return 'Doesn’t join the call';
     case 'switch': return 'Leaves the call on your other device';
     case 'rejoin': return 'Doesn’t rejoin the call';
   }
@@ -37,7 +38,7 @@ export function RecordingIndicator({ onCall = true }: { onCall?: boolean }) {
 /**
  * The recording notice (as in the native apps, `apple/RingKit/Views/RecordingNoticeView.swift`): Ring records and
  * transcribes calls, and which providers process the audio. It shows once after sign-in (`offer`), and before placing,
- * answering, switching or rejoining a call until this browser agrees. "Agree and continue" carries on with what waited
+ * answering, joining, switching or rejoining a call until this browser agrees. "Agree and continue" carries on with what waited
  * for it; "Not now", Escape or the close button drop it. A press outside the card does nothing.
  */
 export function RecordingNotice({ offer = false }: { offer?: boolean }) {
@@ -82,7 +83,7 @@ export function RecordingNotice({ offer = false }: { offer?: boolean }) {
             </li>
             <li className={styles.item}>
               <AudioWaveform size={16} strokeWidth={1.5} aria-hidden="true" className={styles.icon} />
-              <span>When a silicon is on the call, OpenAI produces its voice, hears the call and sees your video while your camera is on.</span>
+              <span>When a silicon is on the call, OpenAI produces its voice, hears the call, and sees your camera while it is on and your screen while you share it.</span>
             </li>
           </ul>
           <p className={styles.tip}>Some places require everyone’s consent to record a call. Let the people you call know.</p>
