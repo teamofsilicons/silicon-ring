@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -76,8 +79,8 @@ private val tileShape = RoundedCornerShape(16.dp)
 private val scrim = MarkColors.ink.copy(alpha = 0.72f)
 
 /**
- * The people on a call with a camera on or a screen shared: a tile for each, and this device's own
- * camera in a corner.
+ * The people on a call with a camera on or a screen shared: a tile for each, a shared screen as large
+ * as it can be, and this device's own camera in a corner.
  */
 @Composable
 fun VideoStage(ui: CallUi, graph: AppGraph, people: List<Account>, modifier: Modifier) {
@@ -88,10 +91,27 @@ fun VideoStage(ui: CallUi, graph: AppGraph, people: List<Account>, modifier: Mod
     }
 }
 
-/** One fills the space, two to four share it, and more than that scroll. */
+/**
+ * One fills the space, two to four share it, and more than that scroll. Somebody who shares their
+ * screen gets most of it, with the others in a strip below.
+ */
 @Composable
 private fun BoxWithConstraintsScope.Tiles(ui: CallUi, graph: AppGraph, people: List<Account>) {
     val wide = maxWidth > maxHeight
+    // The first of them, when more than one does.
+    val presenter = people.firstOrNull { ui.cameras[it.uuid]?.screen == true }
+    if (presenter != null) {
+        val others = people.filter { it.uuid != presenter.uuid }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
+            key(presenter.uuid) { Tile(ui, graph, presenter, Modifier.weight(1f).fillMaxWidth()) }
+            if (others.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(gap), modifier = Modifier.height(93.dp)) {
+                    items(others, key = { it.uuid }) { Tile(ui, graph, it, Modifier.size(124.dp, 93.dp), small = true) }
+                }
+            }
+        }
+        return
+    }
     if (people.size > 4) {
         LazyVerticalGrid(
             GridCells.Fixed(if (wide) 3 else 2),
@@ -119,7 +139,7 @@ private fun BoxWithConstraintsScope.Tiles(ui: CallUi, graph: AppGraph, people: L
 
 /** Someone on the call: their video or the screen they share, or their avatar while their camera is off or on its way. */
 @Composable
-private fun Tile(ui: CallUi, graph: AppGraph, person: Account, modifier: Modifier) {
+private fun Tile(ui: CallUi, graph: AppGraph, person: Account, modifier: Modifier, small: Boolean = false) {
     val c = Ring.colors
     val shown = ui.cameras[person.uuid]
     val track = shown?.track
@@ -143,7 +163,7 @@ private fun Tile(ui: CallUi, graph: AppGraph, person: Account, modifier: Modifie
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                .padding(if (small) 4.dp else 8.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(scrim)
                 .padding(horizontal = 8.dp, vertical = 3.dp),

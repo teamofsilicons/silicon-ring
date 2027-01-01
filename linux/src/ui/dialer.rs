@@ -1,15 +1,16 @@
 //! The dialer: type a Silicon Accounts id and see who it is before calling, or pick someone
-//! recent. The same dialog adds people to the current call.
+//! recent. The same dialog, under who is on it, adds people to the current call.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use ring_proto::{Account, AccountLookup, RecentPerson, normalize_actor_ref};
+use ring_proto::{Account, AccountLookup, Call, RecentPerson, normalize_actor_ref};
 
 use crate::app::App;
 use crate::runtime;
+use crate::ui::people::{OnCall, heading};
 use crate::ui::widgets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub enum Mode {
 struct Dialer {
     mode: Mode,
     dialog: glib::WeakRef<adw::Dialog>,
+    /// Who is on the call that people are added to.
+    on_call: Option<OnCall>,
     results: gtk::Stack,
     card: gtk::Box,
     not_found: gtk::Label,
@@ -28,6 +31,34 @@ struct Dialer {
     recents_heading: gtk::Label,
     generation: Cell<u64>,
     found: RefCell<Option<Account>>,
+    /// The recent people last found, before those on the call are left out.
+    recent: RefCell<Vec<RecentPerson>>,
+}
+
+thread_local! {
+    /// The dialog that lists the people on the call, while it is open.
+    static OPEN: RefCell<Weak<Dialer>> = const { RefCell::new(Weak::new()) };
+}
+
+/// The call changed, or ended (`None`): the people listed follow it.
+pub fn call_changed(call: Option<&Call>) {
+    let Some(dialer) = OPEN.with(|open| open.borrow().upgrade()) else {
+        return;
+    };
+    match (&dialer.on_call, call) {
+        (Some(on_call), Some(call)) => {
+            on_call.show(call, &App::get().my_uuid());
+            dialer.show_recents();
+        }
+        (Some(_), None) => dialer.close(),
+        (None, _) => {}
+    }
+}
+
+/// Whether `account` is on the call, or being rung for it.
+fn is_there(call: &Call, account: &Account) -> bool {
+    call.joined().any(|p| p.account.uuid == account.uuid)
+        || call.ringing_people().iter().any(|a| a.uuid == account.uuid)
 }
 
 fn action_button(mode: Mode, account: &Account) -> gtk::Button {
@@ -104,6 +135,12 @@ impl Dialer {
         });
         text.append(&badges);
         self.card.append(&text);
+        self.results.set_visible_child_name("card");
+        let call = App::get().active_call().filter(|_| self.on_call.is_some());
+        if call.is_some_and(|call| is_there(&call, account)) {
+            self.card.append(&widgets::label("On the call", &["muted"]));
+            return;
+        }
         if let Some(button) = self.video_button(account) {
             self.card.append(&button);
         }
@@ -119,26 +156,22 @@ impl Dialer {
         });
         self.card.append(&button);
         self.found.replace(Some(account.clone()));
-        self.results.set_visible_child_name("card");
     }
 
-    fn show_recents(self: &Rc<Self>, people: Vec<RecentPerson>) {
+    fn show_recents(self: &Rc<Self>) {
         while let Some(child) = self.recents.first_child() {
             self.recents.remove(&child);
         }
         let me = App::get().my_uuid();
-        // When adding to a call, leave out whoever is already on it.
-        let in_call: Vec<String> = match self.mode {
-            Mode::Invite => App::get()
-                .active_call()
-                .map(|c| c.joined().map(|p| p.account.uuid.clone()).collect())
-                .unwrap_or_default(),
-            Mode::Call => Vec::new(),
-        };
+        // When adding to a call, leave out whoever is already on it or being rung.
+        let call = App::get().active_call().filter(|_| self.on_call.is_some());
+        let there = |account: &Account| call.as_ref().is_some_and(|call| is_there(call, account));
         let mut shown = 0;
-        for person in people
-            .into_iter()
-            .filter(|p| p.account.uuid != me && !in_call.contains(&p.account.uuid))
+        for person in self
+            .recent
+            .borrow()
+            .iter()
+            .filter(|p| p.account.uuid != me && !there(&p.account))
         {
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(person.account.label()))
@@ -197,7 +230,8 @@ impl Dialer {
             if this.generation.get() == generation
                 && let Ok(people) = result
             {
-                this.show_recents(people);
+                this.recent.replace(people);
+                this.show_recents();
             }
         });
 
@@ -246,7 +280,7 @@ pub fn present(mode: Mode) {
     }
     let title = match mode {
         Mode::Call => "New call",
-        Mode::Invite => "Add to call",
+        Mode::Invite => "People on this call",
     };
 
     let entry = gtk::SearchEntry::builder()
@@ -276,9 +310,7 @@ pub fn present(mode: Mode) {
     results.add_named(&card, Some("card"));
     results.add_named(&not_found, Some("notfound"));
 
-    let recents_heading = widgets::pixel("Recent");
-    recents_heading.add_css_class("muted");
-    recents_heading.add_css_class("tiny");
+    let recents_heading = heading("Recent");
     recents_heading.set_margin_top(8);
     let recents = gtk::ListBox::new();
     recents.add_css_class("boxed-list");
@@ -289,6 +321,18 @@ pub fn present(mode: Mode) {
     column.set_margin_bottom(24);
     column.set_margin_start(18);
     column.set_margin_end(18);
+    let on_call = app
+        .active_call()
+        .filter(|_| mode == Mode::Invite)
+        .map(|call| {
+            let on_call = OnCall::new();
+            on_call.show(&call, &app.my_uuid());
+            column.append(on_call.root());
+            let add = heading("Add somebody");
+            add.set_margin_top(8);
+            column.append(&add);
+            on_call
+        });
     column.append(&entry);
     column.append(&results);
     column.append(&recents_heading);
@@ -313,6 +357,7 @@ pub fn present(mode: Mode) {
     let dialer = Rc::new(Dialer {
         mode,
         dialog: dialog.downgrade(),
+        on_call,
         results,
         card,
         not_found,
@@ -320,7 +365,9 @@ pub fn present(mode: Mode) {
         recents_heading,
         generation: Cell::new(0),
         found: RefCell::new(None),
+        recent: RefCell::default(),
     });
+    OPEN.with(|open| open.replace(Rc::downgrade(&dialer)));
     let this = Rc::downgrade(&dialer);
     entry.connect_search_changed(move |entry| {
         if let Some(this) = this.upgrade() {

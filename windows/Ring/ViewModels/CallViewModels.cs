@@ -26,6 +26,8 @@ public sealed class CallPeer : ObservableObject
     private bool _isSpeaking;
     private VideoFeed? _feed;
     private bool _isScreen;
+    private bool _isRemovable;
+    private bool _isLeaving;
 
     public CallPeer(Account account)
     {
@@ -43,6 +45,7 @@ public sealed class CallPeer : ObservableObject
             {
                 OnPropertyChanged(nameof(Name));
                 OnPropertyChanged(nameof(Handle));
+                OnPropertyChanged(nameof(RemoveName));
                 OnPropertyChanged(nameof(SiliconBadgeVisibility));
             }
         }
@@ -67,6 +70,8 @@ public sealed class CallPeer : ObservableObject
                 OnPropertyChanged(nameof(StatusText));
                 OnPropertyChanged(nameof(PeerOpacity));
                 OnPropertyChanged(nameof(RingingVisibility));
+                OnPropertyChanged(nameof(RemoveLabel));
+                OnPropertyChanged(nameof(RemoveName));
             }
         }
     }
@@ -116,6 +121,42 @@ public sealed class CallPeer : ObservableObject
     public string StatusText => _isRinging ? "RINGING" : Format.Pixel(_account.Id);
 
     public double PeerOpacity => _isRinging ? 0.55 : 1.0;
+
+    // ---- taking them off the call -------------------------------------------------------------------
+
+    /// <summary>This person may take them off the call, or stop it ringing for them.</summary>
+    public bool IsRemovable
+    {
+        get => _isRemovable;
+        set
+        {
+            if (Set(ref _isRemovable, value))
+            {
+                OnPropertyChanged(nameof(RemoveVisibility));
+            }
+        }
+    }
+
+    public Visibility RemoveVisibility => Vis.Of(_isRemovable);
+
+    /// <summary>They are being taken off right now.</summary>
+    public bool IsLeaving
+    {
+        get => _isLeaving;
+        set
+        {
+            if (Set(ref _isLeaving, value))
+            {
+                OnPropertyChanged(nameof(CanRemove));
+            }
+        }
+    }
+
+    public bool CanRemove => !_isLeaving;
+
+    public string RemoveLabel => _isRinging ? "Stop" : "Remove";
+
+    public string RemoveName => _isRinging ? $"Stop ringing {Name}" : $"Remove {Name} from the call";
 }
 
 /// <summary>The call this device carries: outgoing, in progress, or leaving a voicemail.</summary>
@@ -134,6 +175,9 @@ public sealed class ActiveCall : ObservableObject
     private bool _isCameraWanted;
     private bool _isCameraOn;
     private CameraProblem _cameraProblem;
+    private bool _offersSharing;
+    private bool _isSharing;
+    private bool _isChoosingScreen;
     private bool _canMove;
     private string? _asking;
 
@@ -240,6 +284,7 @@ public sealed class ActiveCall : ObservableObject
             {
                 OnPropertyChanged(nameof(CanToggleMute));
                 OnPropertyChanged(nameof(CanToggleCamera));
+                OnPropertyChanged(nameof(CanToggleSharing));
                 OnPropertyChanged(nameof(CameraOnVisibility));
                 OnPropertyChanged(nameof(CameraOffVisibility));
             }
@@ -348,25 +393,83 @@ public sealed class ActiveCall : ObservableObject
 
     public Visibility CameraSettingsVisibility => _cameraProblem == CameraProblem.Denied ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>A camera is on or a screen is shared: the video takes the place of the avatars.</summary>
+    // ---- this PC's screen ---------------------------------------------------------------------------
+
+    /// <summary>The Share button shows: someone on the call can see a screen, and this Windows can capture one.</summary>
+    public bool OffersSharing
+    {
+        get => _offersSharing;
+        set
+        {
+            if (Set(ref _offersSharing, value))
+            {
+                OnPropertyChanged(nameof(ShareVisibility));
+            }
+        }
+    }
+
+    public Visibility ShareVisibility => Vis.Of(_offersSharing);
+
+    /// <summary>The person shares their screen, in place of their camera.</summary>
+    public bool IsSharing
+    {
+        get => _isSharing;
+        set
+        {
+            if (Set(ref _isSharing, value))
+            {
+                OnPropertyChanged(nameof(SharingVisibility));
+                OnPropertyChanged(nameof(NotSharingVisibility));
+                RaiseVideoChanged();
+            }
+        }
+    }
+
+    public Visibility SharingVisibility => Vis.Of(_isSharing);
+
+    public Visibility NotSharingVisibility => Vis.Of(!_isSharing);
+
+    /// <summary>Windows asks the person what to share.</summary>
+    public bool IsChoosingScreen
+    {
+        get => _isChoosingScreen;
+        set
+        {
+            if (Set(ref _isChoosingScreen, value))
+            {
+                OnPropertyChanged(nameof(CanToggleSharing));
+            }
+        }
+    }
+
+    public bool CanToggleSharing => !_waitsForNotice && !_isChoosingScreen;
+
+    // ---- what shows ---------------------------------------------------------------------------------
+
+    /// <summary>A camera is on or a screen is shared with this person: the video takes the place of the avatars.</summary>
     public bool HasVideo => _phase == CallPhase.Active && (_isCameraOn || Peers.Any(p => p.Feed is not null));
 
-    /// <summary>Something moves on screen, your own camera before the call is answered included.</summary>
-    public bool ShowsVideo => HasVideo || HeroSelf is not null;
+    /// <summary>
+    /// Something moves on screen, your own camera before the call is answered included; or the
+    /// others look at this PC's screen.
+    /// </summary>
+    public bool ShowsVideo => HasVideo || _isSharing || HeroSelf is not null;
 
     public Visibility StageVisibility => HasVideo ? Visibility.Visible : Visibility.Collapsed;
 
     public Visibility RosterVisibility => HasVideo ? Visibility.Collapsed : Visibility.Visible;
 
-    /// <summary>Silicons on the call see this PC's camera.</summary>
+    /// <summary>Silicons on the call see this PC's camera or screen.</summary>
     public bool SiliconsSee { get; set; }
 
     /// <summary>What a silicon on a call with video sees of it.</summary>
     public string SiliconNote =>
-        SiliconsSee ? "Silicons on this call can see your video." : "Silicons hear this call but don't see video.";
+        !SiliconsSee ? "Silicons hear this call but don't see video."
+        : _isSharing ? "Silicons on this call can see your screen."
+        : "Silicons on this call can see your video.";
 
     public Visibility SiliconNoteVisibility =>
-        HasVideo && Peers.Any(p => p.Account.IsSilicon && !p.IsRinging) ? Visibility.Visible : Visibility.Collapsed;
+        Vis.Of((HasVideo || _isSharing) && Peers.Any(p => p.Account.IsSilicon && !p.IsRinging));
 
     public Visibility WaitingVisibility => HasVideo && Peers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -380,7 +483,7 @@ public sealed class ActiveCall : ObservableObject
 
     public Visibility HeroSelfVisibility => HeroSelf is null ? Visibility.Collapsed : Visibility.Visible;
 
-    /// <summary>A camera went on or off, or someone came or went.</summary>
+    /// <summary>A camera or a screen went on or off, or someone came or went.</summary>
     public void RaiseVideoChanged()
     {
         OnPropertyChanged(nameof(HasVideo));

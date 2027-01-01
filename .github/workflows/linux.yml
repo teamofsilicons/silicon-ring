@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       debug:
-        description: Also build a debug ring-desktop (aarch64) for tests with RING_TEST_CAMERA
+        description: Also build a debug ring-desktop (aarch64) for tests with RING_TEST_CAMERA and RING_TEST_SCREEN
         type: boolean
         default: false
   push:

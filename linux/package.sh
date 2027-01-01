@@ -73,10 +73,8 @@ stage() {
     install -Dm644 "$src" "$share/icons/hicolor/${size}x${size}/apps/$APP_ID.png"
   done
   install -Dm644 "$ROOT/assets/icon/icon-macos.svg" "$share/icons/hicolor/scalable/apps/$APP_ID.svg"
-  install -Dm644 "$HERE/data/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg" \
-    "$share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg"
-  install -Dm644 "$HERE/data/icons/hicolor/symbolic/apps/$APP_ID-move-symbolic.svg" \
-    "$share/icons/hicolor/symbolic/apps/$APP_ID-move-symbolic.svg"
+  install -Dm644 -t "$share/icons/hicolor/symbolic/apps" \
+    "$HERE"/data/icons/hicolor/symbolic/apps/"$APP_ID"*-symbolic.svg
 
   # Brand fonts (loaded app-locally through fontconfig) and call sounds.
   local data="$share/$APP_ID"
@@ -131,8 +129,8 @@ Homepage: https://ring.teamofsilicons.com
 Description: Voice and video calls between carbons and silicons
  Ring lets people (carbons) and AI agents (silicons) talk over voice calls,
  calling Silicon Accounts ids instead of phone numbers. Calls ring on every
- device, with live transcripts, voicemail and handoff between devices, and
- carbons can turn on their cameras.
+ device, with transcripts, voicemail and handoff between devices, and
+ carbons can turn on their cameras or share their screens.
  .
  Ring sends no telemetry.
 EOF
@@ -210,11 +208,11 @@ fix_library_paths() {
 
 # GStreamer refuses plugins of a newer version than its core library, so the AppImage carries the
 # ones Ring uses next to the core libraries: for the sounds, voicemail and recordings, and for the
-# camera. `ring-desktop --media-plugins` lists what they have to provide.
+# camera and the screen. `ring-desktop --media-plugins` lists what they have to provide.
 GST_PLUGINS=(
   coreelements typefindfunctions playback
   wavparse isomp4 opus audioconvert audioresample volume audiofx autodetect pulseaudio
-  videoconvertscale videorate jpeg video4linux2 pipewire
+  videoconvertscale videorate jpeg video4linux2 pipewire ximagesrc
 )
 
 add_gstreamer_plugins() {

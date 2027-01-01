@@ -129,7 +129,12 @@ struct CallHUDView: View {
                 fill: session.muted ? Color.primary.opacity(0.85) : Color.primary.opacity(0.12),
                 tint: session.muted ? Color(nsColor: .windowBackgroundColor) : .primary,
                 action: model.toggleMute)
-            if session.cameraOn {
+            if session.isSharing {
+                HUDButton(
+                    symbol: "rectangle.on.rectangle", label: "Stop sharing your screen",
+                    fill: Color.primary.opacity(0.85), tint: Color(nsColor: .windowBackgroundColor),
+                    action: model.toggleSharing)
+            } else if session.cameraOn {
                 // On again from the call itself, where the picture can be seen.
                 HUDButton(
                     symbol: "video.fill", label: "Turn camera off",

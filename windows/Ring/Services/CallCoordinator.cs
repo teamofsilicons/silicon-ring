@@ -8,8 +8,9 @@ namespace Ring.Services;
 
 /// <summary>
 /// The call state machine on this device: incoming invitations, the call this device carries
-/// (with its LiveKit audio), and calls carried by another of this account's devices. Cameras are in
-/// CallCoordinator.Video.cs and moving a call between devices in CallCoordinator.Handoff.cs.
+/// (with its LiveKit audio), calls carried by another of this account's devices, and calls that go
+/// on without this person. Cameras and screens are in CallCoordinator.Video.cs and moving a call
+/// between devices in CallCoordinator.Handoff.cs.
 /// Everything runs on the UI thread.
 /// </summary>
 public sealed partial class CallCoordinator
@@ -29,6 +30,8 @@ public sealed partial class CallCoordinator
     private ElsewhereCall? _elsewhere;
     // A rejoin of a call this device carried before the app restarted is in flight.
     private bool _restoring;
+    // Ring is joining a call; a second press waits for it.
+    private bool _joining;
     private RecordingNoticeRequest? _notice;
 
     public CallCoordinator(AppServices app)
@@ -57,6 +60,9 @@ public sealed partial class CallCoordinator
 
     /// <summary>A call ended or changed in a way the call history should show.</summary>
     public event Action? HistoryChanged;
+
+    /// <summary>A call is now as given: who is on it, who it rings for, or whether it is over.</summary>
+    public event Action<Call>? CallChanged;
 
     /// <summary>The recording notice on screen, and the call action waiting for it; null when none.</summary>
     public RecordingNoticeRequest? Notice => _notice;
@@ -183,6 +189,7 @@ public sealed partial class CallCoordinator
         }
         UpdateOffers(call);
         UpdateElsewhere();
+        CallChanged?.Invoke(call);
     }
 
     // ---- incoming ---------------------------------------------------------------------------------
@@ -477,6 +484,86 @@ public sealed partial class CallCoordinator
     }
 
     /// <summary>
+    /// Takes <paramref name="account"/> off this device's call, or stops it ringing for them. Null
+    /// when that worked, else what to tell the person.
+    /// </summary>
+    public async Task<string?> RemoveAsync(Account account)
+    {
+        if (_active is not { } active)
+        {
+            return null;
+        }
+        try
+        {
+            Apply(await _app.Api.RemoveAsync(active.Ringid, account.Uuid));
+            return null;
+        }
+        catch (ApiException ex)
+        {
+            return ex.UserMessage;
+        }
+    }
+
+    /// <summary><paramref name="call"/> goes on without this person, who can come onto it.</summary>
+    public bool CanJoin(Call call) =>
+        _app.Meta?.Has(Features.Join) == true && !(_active is { IsEnded: false } active && active.Ringid == call.Ringid) && call.CanJoin(MyUuid);
+
+    /// <summary>
+    /// Comes onto a call that goes on without this person: they missed it, declined it or left.
+    /// The recording notice comes first until this device has agreed to it.
+    /// </summary>
+    public async Task JoinAsync(Call call)
+    {
+        if (_active is { IsEnded: false })
+        {
+            _app.ShowNotice("You're already on a call. Hang up first.");
+            return;
+        }
+        // A call from the history may be one no event has told about yet.
+        _open.TryAdd(call.Ringid, call);
+        if (!HoldForRecordingNotice(RecordingNoticeRequest.Join(call.Ringid)))
+        {
+            await JoinNowAsync(call.Ringid);
+        }
+    }
+
+    private async Task JoinNowAsync(string ringid)
+    {
+        if (_joining)
+        {
+            return;
+        }
+        _joining = true;
+        try
+        {
+            var result = await _app.Api.JoinAsync(ringid);
+            // It may still ring here.
+            foreach (var incoming in Incoming.Where(i => i.Ringid == ringid).ToList())
+            {
+                _handled.Add(incoming.InvitationId);
+                Dismiss(incoming);
+            }
+            _open[ringid] = result.Call;
+            var isOutgoing = result.Call.CreatedBy.Uuid == MyUuid;
+            Begin(result.Call, result.Media, isOutgoing, PrimaryFor(result.Call, isOutgoing));
+            HistoryChanged?.Invoke();
+        }
+        catch (ApiException ex)
+        {
+            _app.ShowNotice(ex.UserMessage);
+            // Over by now, perhaps: the history shows how it ended.
+            _open.Remove(ringid);
+            HistoryChanged?.Invoke();
+        }
+        finally
+        {
+            _joining = false;
+        }
+    }
+
+    private bool CanJoinStill(string ringid) => _open.TryGetValue(ringid, out var call) && CanJoin(call);
+
+    /// <summary>
     /// Moves a call carried by another of this account's devices to this one, after the recording
     /// notice until this device has agreed to it.
     /// </summary>
@@ -679,7 +766,7 @@ public sealed partial class CallCoordinator
                 active.Detail = VoicemailDetail(active, call);
                 // A voicemail is sound only.
                 active.IsCameraWanted = false;
-                _ = SyncCameraAsync();
+                _ = SyncVideoAsync();
                 break;
         }
         RefreshVideo(active);
@@ -723,7 +810,18 @@ public sealed partial class CallCoordinator
                 active.Primary.Account = account;
             }
         }
+        UpdateRemovable(active);
         active.RaiseTitleChanged();
+    }
+
+    /// <summary>Who this person may take off the call, where the server lets anyone.</summary>
+    private void UpdateRemovable(ActiveCall active)
+    {
+        var removes = _app.Meta?.Has(Features.Remove) == true;
+        foreach (var peer in active.Peers)
+        {
+            peer.IsRemovable = removes && active.Call.CanRemove(peer.Uuid, MyUuid);
+        }
     }
 
     private static string VoicemailDetail(ActiveCall active, Call call)
@@ -843,9 +941,11 @@ public sealed partial class CallCoordinator
         {
             _ = previous.DisconnectAsync();
         }
-        // The new room says again whose camera is on; ours comes back once it is connected.
+        // The new room says again whose camera is on; ours, or our screen, comes back once it is
+        // connected.
         _cameras.Clear();
         active.IsCameraOn = false;
+        _screenIsOn = false;
         active.SiliconsSee = grant.SiliconVideo;
         RefreshVideo(active);
         try
@@ -910,7 +1010,7 @@ public sealed partial class CallCoordinator
                 {
                     UpdateClock(active);
                 }
-                _ = SyncCameraAsync();
+                _ = SyncVideoAsync();
                 break;
             case "reconnecting":
                 if (active.Phase == CallPhase.Active)
@@ -1046,8 +1146,9 @@ public sealed partial class CallCoordinator
             _elsewhere = next;
             ElsewhereChanged?.Invoke();
         }
-        // A notice waiting to move a call here goes away once that call ended or moved.
-        if (_notice is { Action: RecordingNoticeAction.SwitchHere, Ringid: { } waiting } && !IsCarriedElsewhere(waiting))
+        // A notice waiting to move a call here, or to join one, goes away once that call ended or moved.
+        if ((_notice is { Action: RecordingNoticeAction.SwitchHere, Ringid: { } waiting } && !IsCarriedElsewhere(waiting)) ||
+            (_notice is { Action: RecordingNoticeAction.Join, Ringid: { } joining } && !CanJoinStill(joining)))
         {
             CloseRecordingNotice();
         }
@@ -1119,6 +1220,7 @@ public sealed partial class CallCoordinator
         if (_active is { } active)
         {
             active.IsCameraWanted = false;
+            ForgetScreen(active);
             _active = null;
             ActiveChanged?.Invoke();
         }
@@ -1216,7 +1318,7 @@ public sealed partial class CallCoordinator
                 active.IsMuted = false;
                 _media?.SetMuted(false);
             }
-            _ = SyncCameraAsync();
+            _ = SyncVideoAsync();
         }
         CloseRecordingNotice();
         switch (request.Action)
@@ -1235,6 +1337,12 @@ public sealed partial class CallCoordinator
                 if (IsCarriedElsewhere(ringid))
                 {
                     _ = ClaimAsync(ringid, rejoin: false);
+                }
+                break;
+            case RecordingNoticeAction.Join when request.Ringid is { } ringid:
+                if (CanJoinStill(ringid))
+                {
+                    _ = JoinNowAsync(ringid);
                 }
                 break;
         }

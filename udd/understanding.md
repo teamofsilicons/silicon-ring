@@ -74,7 +74,7 @@ Any carbon on a call can turn their camera on, and can ring anyone as a video ca
 - **A person's app decides whether silicons see them.** The pictures go to OpenAI, so they go there only from an app that has told its user: in the recording notice, and with a line on the call. Each app says so with a header, and for any other app (an older Ring, an Interface that hasn't adopted it) silicons only hear that person. Where the voice model can't see, Ring offers no video button for silicons and says on the call that they don't see video.
 - A camera goes on only when its owner turns it on, or answers a video call with video. Answering without it is always possible, and so is having it off while others have theirs on.
 - Video isn't recorded or transcribed, and it goes only to the people on the call, through Ring's own LiveKit server, and to OpenAI while a silicon is on it.
-- A carbon can share a screen in place of their camera: one video per person. Everything above holds for a screen too. While one is shared, silicons see it instead of the cameras, so that they can read it. Ring's own apps show a shared screen but don't share one; an Interface can do both.
+- A carbon can share a screen in place of their camera: one video per person. Everything above holds for a screen too. While one is shared, silicons see it instead of the cameras, so that they can read it. The person always picks what to share in the system's own way, and sees on the call that they are sharing.
 - Voicemail is sound only.
 
 ### Ringing across devices

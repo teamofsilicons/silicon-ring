@@ -3,20 +3,22 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, MonitorSmartphone, Phone, PhoneOff, UserPlus, Video, Volume2 } from 'lucide-react';
+import { Mic, MicOff, MonitorSmartphone, MonitorUp, MonitorX, Phone, PhoneOff, Users, Video, Volume2 } from 'lucide-react';
 import { Alert } from '@teamofsilicons/silicon-ui/alert';
 import { Button } from '@teamofsilicons/silicon-ui/button';
 import { ButtonLink } from '@teamofsilicons/silicon-ui/button-link';
 import { EmptyState } from '@teamofsilicons/silicon-ui/empty-state';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { ApiError, errorMessage, newIdempotencyKey } from '@/lib/api';
-import { callDuration, deviceLabel, duration, label, myInvitation, myParticipant, otherPeople, outcome, outcomeLabel, peopleOnCall } from '@/lib/format';
+import { callDuration, callNames, deviceLabel, duration, label, myInvitation, myParticipant, otherPeople, outcome, outcomeLabel, peopleOnCall } from '@/lib/format';
+import { canShareScreen } from '@/lib/media';
 import type { MediaState } from '@/lib/store';
 import type { Account, Call, Participant } from '@/lib/types';
 import { useDialer } from './dialer';
 import { CallControl } from './exceptions/call-control';
 import { useFeature, useMe, useNow, useOfferedHere, useScreenAwake } from './hooks';
 import { NameBlock, PersonAvatar, Pixel, RepresentativeStatus, SiliconBadge } from './identity';
+import { JoinButton, useCanJoin } from './join-call';
 import { AskingBanner, MoveCallDialog } from './move-call';
 import { RecordingIndicator } from './recording-notice';
 import { useRing, useRingStore } from './ring-context';
@@ -210,6 +212,40 @@ function CameraControl({ call, media }: { call: Call; media: MediaState | null }
   );
 }
 
+/** My screen, a window or a tab, instead of my camera. Browsers on phones can't share one. */
+function ShareControl({ sharing, here }: { sharing: boolean; here: boolean }) {
+  const store = useRingStore();
+  const { toast } = useToastStack();
+  const offered = useFeature('screen_share');
+  const [busy, setBusy] = useState(false);
+  if (!offered || !canShareScreen()) return null;
+
+  async function change() {
+    setBusy(true);
+    try {
+      if (sharing) await store.stopSharing();
+      else await store.shareScreen();
+    } catch (error) {
+      toast({ type: 'error', title: 'Screen not shared', description: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const Icon = sharing ? MonitorX : MonitorUp;
+  return (
+    <CallControl
+      label={sharing ? 'Stop sharing' : 'Share screen'}
+      icon={<Icon size={24} strokeWidth={1.75} aria-hidden="true" />}
+      pressed={sharing}
+      size="md"
+      busy={busy}
+      disabled={!here}
+      onClick={() => void change()}
+    />
+  );
+}
+
 function OutgoingView({ call, media }: { call: Call; media: MediaState | null }) {
   const me = useMe();
   const { hangUp, busy } = useHangUp(call);
@@ -301,6 +337,7 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
   const [moving, setMoving] = useState(false);
   const cameras = (media?.cameras ?? []).filter(feed => feed.own || others.some(participant => participant.media_identity === feed.identity));
   const video = here && cameras.length > 0;
+  const sharing = cameras.some(feed => feed.own && feed.screen);
   useScreenAwake(video);
 
   const timer = call.answered_at ? duration(now - Date.parse(call.answered_at)) : '0:00';
@@ -344,7 +381,7 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
           </div>
           {others.some(participant => participant.account.kind === 'silicon') ? (
             <p className={styles.videoNote}>
-              {media?.siliconsSee ? 'Silicons on this call can see your video.' : 'Silicons hear this call but don’t see video.'}
+              {media?.siliconsSee ? `Silicons on this call can see your ${sharing ? 'screen' : 'video'}.` : 'Silicons hear this call but don’t see video.'}
             </p>
           ) : null}
         </>
@@ -360,15 +397,12 @@ function InCallView({ call, media }: { call: Call; media: MediaState | null }) {
           onClick={() => void store.setMuted(!media?.muted)}
         />
         <CameraControl call={call} media={media} />
+        <ShareControl sharing={sharing} here={here} />
         <CallControl
-          label="Add"
-          icon={<UserPlus size={24} strokeWidth={1.75} aria-hidden="true" />}
+          label="People"
+          icon={<Users size={24} strokeWidth={1.75} aria-hidden="true" />}
           size="md"
-          onClick={() => openDialer({
-            kind: 'invite',
-            ringid: call.ringid,
-            exclude: [...call.participants.filter(p => p.state === 'joined').map(p => p.account.uuid), ...ringing.map(i => i.to.uuid)],
-          })}
+          onClick={() => openDialer({ kind: 'invite', ringid: call.ringid })}
         />
         {canMove ? (
           <CallControl
@@ -393,7 +427,8 @@ function EndedView({ call }: { call: Call }) {
   const [calling, setCalling] = useState(false);
   const key = useRef(newIdempotencyKey());
   const meUuid = me?.account.uuid;
-  const person = otherPeople(call, meUuid)[0] ?? call.created_by;
+  const joinable = useCanJoin(call);
+  const person = (joinable ? peopleOnCall(call, meUuid)[0] : undefined) ?? otherPeople(call, meUuid)[0] ?? call.created_by;
   const result = outcome(call, meUuid);
   const length = callDuration(call);
   const declined = call.invitations.find(invitation => invitation.state === 'declined' && invitation.to.uuid !== meUuid);
@@ -424,13 +459,14 @@ function EndedView({ call }: { call: Call }) {
             {title}
           </Pixel>
           <Pixel>
-            {[outcomeLabel(result, call.direction), length ? duration(length) : null, declined?.reason].filter(Boolean).join(' · ')}
+            {joinable ? `The call with ${callNames(call, meUuid)} is going on`
+              : [outcomeLabel(result, call.direction), length ? duration(length) : null, declined?.reason].filter(Boolean).join(' · ')}
           </Pixel>
         </div>
       </div>
       <div className={styles.endActions} ref={keepClearOfToasts}>
         <ButtonLink href={`/history?id=${encodeURIComponent(call.ringid)}`} as={Link} variant="secondary">Call details</ButtonLink>
-        {person.uuid !== meUuid ? <Button variant="primary" loading={calling} onClick={() => void callAgain()}>Call again</Button> : null}
+        {joinable ? <JoinButton call={call} /> : person.uuid !== meUuid ? <Button variant="primary" loading={calling} onClick={() => void callAgain()}>Call again</Button> : null}
         <ButtonLink href="/" as={Link} variant="ghost">Back to Recents</ButtonLink>
       </div>
     </div>

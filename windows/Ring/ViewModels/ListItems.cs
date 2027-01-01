@@ -11,8 +11,10 @@ internal static class Vis
 /// <summary>A row in Recents.</summary>
 public sealed class RecentCallItem
 {
-    public RecentCallItem(Call call, string myUuid)
+    /// <param name="canJoin">The call goes on without this person, who can come onto it.</param>
+    public RecentCallItem(Call call, string myUuid, bool canJoin = false)
     {
+        CanJoin = canJoin;
         Call = call;
         var outgoing = call.CreatedBy.Uuid == myUuid;
         var others = new List<Account>();
@@ -36,7 +38,11 @@ public sealed class RecentCallItem
 
         var when = Format.When(call.CreatedAt);
         string outcome;
-        if (call.AnsweredAt is { } answered && call.EndedAt is { } ended)
+        if (canJoin)
+        {
+            outcome = "GOING ON NOW";
+        }
+        else if (call.AnsweredAt is { } answered && call.EndedAt is { } ended)
         {
             outcome = Format.Duration(ended - answered);
         }
@@ -65,6 +71,7 @@ public sealed class RecentCallItem
             };
         }
         Meta = $"{when} · {outcome}";
+        JoinName = $"Join the call with {Format.Names(Format.PeopleOn(call, myUuid).Select(a => a.Label).ToList())}";
     }
 
     public Call Call { get; }
@@ -83,10 +90,22 @@ public sealed class RecentCallItem
 
     public string CallTarget => Peer.Id;
 
+    public bool CanJoin { get; }
+
+    public string JoinName { get; }
+
+    public Visibility JoinVisibility => Vis.Of(CanJoin);
+
+    public Visibility CallVisibility => Vis.Of(!CanJoin);
+
     /// <summary>A video call can be placed to this person.</summary>
     public bool CanVideo { get; set; }
 
-    public Visibility VideoCallVisibility => Vis.Of(CanVideo);
+    public Visibility VideoCallVisibility => Vis.Of(CanVideo && !CanJoin);
+
+    /// <summary>The row would look the same. Calls change often, and a row says little of them.</summary>
+    public bool LooksLike(RecentCallItem other) =>
+        Title == other.Title && Meta == other.Meta && JoinName == other.JoinName && CanJoin == other.CanJoin && CanVideo == other.CanVideo;
 
     public Visibility MissedVisibility => Vis.Of(IsMissed);
 

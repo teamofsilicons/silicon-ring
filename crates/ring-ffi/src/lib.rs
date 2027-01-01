@@ -7,9 +7,11 @@
 //!   events on one dedicated background thread (see [`event_json`] for the shapes).
 //! - [`ring_media_disconnect`] leaves the room and frees the handle. Once it returns, the
 //!   callback is never invoked again for that handle, so the caller may free `ctx`.
-//! - Video: [`ring_media_set_frame_callback`] delivers the other people's cameras as BGRA frames;
-//!   [`ring_media_camera_start`] turns this device's camera on and
-//!   [`ring_media_camera_push_nv12`] sends its frames.
+//! - Video: [`ring_media_set_frame_callback`] delivers the other people's cameras and screens as
+//!   BGRA frames; [`ring_media_camera_start`] turns this device's camera on and
+//!   [`ring_media_camera_push_nv12`] sends its frames. [`ring_media_screen_start`] shares the
+//!   screen in its place, with [`ring_media_screen_push_bgra`]. [`ring_media_video_stop`] ends
+//!   either.
 //! - Strings the library returns are owned by the caller and released with [`ring_string_free`].
 //!
 //! No panic crosses the boundary: every entry point runs under `catch_unwind` and reports a
@@ -19,6 +21,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::{self, ThreadId};
@@ -46,8 +49,9 @@ pub const RING_ERR_INTERNAL: i32 = -3;
 /// How long [`ring_media_disconnect`] waits for LiveKit to leave the room before giving up.
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long turning the camera on or off may take before the app is told it failed.
-const CAMERA_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long turning the camera or a shared screen on or off may take before the app is told it
+/// failed.
+const VIDEO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `void callback(void *ctx, const char *event_json)`. The string is only valid during the call.
 pub type RingMediaEventCallback =
@@ -314,7 +318,8 @@ struct Shared {
     slot: Mutex<Slot>,
     events: Mutex<Option<mpsc::Sender<String>>>,
     frames: Arc<Frames>,
-    camera: Mutex<Option<CameraFeed>>,
+    /// This device's camera or shared screen: one at a time.
+    video: Mutex<Option<CameraFeed>>,
 }
 
 impl Shared {
@@ -665,7 +670,7 @@ pub unsafe extern "C" fn ring_media_connect(
             slot: Mutex::new(Slot::Connecting(media_options.clone())),
             events: Mutex::new(Some(events)),
             frames,
-            camera: Mutex::new(None),
+            video: Mutex::new(None),
         });
         let task = runtime().spawn(run(Arc::clone(&shared), grant, media_options));
         Box::into_raw(Box::new(RingMedia { shared, sink, task }))
@@ -879,9 +884,46 @@ pub unsafe extern "C" fn ring_media_set_frame_callback(
     })
 }
 
-/// Turns this device's camera on for everyone on the call. `width` and `height` are the size the
-/// app captures, at most 1280 by 720. Needs a connected call. Blocks for up to a few seconds;
-/// call it off the UI thread, then push frames.
+/// Shared implementation of the two ways to start sending video.
+fn start_video(handle: *mut RingMedia, width: i32, height: i32, screen: bool) -> i32 {
+    if handle.is_null() {
+        set_last_error("handle is null");
+        return RING_ERR_INVALID_ARGUMENT;
+    }
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        set_last_error("the size must be positive");
+        return RING_ERR_INVALID_ARGUMENT;
+    };
+    // SAFETY: a non-null handle is live per the contract.
+    let handle = unsafe { &*handle };
+    let starting: Pin<Box<dyn Future<Output = ring_core::Result<CameraFeed>>>> =
+        match &*lock(&handle.shared.slot) {
+            Slot::Connected(media) if screen => Box::pin(media.start_screen(width, height)),
+            Slot::Connected(media) => Box::pin(media.start_camera(width, height)),
+            Slot::Connecting(_) | Slot::Closed { .. } => {
+                set_last_error("the call is not connected");
+                return RING_ERR_MEDIA;
+            }
+        };
+    match runtime().block_on(async { tokio::time::timeout(VIDEO_TIMEOUT, starting).await }) {
+        Ok(Ok(feed)) => {
+            *lock(&handle.shared.video) = Some(feed);
+            RING_OK
+        }
+        Ok(Err(error)) => {
+            set_last_error(error.to_string());
+            RING_ERR_MEDIA
+        }
+        Err(_) => {
+            set_last_error("starting the video took too long");
+            RING_ERR_MEDIA
+        }
+    }
+}
+
+/// Turns this device's camera on for everyone on the call, in place of a shared screen. `width`
+/// and `height` are the size the app captures, at most 1280 by 720. Needs a connected call.
+/// Blocks for up to a few seconds; call it off the UI thread, then push frames.
 ///
 /// # Safety
 /// `handle` must be null or a live handle from [`ring_media_connect`].
@@ -892,38 +934,81 @@ pub unsafe extern "C" fn ring_media_camera_start(
     height: i32,
 ) -> i32 {
     guard(RING_ERR_INTERNAL, || {
-        if handle.is_null() {
-            set_last_error("handle is null");
+        start_video(handle, width, height, false)
+    })
+}
+
+/// Shares this device's screen with everyone on the call, in place of its camera. `width` and
+/// `height` are the size of the screen or window now. Needs a connected call and a server that
+/// lists `screen_share`. Blocks as [`ring_media_camera_start`] does.
+///
+/// # Safety
+/// `handle` must be null or a live handle from [`ring_media_connect`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ring_media_screen_start(
+    handle: *mut RingMedia,
+    width: i32,
+    height: i32,
+) -> i32 {
+    guard(RING_ERR_INTERNAL, || {
+        start_video(handle, width, height, true)
+    })
+}
+
+/// Sends one picture of the shared screen, of any size: it is scaled down to what Ring sends, and
+/// sent again by itself while no other comes. Pictures pushed while nothing is shared are dropped
+/// and return 0.
+///
+/// # Safety
+/// `handle` must be null or a live handle. `bgra` must point to `stride * height` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ring_media_screen_push_bgra(
+    handle: *mut RingMedia,
+    bgra: *const u8,
+    stride: i32,
+    width: i32,
+    height: i32,
+) -> i32 {
+    guard(RING_ERR_INTERNAL, || {
+        if handle.is_null() || bgra.is_null() {
+            set_last_error("handle and bgra are required");
             return RING_ERR_INVALID_ARGUMENT;
         }
-        let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
-            set_last_error("the camera size must be positive");
+        let (Ok(width), Ok(height), Ok(stride)) = (
+            u32::try_from(width),
+            u32::try_from(height),
+            usize::try_from(stride),
+        ) else {
+            set_last_error("the size and stride must be positive");
             return RING_ERR_INVALID_ARGUMENT;
         };
         // SAFETY: a non-null handle is live per the contract.
         let handle = unsafe { &*handle };
-        let starting = match &*lock(&handle.shared.slot) {
-            Slot::Connected(media) => media.start_camera(width, height),
-            Slot::Connecting(_) | Slot::Closed { .. } => {
-                set_last_error("the call is not connected");
-                return RING_ERR_MEDIA;
-            }
-        };
-        match runtime().block_on(async { tokio::time::timeout(CAMERA_TIMEOUT, starting).await }) {
-            Ok(Ok(feed)) => {
-                *lock(&handle.shared.camera) = Some(feed);
-                RING_OK
-            }
-            Ok(Err(error)) => {
-                set_last_error(error.to_string());
-                RING_ERR_MEDIA
-            }
-            Err(_) => {
-                set_last_error("turning on the camera took too long");
-                RING_ERR_MEDIA
-            }
-        }
+        // SAFETY: the caller guarantees stride * height readable bytes.
+        let pixels = unsafe { std::slice::from_raw_parts(bgra, stride * height as usize) };
+        push(
+            handle,
+            &CameraFrame {
+                format: PixelFormat::Bgra,
+                width,
+                height,
+                planes: &[(pixels, stride)],
+            },
+        )
     })
+}
+
+fn push(handle: &RingMedia, frame: &CameraFrame<'_>) -> i32 {
+    let Some(feed) = lock(&handle.shared.video).clone() else {
+        return RING_OK;
+    };
+    match feed.push(frame) {
+        Ok(_) => RING_OK,
+        Err(error) => {
+            set_last_error(error.to_string());
+            RING_ERR_INVALID_ARGUMENT
+        }
+    }
 }
 
 /// Sends one NV12 camera frame. Frames pushed while the camera is off are dropped and return 0.
@@ -957,9 +1042,6 @@ pub unsafe extern "C" fn ring_media_camera_push_nv12(
         };
         // SAFETY: a non-null handle is live per the contract.
         let handle = unsafe { &*handle };
-        let Some(feed) = lock(&handle.shared.camera).clone() else {
-            return RING_OK;
-        };
         let rows = height as usize;
         // SAFETY: the caller guarantees both planes hold stride * rows readable bytes.
         let (y, uv) = unsafe {
@@ -968,28 +1050,25 @@ pub unsafe extern "C" fn ring_media_camera_push_nv12(
                 std::slice::from_raw_parts(uv, uv_stride * rows.div_ceil(2)),
             )
         };
-        match feed.push(&CameraFrame {
-            format: PixelFormat::Nv12,
-            width,
-            height,
-            planes: &[(y, y_stride), (uv, uv_stride)],
-        }) {
-            Ok(_) => RING_OK,
-            Err(error) => {
-                set_last_error(error.to_string());
-                RING_ERR_INVALID_ARGUMENT
-            }
-        }
+        push(
+            handle,
+            &CameraFrame {
+                format: PixelFormat::Nv12,
+                width,
+                height,
+                planes: &[(y, y_stride), (uv, uv_stride)],
+            },
+        )
     })
 }
 
-/// Turns this device's camera off for everyone. Blocks briefly; call it off the UI thread.
-/// Does nothing when the camera is off.
+/// Turns this device's camera, or the sharing of its screen, off for everyone. Blocks briefly; call
+/// it off the UI thread. Does nothing when neither is on.
 ///
 /// # Safety
 /// `handle` must be null or a live handle from [`ring_media_connect`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ring_media_camera_stop(handle: *mut RingMedia) -> i32 {
+pub unsafe extern "C" fn ring_media_video_stop(handle: *mut RingMedia) -> i32 {
     guard(RING_ERR_INTERNAL, || {
         if handle.is_null() {
             set_last_error("handle is null");
@@ -997,14 +1076,14 @@ pub unsafe extern "C" fn ring_media_camera_stop(handle: *mut RingMedia) -> i32 {
         }
         // SAFETY: a non-null handle is live per the contract.
         let handle = unsafe { &*handle };
-        if let Some(camera) = lock(&handle.shared.camera).take() {
-            camera.stop();
+        if let Some(video) = lock(&handle.shared.video).take() {
+            video.stop();
         }
         let stopping = match &*lock(&handle.shared.slot) {
-            Slot::Connected(media) => media.stop_camera(),
+            Slot::Connected(media) => media.stop_video(),
             Slot::Connecting(_) | Slot::Closed { .. } => return RING_OK,
         };
-        let _ = runtime().block_on(async { tokio::time::timeout(CAMERA_TIMEOUT, stopping).await });
+        let _ = runtime().block_on(async { tokio::time::timeout(VIDEO_TIMEOUT, stopping).await });
         RING_OK
     })
 }
@@ -1025,8 +1104,8 @@ pub unsafe extern "C" fn ring_media_disconnect(handle: *mut RingMedia) {
         let handle = unsafe { Box::from_raw(handle) };
         handle.sink.silence();
         handle.shared.frames.set(None);
-        if let Some(camera) = lock(&handle.shared.camera).take() {
-            camera.stop();
+        if let Some(video) = lock(&handle.shared.video).take() {
+            video.stop();
         }
         // Dropping the sender lets the event thread finish.
         lock(&handle.shared.events).take();

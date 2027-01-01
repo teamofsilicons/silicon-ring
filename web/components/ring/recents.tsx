@@ -15,6 +15,7 @@ import type { Call } from '@/lib/types';
 import { useDialer } from './dialer';
 import { useMe, useVideoWith } from './hooks';
 import { PersonAvatar, SiliconBadge } from './identity';
+import { JoinButton, useCanJoin } from './join-call';
 import { NotificationsPrompt } from './notifications-prompt';
 import { PageHeader } from './page';
 import { useRing, useRingStore } from './ring-context';
@@ -110,7 +111,8 @@ function CallRow({ call }: { call: Call }) {
   const result = outcome(call, me?.account.uuid);
   const missed = result === 'missed' && call.direction === 'incoming';
   const length = callDuration(call);
-  const meta = [outcomeLabel(result, call.direction), length && result === 'answered' ? duration(length) : null].filter(Boolean).join(' · ');
+  const joinable = useCanJoin(call);
+  const meta = [joinable ? 'Going on now' : outcomeLabel(result, call.direction), length && result === 'answered' ? duration(length) : null].filter(Boolean).join(' · ');
   const name = people.length > 1 ? `${label(person)} +${people.length - 1}` : label(person);
 
   async function redial(kind: 'audio' | 'video') {
@@ -143,14 +145,17 @@ function CallRow({ call }: { call: Call }) {
         <span className={styles.time}>{when(call.created_at)}</span>
       </Link>
       <span className={styles.rowActions}>
-        {videoWith(person) ? (
+        {joinable ? <JoinButton call={call} size="sm" /> : null}
+        {!joinable && videoWith(person) ? (
           <Button variant="ghost" size="sm" aria-label={`Video call ${label(person)}`} loading={calling === 'video'} disabled={Boolean(calling)} onClick={() => void redial('video')}>
             <Video size={16} strokeWidth={1.75} aria-hidden="true" />
           </Button>
         ) : null}
-        <Button variant="ghost" size="sm" aria-label={`Call ${label(person)}`} loading={calling === 'audio'} disabled={Boolean(calling)} onClick={() => void redial('audio')}>
-          <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
-        </Button>
+        {joinable ? null : (
+          <Button variant="ghost" size="sm" aria-label={`Call ${label(person)}`} loading={calling === 'audio'} disabled={Boolean(calling)} onClick={() => void redial('audio')}>
+            <Phone size={16} strokeWidth={1.75} aria-hidden="true" />
+          </Button>
+        )}
       </span>
     </li>
   );

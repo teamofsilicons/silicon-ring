@@ -77,6 +77,19 @@ public sealed partial class CallView : UserControl
 
     private void OnCameraClick(object sender, RoutedEventArgs e) => Services.Calls.ToggleCamera();
 
+    private async void OnShareClick(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is { } window)
+        {
+            await Services.Calls.ToggleSharingAsync(window.Handle);
+        }
+    }
+
+    private void OnStopSharingClick(object sender, RoutedEventArgs e) => Services.Calls.StopSharing();
+
+    /// <summary>The controls move closer together where the window is narrow.</summary>
+    private void OnSizeChanged(object sender, SizeChangedEventArgs e) => ControlRow.Spacing = e.NewSize.Width < 680 ? 10 : 28;
+
     private void OnCameraBarClosed(InfoBar sender, InfoBarClosedEventArgs args)
     {
         if (Call is { } call)
@@ -101,9 +114,9 @@ public sealed partial class CallView : UserControl
 
     private async void OnHangUpClick(object sender, RoutedEventArgs e) => await Services.Calls.HangUpAsync();
 
-    private async void OnAddPersonClick(object sender, RoutedEventArgs e)
+    private async void OnPeopleClick(object sender, RoutedEventArgs e)
     {
-        var target = await DialerDialog.PickAsync(XamlRoot, invite: true);
+        var target = await DialerDialog.PickAsync(XamlRoot, Call);
         if (target is not null)
         {
             await Services.Calls.InviteAsync(target.Id);

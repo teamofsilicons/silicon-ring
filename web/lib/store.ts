@@ -1,5 +1,5 @@
 import { ApiError, api, errorMessage, isUnauthenticated } from './api';
-import { browserDeviceName, callNames, deviceLabel, label, myParticipant } from './format';
+import { browserDeviceName, callNames, canJoin, deviceLabel, label, myParticipant } from './format';
 import { CallMedia, type CameraFeed, type EarlyMicrophone, type MediaStatus } from './media';
 import {
   closeNotifications, pushPermission, pushToken, requestNotifications, showPageNotification, unsubscribePush, type PushState,
@@ -594,7 +594,9 @@ export class RingStore {
       // Voicemail takes sound only.
       else if (call.state === 'voicemail' && media.camera) void this.setCamera(false);
     }
-    if (previous?.state !== call.state || call.state === 'ended') {
+    const meUuid = this.state.me?.account.uuid;
+    // Also when it goes on without me now, or takes me no more: Recents offers Join.
+    if (previous?.state !== call.state || call.state === 'ended' || canJoin(previous, meUuid) !== canJoin(call, meUuid)) {
       this.set(state => ({ revision: { ...state.revision, calls: state.revision.calls + 1 } }));
     }
   }
@@ -885,6 +887,8 @@ export class RingStore {
         : candidate.to.uuid === meUuid && candidate.state === 'ringing'));
       gone = !call || (call.state !== 'ringing' && call.state !== 'active') || invitation?.state !== 'ringing'
         || Date.parse(invitation.expires_at) <= this.serverNow();
+    } else if (action.kind === 'join') {
+      gone = !call || !canJoin(call, this.state.me?.account.uuid);
     } else {
       const mine = call ? myParticipant(call, this.state.me?.account.uuid) : undefined;
       const here = this.state.media?.ringid === action.ringid && this.state.media.status !== 'disconnected';
@@ -974,6 +978,23 @@ export class RingStore {
     }
   }
 
+  /** Comes onto a call that goes on without me. Null when the person chose Not now on the recording notice. */
+  async join(ringid: string): Promise<Call | null> {
+    if (this.state.media) throw new Error('You’re already on a call. Hang up first.');
+    if (!(await this.waitForRecordingNotice({ kind: 'join', ringid }))) return null;
+    if (this.state.media) throw new Error('You’re already on a call. Hang up first.');
+    const result = await api.join(ringid);
+    this.upsertCall(result.call);
+    if (result.media) void this.connectMedia(ringid, result.media, { muted: false, camera: false });
+    return result.call;
+  }
+
+  /** Takes somebody off the call, or stops it ringing for them. */
+  async remove(ringid: string, to: string) {
+    const result = await api.remove(ringid, to);
+    this.upsertCall(result.call);
+  }
+
   async invite(ringid: string, to: string, idempotencyKey: string) {
     const result = await api.invite(ringid, to, idempotencyKey);
     this.upsertCall(result.call);
@@ -1037,7 +1058,20 @@ export class RingStore {
   /** Turns this browser's camera on or off, on any call. A camera that can't start leaves the call as it was. */
   async setCamera(on: boolean) {
     this.updateMedia({ camera: on, cameraError: null });
+    if (on) await this.stopSharing();
     await this.media?.setCamera(on);
+  }
+
+  /** Lets the person choose what to share, and shows it instead of their camera. Run it from a click. */
+  async shareScreen() {
+    const publish = await this.media?.chooseScreen();
+    if (!publish) return;
+    await this.setCamera(false);
+    await publish();
+  }
+
+  async stopSharing() {
+    await this.media?.stopScreen();
   }
 
   dismissCameraError() {

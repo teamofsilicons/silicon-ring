@@ -39,7 +39,7 @@ enum Format {
     static func outcome(of call: Call, me: String?) -> String {
         switch call.state {
         case .ringing: return "Ringing"
-        case .active: return "On call"
+        case .active: return me.flatMap(call.participant(uuid:))?.state == .joined ? "On call" : "Going on now"
         case .voicemail: return "Voicemail"
         case .ended, .unknown: break
         }

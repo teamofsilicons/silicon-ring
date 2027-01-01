@@ -43,7 +43,9 @@ typedef struct RingMedia RingMedia;
  *   {"type":"active_speakers","identities":["…"]}      loudest first, includes the local identity
  *   {"type":"local_level","level":0.0-1.0}               about 10 Hz
  *   {"type":"remote_muted","identity":"…","muted":true}
- *   {"type":"camera","identity":"…","on":true}           a camera went on or off, own included
+ *   {"type":"camera","identity":"…","on":true,"screen":false}
+ *                                                        a camera or a shared screen went on or off,
+ *                                                        own included; "screen": a screen shows
  *
  * Identities match Participant.media_identity in the Ring API. Ignore unknown types.
  * "disconnected" is final for the handle; call ring_media_disconnect to free it.
@@ -51,7 +53,7 @@ typedef struct RingMedia RingMedia;
 typedef void (*ring_media_event_cb)(void *ctx, const char *event_json);
 
 /*
- * Receives one frame of another person's camera: upright, 8-bit B, G, R, A (alpha 255), top row
+ * Receives one frame of another person's camera or screen: upright, 8-bit B, G, R, A (alpha 255), top row
  * first, `stride` bytes a row. Everything is valid only during the call: copy the pixels and
  * return, because newer frames are dropped meanwhile. Frames come on background threads, one at a
  * time. Do not call ring_media_set_frame_callback or ring_media_disconnect from inside it, and do
@@ -122,8 +124,26 @@ int32_t ring_media_camera_push_nv12(RingMedia *media, const uint8_t *y, int32_t 
                                     const uint8_t *uv, int32_t uv_stride,
                                     int32_t width, int32_t height);
 
-/* Turns this device's camera off for everyone. Release the capture device in the app. */
-int32_t ring_media_camera_stop(RingMedia *media);
+/*
+ * Shares this device's screen with everyone, in place of its camera (and the camera takes the place
+ * of a shared screen). width and height are the size of the screen or window now. Needs the
+ * "connected" state and a server that lists screen_share. Blocks as ring_media_camera_start does.
+ */
+int32_t ring_media_screen_start(RingMedia *media, int32_t width, int32_t height);
+
+/*
+ * Sends one picture of the shared screen, at most 15 a second: stride * height bytes of BGRA. Any
+ * size is taken and scaled down to at most 1920 by 1080. While no other comes, the library sends
+ * the last one again about once a second. Pictures pushed while nothing is shared are dropped.
+ */
+int32_t ring_media_screen_push_bgra(RingMedia *media, const uint8_t *bgra, int32_t stride,
+                                    int32_t width, int32_t height);
+
+/*
+ * Turns this device's camera, or the sharing of its screen, off for everyone. Release the capture
+ * in the app.
+ */
+int32_t ring_media_video_stop(RingMedia *media);
 
 /*
  * Leaves the room, releases the audio devices and frees the handle. Blocks for up to about

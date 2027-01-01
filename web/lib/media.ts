@@ -1,7 +1,7 @@
 import {
   type AudioCaptureOptions, ConnectionState, createLocalAudioTrack, createLocalVideoTrack, DisconnectReason, type LocalAudioTrack,
-  type LocalVideoTrack, type Participant, type RemoteTrack, Room, RoomEvent, Track, type TrackPublication, type VideoCaptureOptions,
-  VideoPresets,
+  type LocalTrack, type LocalVideoTrack, type Participant, type RemoteTrack, Room, RoomEvent, type ScreenShareCaptureOptions, ScreenSharePresets, Track, type TrackPublication,
+  type VideoCaptureOptions, VideoPresets,
 } from 'livekit-client';
 import { Preroll } from './preroll';
 import type { MediaGrant } from './types';
@@ -69,6 +69,20 @@ function cameraMessage(error: unknown) {
   return 'Your camera could not be started.';
 }
 
+/** Why a screen can't be shared; null when the person only chose nothing to share. */
+function screenMessage(error: unknown) {
+  const name = error instanceof DOMException ? error.name : '';
+  // The same error for both, and only its text says which: this computer doesn't let the browser record the screen.
+  if (name === 'NotAllowedError' && /system/i.test((error as DOMException).message)) {
+    return 'This computer doesn’t let your browser record the screen. Allow it in the system’s privacy settings, then open the browser again.';
+  }
+  if (name === 'NotAllowedError' || name === 'AbortError') return null;
+  return 'Your screen could not be shared.';
+}
+
+/** Phones' browsers can't share a screen. */
+export const canShareScreen = () => typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia);
+
 /** Phones and tablets: they have a front and a back camera, and stop the camera of a page that is put away. */
 export function isHandheld() {
   const agent = navigator.userAgent;
@@ -86,9 +100,15 @@ const CAPTURE: AudioCaptureOptions = {
 // At most 1280×720 at 30 frames a second. A phone held upright sends it upright.
 const CAMERA: VideoCaptureOptions = { resolution: VideoPresets.h720.resolution, facingMode: 'user' };
 
+// Sharp text matters more than smooth movement. Never the screen's sound, which the server refuses. This tab is left out
+// of the choice: it would show itself in itself.
+const SCREEN: ScreenShareCaptureOptions = {
+  audio: false, contentHint: 'detail', resolution: ScreenSharePresets.h1080fps15.resolution, selfBrowserSurface: 'exclude', surfaceSwitching: 'include',
+};
+
 /**
  * The LiveKit side of one call on this browser: join with the server's media grant, publish exactly one microphone
- * track and at most one camera track, play every remote audio track, and report who is speaking and whose camera is on
+ * track and at most one picture (the camera or the screen), play every remote audio track, and report who is speaking and whose camera is on
  * by LiveKit identity (matched to participants' media_identity by the caller).
  */
 export class CallMedia {
@@ -483,6 +503,45 @@ export class CallMedia {
       await this.setCamera(false);
       this.handlers.onCameraError(cameraMessage(error));
     }
+  }
+
+  /**
+   * Lets the person choose a screen, a window or a tab, and returns what publishes it; null when they chose none. Must run
+   * inside a user gesture. The camera has to be off before it is published: a person shows one picture. It ends with
+   * `stopScreen`, or from the browser's own bar, after which LiveKit takes the track back.
+   */
+  async chooseScreen(): Promise<(() => Promise<void>) | null> {
+    const room = this.room;
+    if (room?.state !== ConnectionState.Connected) return null;
+    let track: LocalTrack | undefined;
+    try {
+      [track] = await room.localParticipant.createScreenTracks(SCREEN);
+    } catch (error) {
+      const message = screenMessage(error);
+      if (message) throw new Error(message);
+    }
+    if (!track) return null;
+    return async () => {
+      // The call was left, or the sharing stopped again, while the choice was open.
+      if (this.room !== room || track.mediaStreamTrack.readyState === 'ended') {
+        track.stop();
+        return;
+      }
+      try {
+        await room.localParticipant.publishTrack(track, {
+          source: Track.Source.ScreenShare, screenShareEncoding: ScreenSharePresets.h1080fps15.encoding,
+          // The smaller copy, for small tiles and for silicons, stays large enough to read.
+          screenShareSimulcastLayers: [ScreenSharePresets.h720fps15],
+        });
+      } catch {
+        track.stop();
+        if (this.room === room) throw new Error('Your screen could not be shared.');
+      }
+    };
+  }
+
+  async stopScreen() {
+    await this.room?.localParticipant.setScreenShareEnabled(false);
   }
 
   /** What someone shows: their screen while they share one, else their camera. */

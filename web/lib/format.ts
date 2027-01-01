@@ -105,6 +105,23 @@ export function myParticipant(call: Call, meUuid: string | undefined) {
   return call.participants.find(participant => participant.account.uuid === meUuid);
 }
 
+/** Whether I can come onto a call that goes on without me: I missed it, declined it or left. */
+export function canJoin(call: Call, meUuid: string | undefined) {
+  if (call.state !== 'ringing' && call.state !== 'active') return false;
+  const mine = myParticipant(call, meUuid);
+  return mine?.state !== 'joined' && !mine?.removed && myInvitation(call, meUuid)?.state !== 'cancelled';
+}
+
+/** Whether I can take someone off the call: whoever placed it anyone, the others only those they invited. */
+export function canRemove(call: Call, meUuid: string | undefined, uuid: string) {
+  if (uuid === meUuid || myParticipant(call, meUuid)?.state !== 'joined') return false;
+  if (call.created_by.uuid === meUuid) return true;
+  const there = call.participants.find(participant => participant.account.uuid === uuid && participant.state === 'joined');
+  if (there) return there.invited_by?.uuid === meUuid;
+  const rings = call.invitations.filter(invitation => invitation.to.uuid === uuid && invitation.state === 'ringing');
+  return rings.length > 0 && rings.every(invitation => invitation.from.uuid === meUuid);
+}
+
 export type Outcome = 'answered' | 'missed' | 'declined' | 'cancelled' | 'busy' | 'voicemail' | 'failed' | 'live' | 'ringing';
 
 /** What the call meant for the viewer, for the call log. */

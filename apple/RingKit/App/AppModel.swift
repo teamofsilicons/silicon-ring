@@ -119,6 +119,10 @@ final class AppModel {
     @ObservationIgnored var permissionsAfterNotice = false
     /// The system is asking for the camera.
     @ObservationIgnored var askingForCamera = false
+    /// The person is choosing a screen to share, or it is going out.
+    @ObservationIgnored var choosingScreen = false
+    /// The call this device is coming onto (`joinCall`).
+    var joiningCall: String?
     /// The call a link just opened: an offer of it that arrives now is taken without asking.
     @ObservationIgnored var linkedCall: String?
 
@@ -155,6 +159,10 @@ final class AppModel {
             self?.videoChanged()
         }
         media.onCameraFailed = { [weak self] in self?.cameraFailed() }
+        media.onSharing = { [weak self] sharing in
+            self?.activeCall?.isSharing = sharing
+            self?.videoChanged()
+        }
     }
 
     var api: APIClient {

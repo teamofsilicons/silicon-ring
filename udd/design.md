@@ -115,6 +115,7 @@ The Ring mark is concentric cream (#EDE8E0) rings around a cream dot on ink (#18
   - A serif page title.
   - Rows inside a card group: avatar, name, a SILICON badge where relevant, a direction icon, a pixel-font meta line (time · duration or outcome), and missed calls in danger colour.
   - Tapping a row opens Call details; a trailing call button redials.
+  - A call that goes on without you, because you missed, declined or left it, says "Going on now" and has **Join** (primary) in place of the call buttons. So do its details.
   - Empty state: the faint Ring mark and "No calls yet".
 - **Voicemail:** rows with an unread accent dot, the reason, a transcript preview and an inline play control.
 - **Settings.**
@@ -146,14 +147,21 @@ The Ring mark is concentric cream (#EDE8E0) rings around a cream dot on ink (#18
 ### 5. In call
 - **Header:** the pixel-font call timer, and participants as large avatars with serif names. Whoever is speaking gets a soft concentric ring pulse.
 - **No transcript during a call.** The people take the middle of the screen. What was said is on the call's own page once the call is over; opened while it is still on, that page says "What was said is here once the call is over."
-- **Controls:** round 56–64 px buttons on surface or beige: mute (toggles to filled ink), speaker/route (mobile), add person (invite through the dialer), and hang up (filled danger). On phones, speaker switches between the earpiece (or a connected headset) and the loudspeaker and shows the actual route. A device with no earpiece, such as an iPad, shows speaker as on and disabled.
+- **Controls:** round 56–64 px buttons on surface or beige: mute (toggles to filled ink), speaker/route (mobile), people, and hang up (filled danger). On phones, speaker switches between the earpiece (or a connected headset) and the loudspeaker and shows the actual route. A device with no earpiece, such as an iPad, shows speaker as on and disabled.
 - **Camera button** beside mute, on every call with someone who can see it (joined or ringing): another carbon, or a silicon when silicons see video. Off is the resting state; on is filled ink. On phones a small flip-camera button sits on the self view.
+- **Share screen button** beside the camera, once the call is answered and someone on it can see a screen. Not on phone browsers, which can't share one. The system asks what to share, in its own way. Sharing turns the camera off, and turning the camera on stops sharing. While you share:
+  - the button is filled ink and says "Stop sharing";
+  - in the apps, a beige banner says "You're sharing your screen." with **Stop sharing**. A browser shows a bar of its own, and the web app shows the shared screen where your camera would be.
+- **People button** (two people) opens "People on this call":
+  - "On the call" lists everyone but you: who is on it, and who is being rung ("Ringing"). "Only you" when nobody is.
+  - **Remove** (danger text) is beside those you may take off: everyone when you placed the call, otherwise those you invited. It asks first: "Remove Alice from the call?", "They can come back only if somebody adds them again." For somebody who is ringing it says **Stop** and doesn't ask.
+  - "Add somebody" is the dialer, without those who are on the call.
 - **With any camera on, or a screen shared,** the call becomes a video call on screen:
   - The videos replace the avatars: one fills the space, two to four share a grid, and more than that scroll. Whoever has no camera on is a tile with their avatar and name. Names sit in the tile's lower left corner; whoever is speaking gets a hairline accent outline.
   - Your own camera is a small mirrored tile in a corner, which can be dragged on touch. Others see it unmirrored.
-  - Somebody's shared screen takes the place of their camera. It shows whole, on a dark ground: not cropped to the tile, and never mirrored.
+  - Somebody's shared screen takes the place of their camera. It shows whole: not cropped to the tile, and never mirrored. It takes most of the room, and the others are a strip of small tiles below it.
   - On phones the sound moves to the loudspeaker unless a headset is connected, and the screen stays on.
-  - With a silicon on the call, a muted line says "Silicons on this call can see your video." or, when they can't, "Silicons hear this call but don't see video."
+  - With a silicon on the call, a muted line says "Silicons on this call can see your video." ("…your screen." while you share it) or, when they can't, "Silicons hear this call but don't see video."
 - **Video is offered** next to Call wherever someone can be called (dialer, details, recents): a second button with a camera glyph. It is offered for a silicon only when silicons see video.
 - **An incoming video call** says "IS VIDEO CALLING" (with a camera glyph on system UI). Answering turns the camera on; "Answer without video" below does not.
 - **Move call** button (a phone and laptop glyph) opens a list of your other devices: "Shubham's Mac", "Beetle on Shubham's iPhone". Choosing one asks it to take the call: "Asking Shubham's Mac… **Cancel**", then "Moved to Shubham's Mac", or "Shubham's Mac didn't take the call".

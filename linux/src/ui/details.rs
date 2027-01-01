@@ -233,9 +233,14 @@ pub fn present(call: &Call) {
         avatars.append(&column);
     }
     content.append(&avatars);
+    let join = app.can_join(call);
     let summary = widgets::pixel(&format!(
         "{} · {}",
-        widgets::outcome(call, &me),
+        if join {
+            widgets::GOING_ON.to_string()
+        } else {
+            widgets::outcome(call, &me)
+        },
         widgets::format_full(&call.created_at)
     ));
     summary.add_css_class(if widgets::is_missed(call, &me) {
@@ -341,7 +346,11 @@ pub fn present(call: &Call) {
     content.append(&loading);
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    if let Some(first) = people.first().cloned() {
+    if join {
+        let join = widgets::join_button(call, &me);
+        join.connect_clicked(close_dialog);
+        actions.append(&join);
+    } else if let Some(first) = people.first().cloned() {
         if let Some(video) = widgets::video_button(&first) {
             let to = first.id.clone();
             video.connect_clicked(move |button| {

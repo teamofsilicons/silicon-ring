@@ -140,7 +140,7 @@ public sealed partial class ShellView : UserControl
 
     private async void OnNewCallClick(object sender, RoutedEventArgs e)
     {
-        var target = await DialerDialog.PickAsync(XamlRoot, invite: false);
+        var target = await DialerDialog.PickAsync(XamlRoot);
         if (target is not null)
         {
             await Services.Calls.StartCallAsync(target.Id, target.Video);

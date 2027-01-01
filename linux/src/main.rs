@@ -11,6 +11,7 @@ mod fonts;
 mod frames;
 mod notify;
 mod runtime;
+mod screen;
 mod secret;
 mod sound;
 mod style;
@@ -82,7 +83,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(0),
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
-        "List the GStreamer plugins Ring uses for sounds and the camera, then exit",
+        "List the GStreamer plugins Ring uses for sounds, the camera and the screen, then exit",
         None,
     );
     gtk_app.add_main_option(
@@ -235,6 +236,7 @@ fn print_media_plugins() -> glib::ExitCode {
         ("Sounds", sound::FEATURES),
         ("Recordings", sound::OPUS),
         ("Camera", camera::FEATURES),
+        ("Screen sharing", screen::FEATURES),
     ] {
         println!("{title}:");
         for name in features {

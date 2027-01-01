@@ -33,6 +33,7 @@ import io.livekit.android.events.DisconnectReason
 import io.livekit.android.renderer.TextureViewRenderer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -84,6 +85,9 @@ class CallController(
 
     /** This device's camera is running in a call. */
     val cameraInUse: Boolean get() = runtimes.values.any { it.cameraRunning }
+
+    /** This device's screen is going out in a call, or about to. */
+    val screenInUse: Boolean get() = runtimes.values.any { it.sharing != Sharing.Off }
 
     // Invitations answered or declined here and calls left here. Late events and reconnects must
     // not ring or rejoin them again.
@@ -685,6 +689,47 @@ class CallController(
         publish()
     }
 
+    /**
+     * Shares this device's screen in place of the camera, as the system's [consent] allows. A person
+     * shows one picture at a time; turning the camera on ends the sharing.
+     */
+    fun shareScreen(ringid: String, consent: Intent) {
+        val rt = runtimes[ringid] ?: return
+        val media = rt.media
+        // The call ended, or everybody who could see it left, while the person chose.
+        if (!rt.canShare || rt.sharing != Sharing.Off || media == null) return
+        rt.cameraOn = false
+        rt.shareFailed = false
+        rt.startingToShare = true
+        publish()
+        // Android gives an app the screen only while its service says that it captures it.
+        CallService.refresh(context)
+        scope.launch {
+            val ok = media.share(consent)
+            rt.startingToShare = false
+            if (!ok && rt.phase != CallPhase.Ended) return@launch shareFailed(ringid)
+            publish()
+        }
+    }
+
+    fun stopSharing(ringid: String) {
+        val media = runtimes[ringid]?.media ?: return
+        scope.launch { media.stopSharing() }
+    }
+
+    /** The screen could not be shared; the call goes on and its screen says so for a while. */
+    fun shareFailed(ringid: String) {
+        val rt = runtimes[ringid] ?: return
+        rt.shareFailed = true
+        publish()
+        CallService.refresh(context)
+        scope.launch {
+            delay(TROUBLE_MS)
+            rt.shareFailed = false
+            publish()
+        }
+    }
+
     fun flipCamera(ringid: String) {
         runtimes[ringid]?.media?.flipCamera()
     }
@@ -722,7 +767,7 @@ class CallController(
      */
     private fun routeForVideo(rt: Runtime) {
         if (!rt.joinedHere || rt.routeChosen || rt.speakerTriedIn == rt.phase) return
-        if (!rt.cameraOn && rt.media?.cameras?.value.isNullOrEmpty()) return
+        if (!rt.cameraOn && rt.sharing == Sharing.Off && rt.media?.cameras?.value.isNullOrEmpty()) return
         if (rt.route?.type != CallEndpointCompat.TYPE_EARPIECE) return
         val routes = rt.routes
         if (routes.any { it.type == CallEndpointCompat.TYPE_BLUETOOTH || it.type == CallEndpointCompat.TYPE_WIRED_HEADSET }) return
@@ -787,6 +832,57 @@ class CallController(
         } catch (e: ApiException) {
             if (e.code == "account_not_found") "No one uses that id." else e.userMessage
         }
+    }
+
+    /** Takes [who] off the call, or stops it ringing for them. Returns an error message or null. */
+    suspend fun remove(ringid: String, who: Account): String? {
+        val rt = runtimes[ringid] ?: return "The call has ended."
+        return try {
+            val call = api.remove(ringid, who.uuid).call
+            rt.call = call
+            repo.upsertCall(call)
+            publish()
+            null
+        } catch (e: ApiException) {
+            e.userMessage
+        }
+    }
+
+    /**
+     * Whether [call] goes on without this person and they can come onto it: they missed it, declined
+     * it or left. While it still rings here, answering is how to.
+     */
+    fun canJoin(call: Call): Boolean {
+        val me = me ?: return false
+        return repo.meta.value?.has(ServerFeature.JOIN) == true && call.canJoin(me) && !isHere(call.ringid)
+    }
+
+    /**
+     * Comes onto a call that goes on without this person. Returns an error message or null. It
+     * carries on when whoever asked goes away: the Join button does as soon as the server says that
+     * this person is on the call, which can be before its answer to this.
+     */
+    suspend fun join(ringid: String): String? = scope.async { joinNow(ringid) }.await()
+
+    private suspend fun joinNow(ringid: String): String? {
+        if (runtimes[ringid]?.joinedHere == true) return null
+        if (runtimes.values.any { it.joinedHere }) return "You're already on a call. Hang up first."
+        // Reconciling meanwhile would find the call on this device already, and rejoin it.
+        rejoinsInFlight += ringid
+        val result = try {
+            api.join(ringid)
+        } catch (e: ApiException) {
+            // Over by now, or not for this person any more: the list should say so too.
+            scope.launch { runCatching { api.call(ringid) }.onSuccess { repo.upsertCall(it) } }
+            return e.userMessage
+        } finally {
+            rejoinsInFlight -= ringid
+        }
+        // Left before, perhaps: from now on a restart picks it up again.
+        leftCalls -= ringid
+        repo.upsertCall(result.call)
+        startJoined(result.call, result.media, handoff = null)
+        return null
     }
 
     /**
@@ -930,7 +1026,7 @@ class CallController(
         }
     }
 
-    /** Joins a call this person is on already; [handoff] is how it was on the device it came from. */
+    /** Connects this device to a call this person is on by now; [handoff] is how it was on the device it came from. */
     private fun startJoined(call: Call, grant: MediaGrant?, handoff: HandedOff?) {
         val me = me ?: return
         if (runtimes[call.ringid]?.joinedHere == true) return
@@ -1109,8 +1205,10 @@ class CallController(
             runtimes[call.ringid]?.joinedHere != true
         val rest = _elsewhere.value.filterNot { it.ringid == call.ringid }
         _elsewhere.value = if (elsewhere) rest + call else rest
-        // A recording notice waiting to move this call here goes with it (it ended or moved).
+        // A recording notice waiting to move this call here goes with it (it ended or moved), and so
+        // does one waiting to join it.
         if (!elsewhere) recordingNotice.dropIf { it is RecordingNotice.Action.SwitchHere && it.ringid == call.ringid }
+        if (!canJoin(call)) recordingNotice.dropIf { it is RecordingNotice.Action.Join && it.ringid == call.ringid }
     }
 
     private fun isMineHere(call: Call): Boolean {
@@ -1175,6 +1273,8 @@ class CallController(
         runtimes.values.toList().forEach {
             syncCamera(it)
             routeForVideo(it)
+            // Everybody who could see the screen has left.
+            if (it.sharing == Sharing.On && !it.canUseCamera) stopSharing(it.ringid)
         }
         val snapshots = runtimes.values.map { it.snapshot() }
         _calls.value = snapshots
@@ -1241,6 +1341,9 @@ class CallController(
         var cameraOn = false
         var cameraRunning = false
         var cameraTrouble: CameraTrouble? = null
+        /** The person chose what to share and it is on its way. */
+        var startingToShare = false
+        var shareFailed = false
         /** The person chose where the sound plays on this call. */
         var routeChosen = false
         /** The phase [routeForVideo] last asked for the loudspeaker in. */
@@ -1267,7 +1370,19 @@ class CallController(
         /** A phase a camera can be on in: voicemail takes sound only. */
         val takesVideo: Boolean get() = joinedHere && phase != CallPhase.Voicemail
 
-        /** Silicons on the call see this device's camera. */
+        val sharing: Sharing
+            get() = when {
+                phase == CallPhase.Ended -> Sharing.Off
+                media?.sharing?.value == true -> Sharing.On
+                startingToShare -> Sharing.Starting
+                else -> Sharing.Off
+            }
+
+        val canShare: Boolean
+            get() = phase == CallPhase.Active && !micHeld && media?.status?.value == CallMedia.Status.Connected &&
+                repo.meta.value?.has(ServerFeature.SCREEN_SHARE) == true && canUseCamera
+
+        /** Silicons on the call see this device's camera or screen. */
         var siliconsSee = false
 
         /** Someone who can see it is on the call or ringing, and the server carries video. */
@@ -1336,6 +1451,13 @@ class CallController(
             jobs += scope.launch { media.speakers.collect { publish() } }
             jobs += scope.launch { media.cameras.collect { publish() } }
             jobs += scope.launch { media.ownCamera.collect { publish() } }
+            jobs += scope.launch {
+                media.sharing.collect {
+                    publish()
+                    // From the background the service keeps its type until Ring is in front again.
+                    if (isAppInFront()) CallService.refresh(context)
+                }
+            }
             // Routes the call switches itself when Telecom does not hold it.
             jobs += scope.launch { media.routes.collect { publish() } }
             jobs += scope.launch { media.route.collect { publish() } }
@@ -1385,6 +1507,9 @@ class CallController(
                 canUseCamera = canUseCamera,
                 asksForCamera = cameraOn && takesVideo && !micHeld && !cameraGranted(),
                 cameraTrouble = cameraTrouble,
+                canShare = canShare,
+                sharing = sharing,
+                shareFailed = shareFailed,
                 selfCamera = media?.ownCamera?.value,
                 // Without this person's own other device, which stays in the room for a moment
                 // after the call moved here.

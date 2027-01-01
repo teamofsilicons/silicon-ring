@@ -66,7 +66,7 @@ struct DemoFixtures: Sendable {
             webURL: Endpoints.ringPages.absoluteString,
             redirectURIs: RedirectURIs(native: AppInfo.nativeRedirectURI, loopback: "http://127.0.0.1/auth/callback"),
             limits: .standard, ringingSeconds: 60, voicemailMaxSeconds: 120, voices: voices, defaultVoice: "gleam",
-            webpushPublicKey: nil, features: ["video", "handoff", "silicon_video"])
+            webpushPublicKey: nil, features: ["video", "handoff", "silicon_video", "remove", "join", "screen_share"])
         settings = Settings(
             voice: "gleam",
             representative: RepresentativeSettings(defaultContext: "", contextMode: .append, contextRequired: false),

@@ -29,6 +29,9 @@ data class AudioRoute(val endpoint: CallEndpointCompat) {
 /** Why the camera did not come on when it was asked for. */
 enum class CameraTrouble { Denied, Failed }
 
+/** This device's screen on a call. */
+enum class Sharing { Off, Starting, On }
+
 /** The person asked another of their devices to take the call. */
 sealed interface CallMove {
     /** [device] was asked and has not answered yet. */
@@ -93,13 +96,18 @@ data class CallUi(
     /** The camera is wanted and Ring has yet to ask for access to it. */
     val asksForCamera: Boolean = false,
     val cameraTrouble: CameraTrouble? = null,
+    /** The screen can be shared in place of the camera: this server takes it and someone can see it. */
+    val canShare: Boolean = false,
+    val sharing: Sharing = Sharing.Off,
+    /** The screen could not be shared just now. */
+    val shareFailed: Boolean = false,
     /** This device's own camera, while it is running. */
     val selfCamera: OwnCamera? = null,
     /** Who else has a camera on or shares a screen, by account uuid; the track is null until its video arrives. */
     val cameras: Map<String, Shown> = emptyMap(),
     /** A silicon is on the call: it hears it and does not see it. */
     val siliconListens: Boolean = false,
-    /** ...and can see this device's camera. */
+    /** ...and can see this device's camera or screen. */
     val siliconsSee: Boolean = false,
     /** The call can be offered to another of this person's devices. */
     val canMove: Boolean = false,

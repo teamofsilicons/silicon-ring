@@ -28,7 +28,10 @@ use crate::camera::Camera;
 use crate::config::{Appearance, Config, RECORDING_NOTICE_VERSION};
 use crate::frames::Frames;
 use crate::notify::{Note, NoteKind, Notifier};
+use crate::screen::Screen;
 use crate::sound::{Cue, Sounds};
+use crate::ui::call::Features;
+use crate::ui::dialer;
 use crate::ui::incoming::{IncomingWindow, calling_title};
 use crate::ui::recording::{self, NoticeDialog};
 use crate::ui::widgets;
@@ -51,6 +54,8 @@ struct ActiveCall {
     muted: bool,
     /// The person wants their camera on. It is on once the call has it (`video`).
     camera: bool,
+    /// The person shares their screen, in place of their camera.
+    sharing: bool,
     /// The call connected before this device agreed to the recording notice (answered from a
     /// notification, or rejoined after a restart): its microphone and camera stay off until
     /// they agree.
@@ -93,6 +98,8 @@ enum NoticeAction {
     Place(String, bool),
     /// Answering this invitation from the incoming window, with the camera on or not.
     Answer(String, bool),
+    /// Coming onto this call (ringid), which goes on without this person.
+    Join(String),
     /// Moving this call (ringid) here from another device.
     SwitchHere(String),
     /// The call this device carries, which connected before it agreed and goes on with the
@@ -116,6 +123,7 @@ impl NoticeAction {
             NoticeAction::Welcome => "Asks again before your first call",
             NoticeAction::Place(..) => "Doesn\u{2019}t place the call",
             NoticeAction::Answer(..) => "Doesn\u{2019}t answer the call",
+            NoticeAction::Join(_) => "Doesn\u{2019}t join the call",
             NoticeAction::SwitchHere(_) => "Leaves the call on your other device",
             NoticeAction::Answered if live => "Ends the call",
             NoticeAction::Answered => "Closes the notice",
@@ -150,10 +158,17 @@ pub struct Inner {
     media_generation: Cell<u64>,
     /// This computer's camera while it is on.
     camera: RefCell<Option<Camera>>,
-    /// The media connection (its generation) the camera is published in.
-    camera_in: Cell<Option<u64>>,
-    /// The camera is being turned on or off; what is wanted then is looked at again after.
-    camera_busy: Cell<bool>,
+    /// This computer's screen while it is shared.
+    screen: RefCell<Option<Screen>>,
+    /// The person is being asked what to share.
+    choosing_screen: Cell<bool>,
+    /// Ring is joining a call; a second press waits for it.
+    joining: Cell<bool>,
+    /// The camera or screen the call has, and over which media connection.
+    sent: Cell<Option<video::Sent>>,
+    /// The camera or screen is being turned on or off; what is wanted then is looked at again
+    /// after.
+    video_busy: Cell<bool>,
     /// Pictures on their way to the call screen, from everyone's cameras.
     frames: Arc<Frames>,
     /// Keeps the screen on while video shows.
@@ -165,8 +180,8 @@ pub struct Inner {
     offer_ids: Cell<u64>,
     /// A `com.teamofsilicons.ring:/call/…` link that waits for Ring to be connected.
     link: RefCell<Option<String>>,
-    /// The history was last drawn for a server with video.
-    video_offered: Cell<bool>,
+    /// The history was last drawn for a server with video, and with joining.
+    rows_for: Cell<(bool, bool)>,
     incoming: RefCell<HashMap<String, IncomingWindow>>,
     /// Invitations already answered, declined or put away on this device, so reconnecting does
     /// not ring them again.
@@ -261,15 +276,18 @@ impl App {
             standby_asked: RefCell::new(HashSet::new()),
             media_generation: Cell::new(0),
             camera: RefCell::new(None),
-            camera_in: Cell::new(None),
-            camera_busy: Cell::new(false),
+            screen: RefCell::new(None),
+            choosing_screen: Cell::new(false),
+            joining: Cell::new(false),
+            sent: Cell::new(None),
+            video_busy: Cell::new(false),
             frames,
             awake: Cell::new(None),
             offered_here: RefCell::new(None),
             offered_away: RefCell::new(None),
             offer_ids: Cell::new(0),
             link: RefCell::new(None),
-            video_offered: Cell::new(false),
+            rows_for: Cell::new((false, false)),
             incoming: RefCell::new(HashMap::new()),
             handled: RefCell::new(HashSet::new()),
             live: RefCell::new(HashMap::new()),
@@ -532,12 +550,15 @@ impl App {
             if let Ok(meta) = runtime::run(async move { client.meta().await }).await {
                 app.window().home.settings.set_voices(&meta.voices);
                 app.0.meta.replace(Some(meta));
-                let had_video = app.0.video_offered.replace(app.has_video());
-                app.window()
-                    .call
-                    .set_features(app.has_video(), app.server_has(features::HANDOFF));
-                if had_video != app.has_video() {
-                    // The rows have, or lose, their Video call button.
+                let offers = (app.has_video(), app.server_has(features::JOIN));
+                let before = app.0.rows_for.replace(offers);
+                app.window().call.set_features(Features {
+                    video: app.has_video(),
+                    screen_share: app.server_has(features::SCREEN_SHARE),
+                    handoff: app.server_has(features::HANDOFF),
+                });
+                if before != offers {
+                    // The rows have, or lose, their Video call and Join buttons.
                     app.refresh_recents();
                 }
             }
@@ -761,6 +782,19 @@ impl App {
                     id: "background".into(),
                     title: "Ring is still listening for calls".into(),
                     body: "Turn this off in Settings under \u{201c}Keep running in the background\u{201d}.".into(),
+                    kind: NoteKind::Info,
+                    target: String::new(),
+                },
+            );
+        }
+        if keep && self.sharing() {
+            // Not every desktop shows by itself that a screen is shared.
+            self.0.notifier.show(
+                &self.0.gtk,
+                Note {
+                    id: "sharing".into(),
+                    title: "Your screen is still shared".into(),
+                    body: "Open Ring to stop sharing it or to hang up.".into(),
                     kind: NoteKind::Info,
                     target: String::new(),
                 },
@@ -1521,6 +1555,7 @@ impl App {
             identity: media.as_ref().map(|m| m.identity.clone()),
             muted: start.muted,
             camera: start.camera && call.state != CallState::Voicemail,
+            sharing: false,
             held,
             rejoining: false,
             rejoins: 0,
@@ -1535,6 +1570,7 @@ impl App {
             .load(&call, &me, media.as_ref().map(|m| m.identity.as_str()));
         self.apply_microphone();
         window.show(Page::Call);
+        window.home.recents.update(&call, &me);
         window.home.set_call_elsewhere(None);
         window.home.set_return_to_call(Some(&call), &me);
         self.present();
@@ -1574,6 +1610,9 @@ impl App {
                 .live
                 .borrow_mut()
                 .insert(call.ringid.clone(), call.clone());
+            if !self.window().home.recents.update(&call, &me) {
+                self.schedule_recents_refresh();
+            }
         }
 
         // Ringing windows follow the invitation and the roster.
@@ -1622,6 +1661,7 @@ impl App {
                     .any(|p| p.account.uuid == me && p.state == ParticipantState::Joined);
             if still_here {
                 self.window().call.update(&call);
+                dialer::call_changed(Some(&call));
                 self.window().home.set_return_to_call(Some(&call), &me);
                 self.sync_call_sounds(Some(previous), &call);
                 if call.state == CallState::Voicemail {
@@ -1715,7 +1755,7 @@ impl App {
         };
         self.0.sounds.stop_ringback();
         self.drop_media();
-        self.sync_camera();
+        self.sync_video();
         self.drop_offers_of(&active.call.ringid);
         if audible {
             self.0.sounds.play(Cue::Ended);
@@ -1733,6 +1773,7 @@ impl App {
                 notice.action.not_now_tip(false),
             );
         }
+        dialer::call_changed(None);
         let window = self.window();
         window.home.set_return_to_call(None, "");
         let final_call = call.unwrap_or(active.call);
@@ -1760,6 +1801,78 @@ impl App {
                     app.call_changed(invited.call);
                 }
                 Err(err) => app.error(&err),
+            }
+        });
+    }
+
+    /// The server lets people be taken off a call.
+    pub fn removes_people(&self) -> bool {
+        self.server_has(features::REMOVE)
+    }
+
+    /// Takes somebody off this call, or stops it ringing for them.
+    pub async fn remove(&self, uuid: String) -> Result<(), ring_core::Error> {
+        let Some(ringid) = self.active_ringid() else {
+            return Ok(());
+        };
+        let client = self.client();
+        let call = runtime::run(async move { client.remove(&ringid, &uuid).await }).await?;
+        self.call_changed(call);
+        Ok(())
+    }
+
+    /// `call` goes on without this person, who can come onto it.
+    pub fn can_join(&self, call: &Call) -> bool {
+        self.server_has(features::JOIN)
+            && self.active_ringid().as_deref() != Some(call.ringid.as_str())
+            && call.can_join(&self.my_uuid())
+    }
+
+    fn can_join_still(&self, ringid: &str) -> bool {
+        let call = self.0.live.borrow().get(ringid).cloned();
+        call.is_some_and(|call| self.can_join(&call))
+    }
+
+    /// Comes onto a call that goes on without this person: they missed it, declined it or left.
+    pub fn join(&self, call: &Call) {
+        let ringid = call.ringid.clone();
+        // A call from the history may be one no event has told about yet.
+        self.0
+            .live
+            .borrow_mut()
+            .entry(ringid.clone())
+            .or_insert_with(|| call.clone());
+        self.join_call(ringid);
+    }
+
+    fn join_call(&self, ringid: String) {
+        if self.has_active_call() {
+            self.toast("You\u{2019}re already on a call. Hang up first.");
+            return;
+        }
+        if self.hold_for_recording_notice(NoticeAction::Join(ringid.clone()))
+            || self.0.joining.replace(true)
+        {
+            return;
+        }
+        let client = self.client();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let id = ringid.clone();
+            let joined = runtime::run(async move { client.join(&id).await }).await;
+            app.0.joining.set(false);
+            match joined {
+                Ok(joined) => {
+                    // It may still ring here.
+                    app.close_incoming_for_call(&ringid);
+                    app.begin_call(joined.call, joined.media, Start::default());
+                }
+                Err(err) => {
+                    app.error(&err);
+                    // Over by now, perhaps: the list shows how it ended.
+                    app.0.live.borrow_mut().remove(&ringid);
+                    app.refresh_recents();
+                }
             }
         });
     }
@@ -1975,7 +2088,7 @@ impl App {
                     app.window().call.set_media_state(&MediaState::Connected);
                     // The room says again whose cameras are on, and has to get this one.
                     app.window().call.forget_remote_cameras();
-                    app.sync_camera();
+                    app.sync_video();
                     while let Some(event) = events.recv().await {
                         if app.0.media_generation.get() != generation {
                             break;
@@ -2129,7 +2242,7 @@ impl App {
     }
 
     fn drop_media_only(&self) {
-        self.0.camera_in.set(None);
+        self.0.sent.set(None);
         if let Some(media) = self.0.media.take() {
             runtime::spawn(async move { media.disconnect().await });
         }
@@ -2181,7 +2294,7 @@ impl App {
         let view = self.window().call;
         view.set_held(held);
         view.set_muted(off);
-        self.sync_camera();
+        self.sync_video();
     }
 
     /// Chooses the microphone (`None` follows the system default) and switches a live call to it.
@@ -2345,6 +2458,11 @@ impl App {
                     self.accept(&invitation_id, camera);
                 }
             }
+            NoticeAction::Join(ringid) => {
+                if self.can_join_still(&ringid) {
+                    self.join_call(ringid);
+                }
+            }
             NoticeAction::SwitchHere(ringid) => {
                 if self.can_switch_here(&ringid) {
                     self.switch_here(ringid);
@@ -2371,15 +2489,16 @@ impl App {
         }
     }
 
-    /// A notice waiting to answer a ring, or to move a call here, goes away with that ring or
-    /// call: the caller hung up, another device answered, it stopped ringing, or the call ended
-    /// or moved.
+    /// A notice waiting to answer a ring, to join a call or to move one here goes away with that
+    /// ring or call: the caller hung up, another device answered, it stopped ringing, or the call
+    /// ended or moved.
     fn drop_stale_recording_notice(&self) {
         let action = self.0.notice.borrow().as_ref().map(|n| n.action.clone());
         let stale = match action {
             Some(NoticeAction::Answer(invitation_id, _)) => {
                 !self.0.incoming.borrow().contains_key(&invitation_id)
             }
+            Some(NoticeAction::Join(ringid)) => !self.can_join_still(&ringid),
             Some(NoticeAction::SwitchHere(ringid)) => !self.can_switch_here(&ringid),
             _ => false,
         };

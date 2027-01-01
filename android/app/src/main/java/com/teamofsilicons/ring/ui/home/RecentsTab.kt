@@ -39,6 +39,7 @@ import com.teamofsilicons.ring.ui.CallPermissions
 import com.teamofsilicons.ring.ui.Format
 import com.teamofsilicons.ring.ui.Navigator
 import com.teamofsilicons.ring.ui.Route
+import com.teamofsilicons.ring.ui.call.JoinButton
 import com.teamofsilicons.ring.ui.call.rememberRecordingNotice
 import com.teamofsilicons.ring.ui.components.Avatar
 import com.teamofsilicons.ring.ui.components.cardSegment
@@ -68,6 +69,8 @@ fun RecentsTab(graph: AppGraph, nav: Navigator, permissions: CallPermissions) {
     LaunchedEffect(nearEnd, calls.nextCursor) { if (nearEnd && calls.nextCursor != null) graph.repo.loadMoreCalls() }
 
     val meta by graph.repo.meta.collectAsStateWithLifecycle()
+    // Which calls can be joined changes with the calls on this device too.
+    val here by graph.calls.calls.collectAsStateWithLifecycle()
     val redial: (Call, Boolean) -> Unit = { call, video ->
         val target = Format.counterpart(call, me).first()
         afterNotice(RecordingNotice.Action.Place) {
@@ -98,7 +101,14 @@ fun RecentsTab(graph: AppGraph, nav: Navigator, permissions: CallPermissions) {
                 item { EmptyState("No calls yet") }
             } else {
                 cardItems(calls.items, key = { it.ringid }) { call ->
-                    CallRow(call, me, onOpen = { nav.push(Route.CallDetails(call.ringid)) }, onRedial = { video -> redial(call, video) }, meta = meta)
+                    val joinable = remember(call, here, meta) { graph.calls.canJoin(call) }
+                    CallRow(
+                        call, me,
+                        onOpen = { nav.push(Route.CallDetails(call.ringid)) },
+                        onRedial = { video -> redial(call, video) },
+                        meta = meta,
+                        join = if (joinable) ({ JoinButton(graph, permissions, call) { error = it } }) else null,
+                    )
                 }
             }
         }
@@ -133,8 +143,9 @@ fun <T> LazyListScope.cardItems(items: List<T>, key: (T) -> Any, row: @Composabl
     }
 }
 
+/** One call; [join] takes the place of calling back while it goes on without this person. */
 @Composable
-private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: (video: Boolean) -> Unit, meta: Meta?) {
+private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: (video: Boolean) -> Unit, meta: Meta?, join: (@Composable () -> Unit)?) {
     val c = Ring.colors
     val people = Format.counterpart(call, me)
     val main = people.first()
@@ -156,10 +167,16 @@ private fun CallRow(call: Call, me: String, onOpen: () -> Unit, onRedial: (video
             }
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RingIcon(outcome.icon, null, tint = if (outcome.missed) c.danger else c.textMuted, size = 14.dp)
+                val color = if (outcome.missed) c.danger else if (join != null) c.accentText else c.textMuted
+                RingIcon(outcome.icon, null, tint = color, size = 14.dp)
                 Spacer(Modifier.width(6.dp))
-                PixelLabel("${Format.whenShort(call.createdAt)} · ${outcome.label}", color = if (outcome.missed) c.danger else c.textMuted)
+                // Beside Join there is no room for when it began, and it is on right now.
+                PixelLabel(if (join != null) outcome.label else "${Format.whenShort(call.createdAt)} · ${outcome.label}", color = color)
             }
+        }
+        if (join != null) {
+            join()
+            return@GroupRow
         }
         Row {
             if (meta?.offersVideo(main) == true) IconAction(R.drawable.ms_videocam, "Video call ${main.label}", { onRedial(true) })

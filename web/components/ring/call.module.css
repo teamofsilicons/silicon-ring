@@ -46,9 +46,10 @@
   gap: var(--space-block);
 }
 
-/* Five controls fit a phone's width. */
+/* Five controls fit a phone's width. A narrow window on a computer has six, in two rows. */
 @media (max-width: 480px) {
   .callControls {
+    flex-wrap: wrap;
     gap: var(--space-group);
   }
 }

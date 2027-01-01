@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ring.Api;
 using Ring.Services;
+using Windows.Graphics.Capture;
 
 namespace Ring.Media;
 
@@ -39,22 +40,23 @@ public static class MediaEventTypes
 
 /// <summary>
 /// Call media for one LiveKit room through ring_ffi.dll: one microphone track published, every
-/// remote track played, with WebRTC echo cancellation; this PC's camera when it is on, and the
-/// pictures of everyone else's. Events are raised on a background thread.
+/// remote track played, with WebRTC echo cancellation; this PC's camera or its screen when one is
+/// on, and the pictures of everyone else's. Events are raised on a background thread.
 /// </summary>
 public sealed class CallMedia
 {
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<string, VideoFeed> _feeds = new();
-    private readonly SemaphoreSlim _cameraTurn = new(1, 1);
+    private readonly SemaphoreSlim _videoTurn = new(1, 1);
     private nint _handle;
-    // Native calls under way: camera pictures come from another thread, and turning the camera on
-    // takes seconds. The handle is only freed when none is left, and none starts after _closing.
+    // Native calls under way: pictures come from another thread, and turning the camera on takes
+    // seconds. The handle is only freed when none is left, and none starts after _closing.
     private int _calls;
     private bool _closing;
     private GCHandle _self;
-    private CameraCapture? _camera;
-    private bool _cameraStarted;
+    // The camera or the screen this PC sends: one of them at a time.
+    private IVideoSource? _video;
+    private bool _videoStarted;
 
     private readonly Action<CallMedia, MediaEvent> _onEvent;
 
@@ -229,22 +231,22 @@ public sealed class CallMedia
         }
     }
 
-    // ---- cameras ------------------------------------------------------------------------------------
+    // ---- cameras and screens ------------------------------------------------------------------------
 
-    /// <summary>The pictures of one person's camera, by their identity in the room.</summary>
+    /// <summary>The pictures of one person's camera or screen, by their identity in the room.</summary>
     public VideoFeed FeedFor(string identity) => _feeds.GetOrAdd(identity, _ => new VideoFeed());
 
     /// <summary>
     /// Turns this PC's camera on for everyone on the call and for <paramref name="selfView"/>. The
-    /// room must be connected. Call it on the UI thread. <paramref name="onStopped"/> is raised on
-    /// another thread when the camera goes away on its own.
+    /// room must be connected, and no screen shared. Call it on the UI thread.
+    /// <paramref name="onStopped"/> is raised on another thread when the camera goes away on its own.
     /// </summary>
     public async Task<CameraProblem> StartCameraAsync(VideoFeed selfView, Action<CameraProblem> onStopped)
     {
-        await _cameraTurn.WaitAsync();
+        await _videoTurn.WaitAsync();
         try
         {
-            if (_camera is not null || IsClosing)
+            if (_video is not null || IsClosing)
             {
                 return CameraProblem.None;
             }
@@ -264,78 +266,128 @@ public sealed class CallMedia
             {
                 return ex.Problem;
             }
-
-            // Leaving from here on stops this camera too (LeaveAsync).
-            var left = false;
-            lock (_gate)
-            {
-                left = _closing;
-                _camera = left ? null : camera;
-            }
-            if (left)
-            {
-                await camera.StopAsync();
-                return CameraProblem.None;
-            }
-            // The camera runs first, so that one that can't start is never announced to the others.
-            // The library drops its pictures until they can have them.
-            var result = await Task.Run(() => Call(handle =>
-            {
-                var code = RingFfi.CameraStart(handle, camera.Width, camera.Height);
-                if (code == RingFfi.Ok)
-                {
-                    _cameraStarted = true;
-                }
-                else
-                {
-                    LocalLog.Write($"camera could not be published: {RingFfi.LastErrorMessage()}");
-                }
-                return code;
-            }));
-            if (result == RingFfi.Ok || IsClosing)
+            if (await PublishAsync(camera, handle => RingFfi.CameraStart(handle, camera.Width, camera.Height)))
             {
                 return CameraProblem.None;
             }
-            lock (_gate)
-            {
-                _camera = null;
-            }
-            await camera.StopAsync();
             selfView.Clear();
             return CameraProblem.Failed;
         }
         finally
         {
-            _cameraTurn.Release();
+            _videoTurn.Release();
         }
     }
 
-    /// <summary>Turns this PC's camera off and lets go of it.</summary>
-    public async Task StopCameraAsync()
+    /// <summary>
+    /// Shares a screen or a window of this PC with everyone on the call. The room must be
+    /// connected, and the camera off. <paramref name="onEnded"/> is raised on another thread when
+    /// there is nothing left to share. False when it can't be shared.
+    /// </summary>
+    public async Task<bool> StartScreenAsync(GraphicsCaptureItem item, Action onEnded)
     {
-        await _cameraTurn.WaitAsync();
+        await _videoTurn.WaitAsync();
         try
         {
-            CameraCapture? camera;
+            if (_video is not null || IsClosing)
+            {
+                return true;
+            }
+            ScreenCapture screen;
+            try
+            {
+                screen = await Task.Run(() => ScreenCapture.Open(item, onEnded));
+            }
+            catch (Exception ex) when (ScreenCapture.IsFromWindows(ex))
+            {
+                LocalLog.Write($"the screen could not be captured: 0x{ex.HResult:X8} {ex.Message}");
+                return false;
+            }
+            if (!await PublishAsync(screen, handle => RingFfi.ScreenStart(handle, screen.Width, screen.Height)))
+            {
+                return false;
+            }
+            // Only now: the library drops what comes before, and a screen where nothing moves has
+            // no second picture.
+            screen.Send(PushScreen);
+            return true;
+        }
+        finally
+        {
+            _videoTurn.Release();
+        }
+    }
+
+    /// <summary>
+    /// Publishes what <paramref name="source"/> captures. The source runs first, so that one that
+    /// can't start is never announced to the others. False when it could not be published; the
+    /// source is stopped then.
+    /// </summary>
+    private async Task<bool> PublishAsync(IVideoSource source, Func<nint, int> start)
+    {
+        // Leaving from here on stops this source too (LeaveAsync).
+        var left = false;
+        lock (_gate)
+        {
+            left = _closing;
+            _video = left ? null : source;
+        }
+        if (left)
+        {
+            await source.StopAsync();
+            return true;
+        }
+        var result = await Task.Run(() => Call(handle =>
+        {
+            var code = start(handle);
+            if (code == RingFfi.Ok)
+            {
+                _videoStarted = true;
+            }
+            else
+            {
+                LocalLog.Write($"{source.GetType().Name} could not be published: {RingFfi.LastErrorMessage()}");
+            }
+            return code;
+        }));
+        if (result == RingFfi.Ok || IsClosing)
+        {
+            return true;
+        }
+        lock (_gate)
+        {
+            _video = null;
+        }
+        await source.StopAsync();
+        return false;
+    }
+
+    /// <summary>Turns this PC's camera off, or stops sharing its screen, and lets go of it.</summary>
+    public async Task StopVideoAsync()
+    {
+        await _videoTurn.WaitAsync();
+        try
+        {
+            IVideoSource? source;
             lock (_gate)
             {
-                camera = _camera;
-                _camera = null;
+                source = _video;
+                _video = null;
             }
-            if (camera is null)
+            if (source is null)
             {
                 return;
             }
-            await camera.StopAsync();
+            await source.StopAsync();
             await Task.Run(() => Call(handle =>
             {
-                _cameraStarted = false;
-                return RingFfi.CameraStop(handle);
+                _videoStarted = false;
+                return RingFfi.VideoStop(handle);
             }));
         }
         finally
         {
-            _cameraTurn.Release();
+            _videoTurn.Release();
         }
     }
 
@@ -366,12 +418,28 @@ public sealed class CallMedia
         }
     }
 
+    private unsafe void PushScreen(nint bgra, int stride, int width, int height)
+    {
+        if (!TryEnter(out var handle))
+        {
+            return;
+        }
+        try
+        {
+            RingFfi.ScreenPushBgra(handle, (byte*)bgra, stride, width, height);
+        }
+        finally
+        {
+            Exit();
+        }
+    }
+
     // ---- leaving ------------------------------------------------------------------------------------
 
-    /// <summary>Leaves the room and releases the audio devices and the camera. Safe to call more than once.</summary>
+    /// <summary>Leaves the room and releases the audio devices and the camera or screen. Safe to call more than once.</summary>
     public Task DisconnectAsync()
     {
-        CameraCapture? camera;
+        IVideoSource? source;
         lock (_gate)
         {
             if (_closing || _handle == 0)
@@ -380,21 +448,21 @@ public sealed class CallMedia
             }
             // From here on no native call starts, pictures included.
             _closing = true;
-            camera = _camera;
-            _camera = null;
+            source = _video;
+            _video = null;
         }
-        return Task.Run(() => LeaveAsync(camera));
+        return Task.Run(() => LeaveAsync(source));
     }
 
     /// <summary>
-    /// In the one order that is safe: the camera's reader and its last picture, the native calls
-    /// still under way, the camera in the library, the frame callback, and only then the handle.
+    /// In the one order that is safe: the camera or the screen and its last picture, the native
+    /// calls still under way, the same in the library, the frame callback, and only then the handle.
     /// </summary>
-    private async Task LeaveAsync(CameraCapture? camera)
+    private async Task LeaveAsync(IVideoSource? source)
     {
-        if (camera is not null)
+        if (source is not null)
         {
-            await camera.StopAsync().ConfigureAwait(false);
+            await source.StopAsync().ConfigureAwait(false);
         }
         nint handle;
         lock (_gate)
@@ -411,9 +479,9 @@ public sealed class CallMedia
             handle = _handle;
             _handle = 0;
         }
-        if (_cameraStarted)
+        if (_videoStarted)
         {
-            RingFfi.CameraStop(handle);
+            RingFfi.VideoStop(handle);
         }
         RingFfi.SetFrameCallback(handle, 0, 0);
         // ring_media_disconnect blocks until LiveKit has left; no callback runs afterwards,

@@ -145,6 +145,14 @@ public sealed class RingApiClient : IDisposable
     public Task<InvitedCall> InviteAsync(string ringid, string to, CancellationToken ct = default) =>
         SendAsync<InvitedCall>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/invite", new InviteRequest { To = to }, NewIdempotencyKey(), ct);
 
+    /// <summary>Takes somebody off a call, or stops it ringing for them.</summary>
+    public async Task<Call> RemoveAsync(string ringid, string to, CancellationToken ct = default) =>
+        (await SendAsync<CallEnvelope>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/remove", new RemoveRequest { To = to }, ct: ct)).Call;
+
+    /// <summary>Comes onto a call that goes on without this account.</summary>
+    public Task<CallWithMedia> JoinAsync(string ringid, CancellationToken ct = default) =>
+        SendAsync<CallWithMedia>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/join", new JsonObject(), ct: ct);
+
     /// <summary>A media grant for this device: rejoin, or hand the call off to this device.</summary>
     public Task<CallWithMedia> ClaimMediaAsync(string ringid, CancellationToken ct = default) =>
         SendAsync<CallWithMedia>(HttpMethod.Post, $"v1/calls/{Seg(ringid)}/media", new JsonObject(), ct: ct);

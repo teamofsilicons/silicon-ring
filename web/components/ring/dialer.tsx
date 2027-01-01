@@ -10,14 +10,14 @@ import { SearchField } from '@teamofsilicons/silicon-ui/search-field';
 import { Skeleton } from '@teamofsilicons/silicon-ui/skeleton';
 import { useToastStack } from '@teamofsilicons/silicon-ui/toast-stack';
 import { ApiError, api, errorMessage, newIdempotencyKey } from '@/lib/api';
-import { actorRef, label, when } from '@/lib/format';
-import type { Account, AccountLookup, RecentPerson } from '@/lib/types';
-import { useIncomingRings, useOfferedHere, useVideoWith } from './hooks';
+import { actorRef, canRemove, label, peopleOnCall, when } from '@/lib/format';
+import type { Account, AccountLookup, Call, RecentPerson } from '@/lib/types';
+import { useFeature, useIncomingRings, useMe, useOfferedHere, useVideoWith } from './hooks';
 import { PersonAvatar, Pixel, SiliconBadge } from './identity';
-import { useRingStore } from './ring-context';
+import { useRing, useRingStore } from './ring-context';
 import styles from './dialer.module.css';
 
-type DialerMode = { kind: 'call' } | { kind: 'invite'; ringid: string; exclude: string[] };
+type DialerMode = { kind: 'call' } | { kind: 'invite'; ringid: string };
 
 const DialerContext = createContext<(mode?: DialerMode) => void>(() => undefined);
 
@@ -44,8 +44,8 @@ export function DialerProvider({ children }: { children: ReactNode }) {
       <Dialog open={mode !== null} onOpenChange={next => { if (!next) setMode(null); }}>
         {mode ? (
           <DialogContent
-            title={mode.kind === 'call' ? 'New call' : 'Add someone'}
-            description={mode.kind === 'call' ? 'Call a carbon or a silicon by their id.' : 'They’ll see who is already on the call before they answer.'}
+            title={mode.kind === 'call' ? 'New call' : 'People on this call'}
+            description={mode.kind === 'call' ? 'Call a carbon or a silicon by their id.' : 'Add a carbon or a silicon by their id. They’ll see who is already on the call before they answer.'}
           >
             <Dialer mode={mode} onDone={() => setMode(null)} />
           </DialogContent>
@@ -61,6 +61,74 @@ type Lookup =
   | { state: 'found'; ref: string; result: AccountLookup }
   | { state: 'missing'; ref: string }
   | { state: 'error'; ref: string; message: string };
+
+/** Who is on the call or being rung, and Remove for those I may take off it. */
+function OnCall({ call }: { call: Call }) {
+  const store = useRingStore();
+  const me = useMe();
+  const { toast } = useToastStack();
+  const remove = useFeature('remove');
+  /** Whose Remove was pressed once: the second press does it. */
+  const [asked, setAsked] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const meUuid = me?.account.uuid;
+  const people = peopleOnCall(call, meUuid);
+
+  async function takeOff(account: Account, joined: boolean) {
+    if (joined && asked !== account.uuid) {
+      setAsked(account.uuid);
+      return;
+    }
+    setBusy(account.uuid);
+    try {
+      await store.remove(call.ringid, account.uuid);
+      toast({ type: 'success', title: joined ? `Removed ${label(account)}` : `Stopped ringing ${label(account)}` });
+    } catch (error) {
+      toast({ type: 'error', title: `Couldn’t remove ${label(account)}`, description: errorMessage(error) });
+    } finally {
+      setBusy(null);
+      setAsked(null);
+    }
+  }
+
+  if (!people.length) return null;
+  return (
+    <section className={styles.recent} aria-label="On the call">
+      <Pixel as="h2">On the call</Pixel>
+      <ul className={styles.people}>
+        {people.map(account => {
+          const joined = call.participants.some(participant => participant.account.uuid === account.uuid && participant.state === 'joined');
+          const sure = asked === account.uuid;
+          return (
+            <li key={account.uuid} className={styles.person}>
+              <PersonAvatar account={account} size="md" />
+              <div className={styles.personText}>
+                <span className={styles.personName}>
+                  <span className={styles.ellipsis}>{label(account)}</span>
+                  <SiliconBadge account={account} />
+                </span>
+                <Pixel keepCase={!sure && joined}>{sure ? 'Can come back only if added again' : joined ? account.id : 'Ringing'}</Pixel>
+              </div>
+              {remove && canRemove(call, meUuid, account.uuid) ? (
+                <Button
+                  variant={sure ? 'danger' : 'ghost'}
+                  size="sm"
+                  aria-label={joined ? `${sure ? 'Yes, remove' : 'Remove'} ${label(account)}` : `Stop ringing ${label(account)}`}
+                  loading={busy === account.uuid}
+                  disabled={Boolean(busy)}
+                  onBlur={() => setAsked(null)}
+                  onClick={() => void takeOff(account, joined)}
+                >
+                  {sure ? 'Yes, remove' : joined ? 'Remove' : 'Stop'}
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
 
 function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
   const store = useRingStore();
@@ -110,7 +178,9 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
     };
   }, [text, ref]);
 
-  const exclude = useMemo(() => new Set(mode.kind === 'invite' ? mode.exclude : []), [mode]);
+  const me = useMe();
+  const call = useRing(state => (mode.kind === 'invite' ? state.calls[mode.ringid] : undefined));
+  const exclude = useMemo(() => new Set(call ? peopleOnCall(call, me?.account.uuid).map(account => account.uuid) : []), [call, me]);
 
   async function dial(target: string, account?: Account, withVideo = false) {
     if (busy) return;
@@ -141,6 +211,7 @@ function Dialer({ mode, onDone }: { mode: DialerMode; onDone: () => void }) {
 
   return (
     <div className={styles.dialer}>
+      {call ? <OnCall call={call} /> : null}
       <SearchField
         label="c:handle or si:handle"
         placeholder="c:alice or si:scout"
