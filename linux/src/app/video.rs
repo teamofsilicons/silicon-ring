@@ -99,7 +99,7 @@ impl App {
             None if published => {
                 // Off for everyone, also when another camera takes its place right after.
                 self.0.camera_in.set(None);
-                let stop = self.0.media.borrow().as_ref().map(CallMedia::stop_camera);
+                let stop = self.0.media.borrow().as_ref().map(CallMedia::stop_video);
                 if let Some(stop) = stop {
                     runtime::run(stop).await;
                 }

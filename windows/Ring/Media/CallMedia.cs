@@ -330,7 +330,7 @@ public sealed class CallMedia
             await Task.Run(() => Call(handle =>
             {
                 _cameraStarted = false;
-                return RingFfi.CameraStop(handle);
+                return RingFfi.VideoStop(handle);
             }));
         }
         finally
@@ -413,7 +413,7 @@ public sealed class CallMedia
         }
         if (_cameraStarted)
         {
-            RingFfi.CameraStop(handle);
+            RingFfi.VideoStop(handle);
         }
         RingFfi.SetFrameCallback(handle, 0, 0);
         // ring_media_disconnect blocks until LiveKit has left; no callback runs afterwards,

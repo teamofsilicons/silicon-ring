@@ -39,7 +39,9 @@ public static class RingFfiProbe
     [DllImport("$escaped", EntryPoint = "ring_media_set_frame_callback")] public static extern int SetFrameCallback(IntPtr media, IntPtr callback, IntPtr ctx);
     [DllImport("$escaped", EntryPoint = "ring_media_camera_start")] public static extern int CameraStart(IntPtr media, int width, int height);
     [DllImport("$escaped", EntryPoint = "ring_media_camera_push_nv12")] public static extern int CameraPushNv12(IntPtr media, IntPtr y, int yStride, IntPtr uv, int uvStride, int width, int height);
-    [DllImport("$escaped", EntryPoint = "ring_media_camera_stop")] public static extern int CameraStop(IntPtr media);
+    [DllImport("$escaped", EntryPoint = "ring_media_screen_start")] public static extern int ScreenStart(IntPtr media, int width, int height);
+    [DllImport("$escaped", EntryPoint = "ring_media_screen_push_bgra")] public static extern int ScreenPushBgra(IntPtr media, IntPtr bgra, int stride, int width, int height);
+    [DllImport("$escaped", EntryPoint = "ring_media_video_stop")] public static extern int VideoStop(IntPtr media);
     [DllImport("$escaped", EntryPoint = "ring_media_disconnect")] public static extern void Disconnect(IntPtr media);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -52,9 +54,9 @@ public static class RingFfiProbe
     private static readonly EventCallback OnEvent = (ctx, json) => { };
     private static readonly FrameCallback OnFrame = (ctx, identity, bgra, width, height, stride) => { };
 
-    // A call to a server that is not there, so its camera can't come on: every camera function in
+    // A call to a server that is not there, so no video can come on: every video function in
     // the order the app calls them. Returns what did not answer as ring_ffi.h says.
-    public static string Camera()
+    public static string Video()
     {
         const int width = 64, height = 48;
         IntPtr url = Marshal.StringToCoTaskMemUTF8("ws://127.0.0.1:9");
@@ -68,7 +70,11 @@ public static class RingFfiProbe
         wrong += Expect("camera_start with a negative size", -1, CameraStart(media, -1, height));
         wrong += Expect("camera_push_nv12 while the camera is off", 0, CameraPushNv12(media, picture, width, IntPtr.Add(picture, width * height), width, width, height));
         wrong += Expect("camera_push_nv12 without a picture", -1, CameraPushNv12(media, IntPtr.Zero, width, IntPtr.Zero, width, width, height));
-        wrong += Expect("camera_stop", 0, CameraStop(media));
+        wrong += Expect("screen_start before the call is connected", -2, ScreenStart(media, width, height));
+        wrong += Expect("screen_start with a negative size", -1, ScreenStart(media, width, -1));
+        wrong += Expect("screen_push_bgra while nothing is shared", 0, ScreenPushBgra(media, picture, width, width / 4, height));
+        wrong += Expect("screen_push_bgra without a picture", -1, ScreenPushBgra(media, IntPtr.Zero, width, width / 4, height));
+        wrong += Expect("video_stop", 0, VideoStop(media));
         wrong += Expect("set_frame_callback(NULL)", 0, SetFrameCallback(media, IntPtr.Zero, IntPtr.Zero));
         Disconnect(media);
         Marshal.FreeHGlobal(picture);
@@ -103,12 +109,14 @@ if ([RingFfiProbe]::IsMuted([IntPtr]::Zero) -ne -1) { throw 'ring_media_is_muted
 if ([RingFfiProbe]::SetFrameCallback([IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero) -ne -1) { throw 'ring_media_set_frame_callback(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
 if ([RingFfiProbe]::CameraStart([IntPtr]::Zero, 1280, 720) -ne -1) { throw 'ring_media_camera_start(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
 if ([RingFfiProbe]::CameraPushNv12([IntPtr]::Zero, [IntPtr]::Zero, 1280, [IntPtr]::Zero, 1280, 1280, 720) -ne -1) { throw 'ring_media_camera_push_nv12(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
-if ([RingFfiProbe]::CameraStop([IntPtr]::Zero) -ne -1) { throw 'ring_media_camera_stop(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
+if ([RingFfiProbe]::ScreenStart([IntPtr]::Zero, 1920, 1080) -ne -1) { throw 'ring_media_screen_start(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
+if ([RingFfiProbe]::ScreenPushBgra([IntPtr]::Zero, [IntPtr]::Zero, 7680, 1920, 1080) -ne -1) { throw 'ring_media_screen_push_bgra(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
+if ([RingFfiProbe]::VideoStop([IntPtr]::Zero) -ne -1) { throw 'ring_media_video_stop(NULL) did not return RING_ERR_INVALID_ARGUMENT' }
 [RingFfiProbe]::Disconnect([IntPtr]::Zero)
 
-$wrong = [RingFfiProbe]::Camera()
-if ($wrong) { throw "camera: $wrong" }
-Write-Host 'camera functions answer as ring_ffi.h says, and shut down in order'
+$wrong = [RingFfiProbe]::Video()
+if ($wrong) { throw "video: $wrong" }
+Write-Host 'video functions answer as ring_ffi.h says, and shut down in order'
 
 if ($Devices) {
     Write-Host "input devices:  $([RingFfiProbe]::Take([RingFfiProbe]::InputDevices()))"

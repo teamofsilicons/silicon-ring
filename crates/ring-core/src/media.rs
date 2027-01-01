@@ -183,9 +183,10 @@ pub(crate) struct Inner {
     audio: PlatformAudio,
     track: LocalAudioTrack,
     muted: Arc<AtomicBool>,
-    /// This device's camera while it is on. The lock is held across publishing, so turning the
-    /// camera on and off in quick succession happens in order.
-    camera: Arc<tokio::sync::Mutex<Option<video::Published>>>,
+    /// This device's camera or shared screen while it is on: a person sends one of them at a time.
+    /// The lock is held across publishing, so turning them on and off in quick succession happens
+    /// in order.
+    video: Arc<tokio::sync::Mutex<Option<video::Published>>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -302,7 +303,7 @@ impl CallMedia {
                     audio,
                     track,
                     muted,
-                    camera: Arc::default(),
+                    video: Arc::default(),
                     tasks,
                 }),
             },
@@ -345,8 +346,8 @@ impl CallMedia {
     }
 
     /// Turns this device's camera on and returns where to push its frames. `width` and `height`
-    /// are the size the app captures, at most 1280×720 (or 720×1280 upright). When the camera is
-    /// already on it is replaced, which is how to change its size.
+    /// are the size the app captures, at most 1280×720 (or 720×1280 upright). It takes the place
+    /// of a camera or screen that is already on, which is how to change a camera's size.
     ///
     /// The future does not borrow the call, so it can run on another task or thread.
     pub fn start_camera(
@@ -354,31 +355,57 @@ impl CallMedia {
         width: u32,
         height: u32,
     ) -> impl Future<Output = Result<CameraFeed>> + Send + 'static {
+        self.start_video(false, width, height)
+    }
+
+    /// Shares this device's screen in place of its camera, and returns where to push its frames.
+    /// `width` and `height` are the size of the screen or window now; frames of any size are
+    /// taken, scaled down to what Ring sends, and sent again while nothing changes. The server
+    /// has to list `screen_share`.
+    pub fn start_screen(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> impl Future<Output = Result<CameraFeed>> + Send + 'static {
+        self.start_video(true, width, height)
+    }
+
+    fn start_video(
+        &self,
+        screen: bool,
+        width: u32,
+        height: u32,
+    ) -> impl Future<Output = Result<CameraFeed>> + Send + 'static {
         let parts = self
             .inner
             .as_ref()
-            .map(|inner| (inner.room.clone(), inner.camera.clone()));
+            .map(|inner| (inner.room.clone(), inner.video.clone()));
         async move {
-            let (room, camera) = parts.ok_or_else(disconnected)?;
-            let mut camera = camera.lock().await;
-            if let Some(previous) = camera.take() {
+            let (room, video) = parts.ok_or_else(disconnected)?;
+            let mut video = video.lock().await;
+            if let Some(previous) = video.take() {
                 video::unpublish(&room, previous).await;
             }
-            let (feed, published) = video::publish(&room, width, height).await?;
-            *camera = Some(published);
+            let (feed, published) = if screen {
+                video::publish_screen(&room, width, height).await?
+            } else {
+                video::publish_camera(&room, width, height).await?
+            };
+            *video = Some(published);
             Ok(feed)
         }
     }
 
-    /// Turns this device's camera off for everyone. Release the camera itself in the app.
-    pub fn stop_camera(&self) -> impl Future<Output = ()> + Send + 'static {
+    /// Takes this device's camera or screen off the call for everyone. Release the camera or the
+    /// capture itself in the app.
+    pub fn stop_video(&self) -> impl Future<Output = ()> + Send + 'static {
         let parts = self
             .inner
             .as_ref()
-            .map(|inner| (inner.room.clone(), inner.camera.clone()));
+            .map(|inner| (inner.room.clone(), inner.video.clone()));
         async move {
-            let Some((room, camera)) = parts else { return };
-            if let Some(published) = camera.lock().await.take() {
+            let Some((room, video)) = parts else { return };
+            if let Some(published) = video.lock().await.take() {
                 video::unpublish(&room, published).await;
             }
         }

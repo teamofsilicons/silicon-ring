@@ -1,25 +1,28 @@
-//! Call video (feature `media`): one camera track published, every remote camera delivered as
-//! ready-to-draw frames.
+//! Call video (feature `media`): one camera or shared screen published, every remote one delivered
+//! as ready-to-draw frames.
 //!
-//! The app owns the camera and the drawing, because both belong to the platform (GStreamer and
-//! GTK on Linux, MediaCapture and WinUI on Windows). This module owns everything between: the
-//! LiveKit publication, colour conversion, rotation, and how much each remote camera costs.
+//! The app owns the capture and the drawing, because both belong to the platform (GStreamer and
+//! GTK on Linux, MediaCapture, Windows.Graphics.Capture and WinUI on Windows). This module owns
+//! everything between: the LiveKit publication, colour conversion, rotation, the size and pace of
+//! a shared screen, and how much each remote camera costs.
 //!
 //! - Receiving: pass a [`FrameSink`] in [`crate::media::MediaOptions::frames`]. It gets upright
 //!   BGRA frames, and [`crate::media::MediaEvent::Camera`] says whose camera is on, or who shares
 //!   their screen. Somebody who does both is seen by their screen.
-//! - Sending: [`crate::media::CallMedia::start_camera`] publishes a camera and returns the
+//! - Sending: [`crate::media::CallMedia::start_camera`] publishes a camera, and
+//!   [`crate::media::CallMedia::start_screen`] the screen in its place. Both return the
 //!   [`CameraFeed`] the app pushes frames into.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use livekit::options::{TrackPublishOptions, VideoCodec};
+use livekit::options::{TrackPublishOptions, VideoCodec, VideoEncoding, VideoPreset};
 use livekit::prelude::*;
 use livekit::track::VideoQuality;
+use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::{
     I420Buffer, NV12Buffer, RtcVideoSource, VideoBuffer, VideoFormatType, VideoFrame as RtcFrame,
     VideoResolution, VideoRotation,
@@ -34,6 +37,19 @@ use crate::{Error, Result};
 pub const MAX_WIDTH: u32 = 1280;
 pub const MAX_HEIGHT: u32 = 720;
 pub const MAX_FPS: u32 = 30;
+
+/// Largest picture of a shared screen Ring sends, either way up. A larger one is scaled down here,
+/// so capture at whatever size the screen has.
+pub const SCREEN_MAX_WIDTH: u32 = 1920;
+pub const SCREEN_MAX_HEIGHT: u32 = 1080;
+/// Text does not need more, and it leaves the bits for sharpness. Push no more than this.
+pub const SCREEN_MAX_FPS: u32 = 15;
+/// Bits a second for a shared screen, and for the smaller copy of it (at 1280x720).
+const SCREEN_BITRATE: u64 = 2_500_000;
+const SCREEN_COPY_BITRATE: u64 = 1_500_000;
+/// Screens are captured when something on them changes. After this long without a picture the last
+/// one goes out again: a silicon looks at the newest picture, and whoever joins sees it at once.
+const STILL: Duration = Duration::from_millis(900);
 
 /// One frame of a remote camera, upright and tightly packed (`width * 4` bytes a row).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,77 +72,164 @@ pub enum PixelFormat {
     I420,
     /// Two planes: Y, then interleaved UV at half height.
     Nv12,
+    /// One plane: blue, green, red and a byte that is not looked at.
+    Bgra,
 }
 
-/// A camera frame owned by the caller.
+/// A picture of the camera or the screen, owned by the caller.
 #[derive(Clone, Copy, Debug)]
 pub struct CameraFrame<'a> {
     pub format: PixelFormat,
     pub width: u32,
     pub height: u32,
     /// The planes, top row first, each with its stride in bytes: Y, U, V for I420; Y, UV for
-    /// NV12.
+    /// NV12; the pixels for BGRA.
     pub planes: &'a [(&'a [u8], usize)],
 }
 
-/// The published camera. Clones push into the same camera; [`CameraFeed::stop`] or
-/// [`crate::media::CallMedia::stop_camera`] turns it off.
+/// The published camera or shared screen. Clones push into the same one; [`CameraFeed::stop`] or
+/// [`crate::media::CallMedia::stop_video`] turns it off.
 #[derive(Clone)]
 pub struct CameraFeed {
     source: NativeVideoSource,
     live: Arc<AtomicBool>,
     started: Instant,
+    /// Set for a screen.
+    screen: Option<Arc<Screen>>,
 }
 
+/// The last picture of a shared screen, to send again while nothing on it changes.
+#[derive(Default)]
+struct Screen {
+    last: Mutex<Option<Sent>>,
+}
+
+/// A picture, and when it went out.
+type Sent = (RtcFrame<Box<dyn VideoBuffer>>, Instant);
+
 impl CameraFeed {
-    /// Sends one frame. Returns whether the camera is still on; stop capturing when it is not.
+    /// Sends one frame. Returns whether the camera or screen is still on; stop capturing when it
+    /// is not.
     pub fn push(&self, frame: &CameraFrame<'_>) -> Result<bool> {
         if !self.live.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let timestamp_us = self.started.elapsed().as_micros() as i64;
+        // A camera is captured at the size it was announced with.
+        let size = if self.screen.is_some() {
+            screen_size(frame.width, frame.height)
+        } else {
+            (frame.width, frame.height)
+        };
+        let scaled = size != (frame.width, frame.height);
+        let (width, height) = (size.0 as i32, size.1 as i32);
         match frame.format {
             PixelFormat::I420 => {
                 let [y, u, v] = planes(frame)?;
                 let mut buffer = I420Buffer::new(frame.width, frame.height);
                 let (stride_y, stride_u, stride_v) = buffer.strides();
-                let (width, half) = (frame.width as usize, frame.width.div_ceil(2) as usize);
+                let (width_y, half) = (frame.width as usize, frame.width.div_ceil(2) as usize);
                 let (dst_y, dst_u, dst_v) = buffer.data_mut();
-                copy_plane(y, dst_y, stride_y as usize, width, frame.height as usize)?;
+                copy_plane(y, dst_y, stride_y as usize, width_y, frame.height as usize)?;
                 let rows = frame.height.div_ceil(2) as usize;
                 copy_plane(u, dst_u, stride_u as usize, half, rows)?;
                 copy_plane(v, dst_v, stride_v as usize, half, rows)?;
-                self.capture(buffer, timestamp_us);
+                if scaled {
+                    buffer = buffer.scale(width, height);
+                }
+                self.capture(buffer);
             }
             PixelFormat::Nv12 => {
                 let [y, uv] = planes(frame)?;
                 let mut buffer = NV12Buffer::new(frame.width, frame.height);
                 let (stride_y, stride_uv) = buffer.strides();
-                let width = frame.width as usize;
+                let width_y = frame.width as usize;
                 let (dst_y, dst_uv) = buffer.data_mut();
-                copy_plane(y, dst_y, stride_y as usize, width, frame.height as usize)?;
+                copy_plane(y, dst_y, stride_y as usize, width_y, frame.height as usize)?;
                 let rows = frame.height.div_ceil(2) as usize;
                 copy_plane(
                     uv,
                     dst_uv,
                     stride_uv as usize,
-                    width.next_multiple_of(2),
+                    width_y.next_multiple_of(2),
                     rows,
                 )?;
-                self.capture(buffer, timestamp_us);
+                if scaled {
+                    buffer = buffer.scale(width, height);
+                }
+                self.capture(buffer);
+            }
+            PixelFormat::Bgra => {
+                let [(pixels, stride)] = planes(frame)?;
+                if stride < frame.width as usize * 4
+                    || pixels.len() < stride * frame.height as usize
+                {
+                    return Err(too_short());
+                }
+                let mut buffer = I420Buffer::new(frame.width, frame.height);
+                let (stride_y, stride_u, stride_v) = buffer.strides();
+                let (dst_y, dst_u, dst_v) = buffer.data_mut();
+                // libyuv names formats by little-endian word: its ARGB is B, G, R, A in memory.
+                yuv_helper::argb_to_i420(
+                    pixels,
+                    stride as u32,
+                    dst_y,
+                    stride_y,
+                    dst_u,
+                    stride_u,
+                    dst_v,
+                    stride_v,
+                    frame.width as i32,
+                    frame.height as i32,
+                );
+                if scaled {
+                    buffer = buffer.scale(width, height);
+                }
+                self.capture(buffer);
             }
         }
         Ok(true)
     }
 
-    fn capture<B: VideoBuffer + 'static>(&self, buffer: B, timestamp_us: i64) {
-        let buffer: Box<dyn VideoBuffer> = Box::new(buffer);
-        self.source.capture_frame(&RtcFrame {
+    fn capture<B: VideoBuffer + 'static>(&self, buffer: B) {
+        let mut frame = RtcFrame {
             rotation: VideoRotation::VideoRotation0,
-            timestamp_us,
+            timestamp_us: 0,
             frame_metadata: None,
-            buffer,
-        });
+            buffer: Box::new(buffer) as Box<dyn VideoBuffer>,
+        };
+        let Some(screen) = &self.screen else {
+            frame.timestamp_us = self.elapsed();
+            self.source.capture_frame(&frame);
+            return;
+        };
+        let mut last = screen.last.lock().unwrap_or_else(PoisonError::into_inner);
+        frame.timestamp_us = self.elapsed();
+        self.source.capture_frame(&frame);
+        *last = Some((frame, Instant::now()));
+    }
+
+    fn elapsed(&self) -> i64 {
+        // WebRTC takes 0 for "now" on another clock.
+        self.started.elapsed().as_micros().max(1) as i64
+    }
+
+    /// Sends the last picture of a still screen again, for as long as the screen is shared.
+    async fn keep_showing(self) {
+        let Some(screen) = self.screen.clone() else {
+            return;
+        };
+        while self.is_live() {
+            tokio::time::sleep(STILL / 3).await;
+            let mut last = screen.last.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((frame, sent)) = last.as_mut()
+                && sent.elapsed() >= STILL
+                && self.is_live()
+            {
+                frame.timestamp_us = self.elapsed();
+                self.source.capture_frame(&*frame);
+                *sent = Instant::now();
+            }
+        }
     }
 
     /// Whether frames still go anywhere.
@@ -134,14 +237,32 @@ impl CameraFeed {
         self.live.load(Ordering::Acquire)
     }
 
-    /// Stops taking frames at once. The publication itself ends with `stop_camera`.
+    /// Stops taking frames at once. The publication itself ends with `stop_video`.
     pub fn stop(&self) {
         self.live.store(false, Ordering::Release);
     }
 }
 
+/// The size a screen of `width` by `height` goes out at: its own shape, no larger than Ring sends,
+/// and even, as video wants.
+pub fn screen_size(width: u32, height: u32) -> (u32, u32) {
+    let (long, short) = (width.max(height).max(1), width.min(height).max(1));
+    let scale = (f64::from(SCREEN_MAX_WIDTH) / f64::from(long))
+        .min(f64::from(SCREEN_MAX_HEIGHT) / f64::from(short))
+        .min(1.0);
+    let side = |length: u32| (((f64::from(length) * scale).round() as u32) & !1).max(2);
+    (side(width), side(height))
+}
+
+fn too_short() -> Error {
+    Error::Media("a camera frame is shorter than its size".into())
+}
+
+/// No camera or screen has a longer side.
+const MAX_SIDE: u32 = 16_384;
+
 fn planes<'a, const N: usize>(frame: &CameraFrame<'a>) -> Result<[(&'a [u8], usize); N]> {
-    if frame.width == 0 || frame.height == 0 || frame.width > 4096 || frame.height > 4096 {
+    if frame.width == 0 || frame.height == 0 || frame.width > MAX_SIDE || frame.height > MAX_SIDE {
         return Err(Error::Media(format!(
             "a camera frame cannot be {}x{}",
             frame.width, frame.height
@@ -163,9 +284,7 @@ fn copy_plane(
     rows: usize,
 ) -> Result<()> {
     if src_stride < row || rows == 0 || src.len() < src_stride * (rows - 1) + row {
-        return Err(Error::Media(
-            "a camera frame is shorter than its size".into(),
-        ));
+        return Err(too_short());
     }
     if src_stride == dst_stride && src.len() >= dst_stride * rows {
         dst[..dst_stride * rows].copy_from_slice(&src[..dst_stride * rows]);
@@ -181,41 +300,76 @@ fn copy_plane(
     Ok(())
 }
 
-/// The camera this device publishes.
+/// The camera or screen this device publishes.
 pub(crate) struct Published {
     feed: CameraFeed,
     sid: TrackSid,
 }
 
-pub(crate) async fn publish(
+pub(crate) async fn publish_camera(
     room: &Room,
     width: u32,
     height: u32,
 ) -> Result<(CameraFeed, Published)> {
-    let resolution = VideoResolution {
-        width: width.clamp(1, MAX_WIDTH.max(MAX_HEIGHT)),
-        height: height.clamp(1, MAX_WIDTH.max(MAX_HEIGHT)),
+    let size = (
+        width.clamp(1, MAX_WIDTH.max(MAX_HEIGHT)),
+        height.clamp(1, MAX_WIDTH.max(MAX_HEIGHT)),
+    );
+    let options = TrackPublishOptions {
+        source: TrackSource::Camera,
+        video_codec: VideoCodec::VP8,
+        simulcast: true,
+        ..Default::default()
     };
-    let source = NativeVideoSource::new(resolution, false);
-    let track =
-        LocalVideoTrack::create_video_track("camera", RtcVideoSource::Native(source.clone()));
+    publish(room, size, options, None)
+        .await
+        .map_err(|e| Error::Media(format!("could not turn on the camera: {e}")))
+}
+
+pub(crate) async fn publish_screen(
+    room: &Room,
+    width: u32,
+    height: u32,
+) -> Result<(CameraFeed, Published)> {
+    let size = screen_size(width, height);
+    let copy = VideoPreset::new(1280, 720, SCREEN_COPY_BITRATE, f64::from(SCREEN_MAX_FPS));
+    let options = TrackPublishOptions {
+        source: TrackSource::Screenshare,
+        video_codec: VideoCodec::VP8,
+        video_encoding: Some(VideoEncoding {
+            max_bitrate: SCREEN_BITRATE,
+            max_framerate: f64::from(SCREEN_MAX_FPS),
+        }),
+        // A small window has no smaller copy worth sending.
+        simulcast: size.0.max(size.1) > copy.width,
+        simulcast_layers: Some(vec![copy]),
+        ..Default::default()
+    };
+    let (feed, published) = publish(room, size, options, Some(Arc::default()))
+        .await
+        .map_err(|e| Error::Media(format!("could not share the screen: {e}")))?;
+    tokio::spawn(feed.clone().keep_showing());
+    Ok((feed, published))
+}
+
+async fn publish(
+    room: &Room,
+    (width, height): (u32, u32),
+    options: TrackPublishOptions,
+    screen: Option<Arc<Screen>>,
+) -> RoomResult<(CameraFeed, Published)> {
+    let source = NativeVideoSource::new(VideoResolution { width, height }, screen.is_some());
+    let name = if screen.is_some() { "screen" } else { "camera" };
+    let track = LocalVideoTrack::create_video_track(name, RtcVideoSource::Native(source.clone()));
     let publication = room
         .local_participant()
-        .publish_track(
-            LocalTrack::Video(track),
-            TrackPublishOptions {
-                source: TrackSource::Camera,
-                video_codec: VideoCodec::VP8,
-                simulcast: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|e| Error::Media(format!("could not turn on the camera: {e}")))?;
+        .publish_track(LocalTrack::Video(track), options)
+        .await?;
     let feed = CameraFeed {
         source,
         live: Arc::new(AtomicBool::new(true)),
         started: Instant::now(),
+        screen,
     };
     let published = Published {
         feed: feed.clone(),
@@ -231,7 +385,7 @@ pub(crate) async fn unpublish(room: &Room, published: Published) {
         .unpublish_track(&published.sid)
         .await
     {
-        tracing::debug!(error = %e, "taking the camera off the call failed");
+        tracing::debug!(error = %e, "taking the video off the call failed");
     }
 }
 
@@ -323,9 +477,10 @@ impl Watching {
 
     /// One or two cameras fill the window, so they come at full size. More share it, so each
     /// comes at the layer that fits its tile and the total stays about the same. A screen is there
-    /// to be read, and always comes at full size.
+    /// to be read, and always comes at full size, with the cameras small beside it.
     fn share_quality(&self) {
         let quality = match self.cameras.len() {
+            _ if self.cameras.values().any(Watched::is_screen) => VideoQuality::Low,
             0..=2 => VideoQuality::High,
             3..=6 => VideoQuality::Medium,
             _ => VideoQuality::Low,
@@ -456,6 +611,18 @@ mod tests {
             unreachable!()
         };
         assert!(r > 240 && g < 15 && b < 15 && a == 255, "{b} {g} {r} {a}");
+    }
+
+    #[test]
+    fn a_screen_keeps_its_shape_within_what_ring_sends() {
+        assert_eq!(screen_size(1920, 1080), (1920, 1080));
+        assert_eq!(screen_size(3840, 2160), (1920, 1080));
+        assert_eq!(screen_size(1080, 2400), (864, 1920));
+        assert_eq!(screen_size(3440, 1440), (1920, 804));
+        assert_eq!(screen_size(1600, 1200), (1440, 1080));
+        // A window goes out as it is, but for an odd line.
+        assert_eq!(screen_size(801, 601), (800, 600));
+        assert_eq!(screen_size(0, 1), (2, 2));
     }
 
     #[test]

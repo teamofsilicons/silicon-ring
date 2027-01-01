@@ -127,7 +127,7 @@ session belongs to the server that issued it, so choosing another one means sign
   that has the camera open is joined read-only. Other people's pictures arrive through
   `ring_media_set_frame_callback`, are copied into one buffer per person, and the UI thread draws
   the newest. Leaving a call always stops the camera and its last picture first, then
-  `ring_media_camera_stop`, `ring_media_set_frame_callback(NULL)` and `ring_media_disconnect`.
+  `ring_media_video_stop`, `ring_media_set_frame_callback(NULL)` and `ring_media_disconnect`.
   Ring is unpackaged, so Windows does not ask before it opens the camera; when Settings, Privacy
   and security, Camera keeps desktop apps away from it, the call goes on without your video and
   offers to open that page. The display stays on while video shows.

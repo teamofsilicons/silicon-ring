@@ -447,6 +447,29 @@ impl Client {
         .await
     }
 
+    /// `POST /v1/calls/{ringid}/remove`: takes somebody off the call, or stops it ringing for them.
+    pub async fn remove(&self, ringid: &str, to: &str) -> Result<Call> {
+        let body = RemoveFromCall { to: to.to_owned() };
+        let envelope: CallEnvelope = self
+            .request(
+                Method::POST,
+                &["v1", "calls", ringid, "remove"],
+                Req::json(&body),
+            )
+            .await?;
+        Ok(envelope.call)
+    }
+
+    /// `POST /v1/calls/{ringid}/join`: onto a call that goes on without this account.
+    pub async fn join(&self, ringid: &str) -> Result<CallWithMedia> {
+        self.request(
+            Method::POST,
+            &["v1", "calls", ringid, "join"],
+            Req::json(&serde_json::json!({})),
+        )
+        .await
+    }
+
     /// `POST /v1/calls/{ringid}/media`: (re)join, or hand the call off to this device.
     pub async fn media(&self, ringid: &str) -> Result<CallWithMedia> {
         self.request(
