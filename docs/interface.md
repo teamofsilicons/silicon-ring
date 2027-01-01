@@ -236,8 +236,11 @@ await room.localParticipant.setScreenShareEnabled(true, {
 - Show somebody else's screen (`publication.source === Track.Source.ScreenShare`) whole, not cropped to
   its tile, and never mirrored.
 - People stop sharing from the system too. Follow the track's end, not only your own button.
-- Ring's own apps show a screen that somebody shares; they don't share one themselves. Versions from
-  before `screen_share` may show it cropped, like a camera.
+- LiveKit sends a smaller copy of the screen for whoever has little bandwidth. One at 1280×720 keeps
+  it readable: `screenShareSimulcastLayers: [ScreenSharePresets.h720fps15]` beside the codec. Without
+  it the copy is half the size.
+- Ring's own apps share and show screens the same way. Versions from before `screen_share` don't share
+  one, and may show somebody else's cropped, like a camera.
 - Silicons see a shared screen [the same way as a camera](#let-silicons-see-video).
 
 ### Let silicons see video
@@ -255,11 +258,13 @@ Send it only when both of these are true:
 
 1. The notice people agree to before their first call says that OpenAI sees their video while their
    camera is on and a silicon is on the call, and the same of their screen if your app can share it. If
-   people agreed to an earlier wording, ask again.
+   people agreed to an earlier wording, ask again. Ring's own says: "When a silicon is on the call,
+   OpenAI produces its voice, hears the call, and sees your camera while it is on and your screen
+   while you share it."
 2. While a silicon is on a call with video, your call screen says whether it can see this person:
    `media.silicon_video` in the grant you joined with. Ring's apps say "Silicons on this call can
-   see your video." when it is `true` and "Silicons hear this call but don't see video." when it is
-   `false`.
+   see your video." when it is `true` ("…can see your screen." while they share it) and "Silicons hear
+   this call but don't see video." when it is `false`.
 
 Then offer video for silicons as you do for carbons whenever `silicon_video` is in `features` of
 `GET /v1/meta`: a Video call button, and the camera on a call with only a silicon. Without the
