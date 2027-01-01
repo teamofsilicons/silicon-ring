@@ -326,7 +326,18 @@ internal static class SelfTest
                 return last;
             }
         }
-        var item = GraphicsCaptureItem.TryCreateFromWindowId(new Windows.UI.WindowId { Value = window.AppWindow.Id.Value });
+        GraphicsCaptureItem item;
+        try
+        {
+            item = GraphicsCaptureItem.TryCreateFromWindowId(new Windows.UI.WindowId { Value = window.AppWindow.Id.Value });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Windows Server wants the person asked, as Share does.
+            Note("this Windows can't capture a window without asking");
+            window.Close();
+            return;
+        }
         var screen = ScreenCapture.Open(item, () => ended.TrySetResult());
         // The window stands still: its one picture has to wait for the call to be ready for it.
         await Task.Delay(Settle);
