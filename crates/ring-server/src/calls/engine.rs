@@ -13,8 +13,8 @@ use ring_proto::{
 use serde_json::json;
 
 use super::{
-    CallData, Effects, InvitationRow, ParticipantRow, enum_str, insert_invitation, load, lock,
-    render, render_invitation, set_invitation_state,
+    CallData, Effects, InvitationRow, ParticipantRow, accept_late, enum_str, insert_invitation,
+    load, lock, render, render_invitation, set_invitation_state,
 };
 use crate::accounts;
 use crate::app::AppState;
@@ -1064,11 +1064,69 @@ pub async fn accept(
     if silicon && !reserve(&mut tx, &account.uuid, ringid).await? {
         return Err(ApiError::already_in_call());
     }
+    let coming = Coming {
+        answers: Some(inv),
+        rep,
+        start,
+        silicons_see,
+    };
+    come_in(app, auth, tx, &data, coming).await
+}
+
+/// How somebody comes onto a call.
+#[derive(Default)]
+struct Coming {
+    /// The ringing invitation they answer. Without one they join late.
+    answers: Option<InvitationRow>,
+    /// A silicon's context and voice.
+    rep: Option<(String, String)>,
+    start: Option<String>,
+    silicons_see: bool,
+}
+
+/// Puts an account on a call that `tx` holds the lock of, and commits it.
+async fn come_in(
+    app: &AppState,
+    auth: &Auth,
+    mut tx: Tx,
+    data: &CallData,
+    coming: Coming,
+) -> ApiResult<CallWithMedia> {
+    let Coming {
+        answers,
+        rep,
+        start,
+        silicons_see,
+    } = coming;
+    let account = auth.account.clone();
+    let silicon = auth.is_silicon();
+    let ringid = data.call.ringid.as_str();
     let device_id = auth.device_id();
-    let accepted = InvitationState::Accepted;
-    if !set_invitation_state(&mut tx, &inv.invitation_id, accepted, None, Some(device_id)).await? {
-        return Err(no_longer_ringing());
+    let mut fx = Effects::default();
+    for inv in data.ringing().filter(|i| i.to_uuid == account.uuid) {
+        if answers
+            .as_ref()
+            .is_some_and(|a| a.invitation_id == inv.invitation_id)
+        {
+            let accepted = InvitationState::Accepted;
+            let id = &inv.invitation_id;
+            if !set_invitation_state(&mut tx, id, accepted, None, Some(device_id)).await? {
+                return Err(no_longer_ringing());
+            }
+        } else {
+            // From someone they blocked: it has nobody to ring for any more.
+            stop_ringing(&mut tx, inv, &mut fx).await?;
+        }
     }
+    if answers.is_none()
+        && let Some(inv) = data.newest_invitation(&account.uuid)
+    {
+        accept_late(&mut tx, &inv.invitation_id, device_id).await?;
+    }
+    let invited_by = answers
+        .as_ref()
+        .or_else(|| data.newest_invitation(&account.uuid))
+        .map(|i| i.from_uuid.as_str());
     let media = if silicon {
         None
     } else {
@@ -1082,20 +1140,19 @@ pub async fn accept(
         tx,
         "INSERT INTO participants (ringid, account_uuid, state, joined_at, invited_by, device_id, media_identity, rep_voice, rep_context, rep_start)
          VALUES ($1, $2, 'joined', $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (ringid, account_uuid) DO UPDATE SET state = 'joined', joined_at = excluded.joined_at, left_at = NULL,
+         ON CONFLICT (ringid, account_uuid) DO UPDATE SET state = 'joined', removed = FALSE, joined_at = excluded.joined_at, left_at = NULL,
            invited_by = excluded.invited_by, device_id = excluded.device_id, media_identity = excluded.media_identity,
            rep_voice = excluded.rep_voice, rep_context = excluded.rep_context, rep_start = excluded.rep_start, rep_status = NULL",
         ringid,
         &account.uuid,
         now,
-        &inv.from_uuid,
+        invited_by,
         (!silicon).then_some(device_id),
         media.as_ref().map(|m| m.identity.as_str()),
         rep.as_ref().map(|r| r.1.as_str()),
         rep.as_ref().map(|r| r.0.as_str()),
         start
     )?;
-    let mut fx = Effects::default();
     let first_answer = data.call.state == CallState::Ringing;
     if first_answer {
         exec!(
@@ -1106,10 +1163,10 @@ pub async fn accept(
         )?;
     }
     let (kind, details) = if first_answer {
-        (
-            EntryKind::Answered,
-            json!({"after_ms": now - inv.created_at}),
-        )
+        let rang_at = answers
+            .as_ref()
+            .map_or(data.call.created_at, |i| i.created_at);
+        (EntryKind::Answered, json!({"after_ms": now - rang_at}))
     } else {
         (EntryKind::Joined, json!({}))
     };
@@ -1145,22 +1202,28 @@ pub async fn accept(
         });
     }
     start_representatives(app, &mut tx, ringid, &to_start, &mut fx).await?;
+    let key = match &answers {
+        Some(inv) => format!("accepted:{}", inv.invitation_id),
+        None => format!("joined:{ringid}:{}:{now}", account.uuid),
+    };
     ting_to_silicons(
         &mut tx,
         &after,
         Some(&account.uuid),
         ting::types::CALL_ACCEPTED,
-        &format!("accepted:{}", inv.invitation_id),
+        &key,
         json!({"ringid": ringid, "by": account}),
     )
     .await?;
-    fx.stop(
-        &inv,
-        RingingStoppedReason::AcceptedElsewhere,
-        Some(device_id),
-    );
+    if let Some(inv) = &answers {
+        fx.stop(
+            inv,
+            RingingStoppedReason::AcceptedElsewhere,
+            Some(device_id),
+        );
+        timers::cancel(&mut tx, &expiry_timer(&inv.invitation_id)).await?;
+    }
     fx.call_updated = true;
-    timers::cancel(&mut tx, &expiry_timer(&inv.invitation_id)).await?;
     watch_silicons(&mut tx, &after).await?;
     if let Some(grant) = &media {
         expect_media(&mut tx, ringid, &account.uuid, &grant.identity).await?;
@@ -1184,12 +1247,67 @@ pub async fn accept(
                 .await;
         });
     }
-    tracing::info!(ringid, kind = account.kind.as_str(), "invitation accepted");
+    tracing::info!(
+        ringid,
+        kind = account.kind.as_str(),
+        late = answers.is_none(),
+        "came onto the call"
+    );
     Ok(CallWithMedia {
         call: render(&data, &account.uuid),
         media,
         handoff: None,
     })
+}
+
+/// A carbon comes onto a call that is going on, without being rung (again): they missed or declined
+/// their ring, or were on the call and left. While it still rings for them, this answers it.
+pub async fn join(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<CallWithMedia> {
+    if auth.is_silicon() {
+        return Err(
+            ApiError::forbidden("Silicons join a call by accepting an invitation.")
+                .hint("Ask someone on the call to invite you."),
+        );
+    }
+    if auth.session.platform == Some(Platform::Cli) {
+        return Err(ApiError::forbidden("Carbons join from the Ring apps."));
+    }
+    let uuid = auth.uuid();
+    let silicons_see = {
+        let mut conn = app.db.conn().await?;
+        silicons_see(&mut conn, auth).await?
+    };
+    let mut tx = app.db.begin().await?;
+    db::share_accounts(&mut tx, &[uuid]).await?;
+    let data = lock_for(&mut tx, ringid, uuid).await?;
+    match data.call.state {
+        CallState::Ended => return Err(ApiError::call_ended()),
+        CallState::Voicemail => return Err(ApiError::conflict("This call is in voicemail.")),
+        CallState::Ringing | CallState::Active => {}
+    }
+    if data.participant(uuid).is_some_and(|p| p.joined()) {
+        return Err(ApiError::conflict("You are already on this call.")
+            .hint("POST /v1/calls/{ringid}/media brings it to this device."));
+    }
+    // Also one that ran out a moment ago and is not marked as missed yet.
+    let answers = data
+        .newest_invitation(uuid)
+        .filter(|i| i.state == InvitationState::Ringing)
+        .cloned();
+    if answers.is_none() && !data.may_come_in(uuid) {
+        return Err(ApiError::forbidden(
+            "Someone on this call has to invite you again first.",
+        ));
+    }
+    if crate::deletion::pending(&mut tx, uuid).await? {
+        return Err(ApiError::session_expired());
+    }
+    let coming = Coming {
+        answers,
+        silicons_see,
+        ..Default::default()
+    };
+    come_in(app, auth, tx, &data, coming).await
 }
 
 /// Issues a hidden, locked LiveKit token to a ringing carbon device so its connection is warm
@@ -1353,6 +1471,17 @@ pub async fn silence(
 
 /// Removes `uuid` from the call (hang up, cancel, or finish a voicemail). Runs in a transaction.
 async fn leave_tx(tx: &mut Tx, data: &CallData, uuid: &str, fx: &mut Effects) -> ApiResult<()> {
+    off_the_call(tx, data, uuid, None, fx).await
+}
+
+/// `leave_tx`, and with `removed_by`: that carbon takes `uuid` off the call.
+async fn off_the_call(
+    tx: &mut Tx,
+    data: &CallData,
+    uuid: &str,
+    removed_by: Option<&Account>,
+    fx: &mut Effects,
+) -> ApiResult<()> {
     let ringid = data.call.ringid.as_str();
     let participant = data
         .participant(uuid)
@@ -1371,21 +1500,28 @@ async fn leave_tx(tx: &mut Tx, data: &CallData, uuid: &str, fx: &mut Effects) ->
             let now = now_ms();
             exec!(
                 tx,
-                "UPDATE participants SET state = 'left', left_at = $3,
+                "UPDATE participants SET state = 'left', left_at = $3, removed = $4,
                    rep_status = CASE WHEN rep_status IN ('starting', 'live') THEN 'ended' ELSE rep_status END
                  WHERE ringid = $1 AND account_uuid = $2",
                 ringid,
                 uuid,
-                now
+                now,
+                removed_by.is_some()
             )?;
             let account = data.account(uuid);
+            let mut details = json!({});
+            let mut payload = json!({"ringid": ringid, "account": account});
+            if let Some(by) = removed_by {
+                details["removed_by"] = json!(by);
+                payload["removed_by"] = json!(by);
+            }
             let entry = append(
                 tx,
                 ringid,
                 EntryKind::Left,
                 Some(&account),
                 None,
-                json!({}),
+                details,
                 None,
             )
             .await?;
@@ -1400,6 +1536,18 @@ async fn leave_tx(tx: &mut Tx, data: &CallData, uuid: &str, fx: &mut Effects) ->
                 }
                 if let Some(after) = load(tx, ringid).await? {
                     flush_batches(tx, &after, &[uuid.to_string()]).await?;
+                }
+                // One that leaves knows. One that is removed has lost its voice, and is told.
+                if removed_by.is_some() {
+                    ting::enqueue(
+                        tx,
+                        &account,
+                        ting::types::PARTICIPANT_LEFT,
+                        &format!("removed:{ringid}:{uuid}:{now}"),
+                        payload.clone(),
+                        ting::PRIORITY_INCOMING,
+                    )
+                    .await?;
                 }
             }
             timers::cancel(tx, &grace_timer(ringid, uuid)).await?;
@@ -1417,7 +1565,7 @@ async fn leave_tx(tx: &mut Tx, data: &CallData, uuid: &str, fx: &mut Effects) ->
                 None,
                 ting::types::PARTICIPANT_LEFT,
                 &format!("left:{ringid}:{uuid}:{now}"),
-                json!({"ringid": ringid, "account": account}),
+                payload,
             )
             .await?;
             fx.call_updated = true;
@@ -1441,6 +1589,94 @@ pub async fn leave(app: &AppState, auth: &Auth, ringid: &str) -> ApiResult<Call>
     leave_tx(&mut tx, &data, auth.uuid(), &mut fx).await?;
     let data = fx.commit(app, tx, ringid).await?;
     Ok(render(&data, auth.uuid()))
+}
+
+/// A carbon on the call takes somebody else off it, or stops them from being rung. Whoever placed the
+/// call may do that to anyone, the others to those they invited themselves.
+pub async fn remove(app: &AppState, auth: &Auth, ringid: &str, to: &str) -> ApiResult<Call> {
+    if auth.is_silicon() {
+        return Err(ApiError::forbidden(
+            "Only carbons can remove someone from a call.",
+        ));
+    }
+    let me = auth.uuid();
+    let uuid = super::api::resolve_uuid(app, to).await?;
+    if uuid == me {
+        return Err(ApiError::invalid("You can't remove yourself.").hint("Leave the call instead."));
+    }
+    let mut tx = app.db.begin().await?;
+    let data = lock_for(&mut tx, ringid, me).await?;
+    if data.call.state == CallState::Ended {
+        return Err(ApiError::call_ended());
+    }
+    if !data.participant(me).is_some_and(|p| p.joined()) {
+        return Err(ApiError::not_participant());
+    }
+    let account = data.account(&uuid);
+    let on_it = data.participant(&uuid).filter(|p| p.joined());
+    let ringing: Vec<&InvitationRow> = data.ringing().filter(|i| i.to_uuid == uuid).collect();
+    let invited_by_me = match on_it {
+        Some(p) => p.invited_by.as_deref() == Some(me),
+        None if ringing.is_empty() => {
+            return Err(ApiError::conflict(format!(
+                "{} is not on this call.",
+                if data.accounts.contains_key(&uuid) {
+                    account.id.as_str()
+                } else {
+                    to.trim()
+                }
+            )));
+        }
+        None => ringing.iter().all(|i| i.from_uuid == me),
+    };
+    if data.call.created_by != me && !invited_by_me {
+        return Err(ApiError::forbidden(format!(
+            "Only whoever placed this call, or invited {}, can remove them.",
+            account.id
+        )));
+    }
+    let mut fx = Effects::default();
+    for inv in &ringing {
+        stop_ringing(&mut tx, inv, &mut fx).await?;
+    }
+    let rang = !ringing.is_empty();
+    if on_it.is_some() {
+        put_out(&mut tx, &data, &uuid).await?;
+        let data = load(&mut tx, ringid)
+            .await?
+            .ok_or_else(ApiError::internal)?;
+        off_the_call(&mut tx, &data, &uuid, Some(&auth.account), &mut fx).await?;
+    } else {
+        let data = load(&mut tx, ringid)
+            .await?
+            .ok_or_else(ApiError::internal)?;
+        match data.call.state {
+            CallState::Active => continuation(&mut tx, &data, &mut fx).await?,
+            // Nobody else is rung: like hanging up before anyone answered.
+            CallState::Ringing if data.ringing().next().is_none() => {
+                end_call_tx(&mut tx, &data, EndReason::Cancelled, &mut fx).await?;
+            }
+            _ => {}
+        }
+    }
+    fx.call_updated = true;
+    let data = fx.commit(app, tx, ringid).await?;
+    tracing::info!(
+        ringid,
+        kind = account.kind.as_str(),
+        rang,
+        "removed from the call"
+    );
+    if rang && data.call.state != CallState::Ended {
+        // The devices that waited for the answer.
+        let (app2, room) = (app.clone(), ringid.to_string());
+        app.tasks.spawn(async move {
+            app2.livekit
+                .remove_standby_participants(&room, &uuid, None)
+                .await;
+        });
+    }
+    Ok(render(&data, me))
 }
 
 // ---- inviting -----------------------------------------------------------------------------------

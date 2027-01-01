@@ -22,10 +22,10 @@ use crate::util::{now_ms, sha256_hex};
 use crate::{events, media, router, timers};
 
 /// Who is in every room, or `None` when LiveKit does not answer.
-type InRoom = Arc<Mutex<Option<Vec<String>>>>;
+pub type InRoom = Arc<Mutex<Option<Vec<String>>>>;
 
 /// Recorded LiveKit Twirp calls: `(path, raw protobuf body)`.
-type LkCalls = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+pub type LkCalls = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// LiveKit's answer to every request, which is protobuf: field 1 is a list of participants, whose
 /// field 2 is their identity. To anything but a question for those it reads as empty.
@@ -79,22 +79,22 @@ async fn livekit(
 }
 
 /// The session token of a device.
-fn token(device: &str) -> String {
+pub fn token(device: &str) -> String {
     format!("rst_{}", sha256_hex(device.as_bytes()))
 }
 
-struct Stage {
-    test: TestDb,
-    app: AppState,
-    in_room: InRoom,
-    lk_calls: LkCalls,
+pub struct Stage {
+    pub test: TestDb,
+    pub app: AppState,
+    pub in_room: InRoom,
+    pub lk_calls: LkCalls,
     /// Whether LiveKit says that everybody may neither hear nor speak.
     locked: Arc<AtomicBool>,
 }
 
 impl Stage {
     /// A server with the carbons `one` (on `dev_1`) and `two` (on `dev_2` and `dev_3`) signed in.
-    async fn new() -> Option<Stage> {
+    pub async fn new() -> Option<Stage> {
         let test = database().await?;
         let in_room: InRoom = Arc::new(Mutex::new(Some(vec![])));
         let lk_calls: LkCalls = Arc::new(Mutex::new(vec![]));
@@ -153,7 +153,7 @@ impl Stage {
             .unwrap()
     }
 
-    async fn call(&self) -> CreatedCall {
+    pub async fn call(&self) -> CreatedCall {
         let request = CreateCall {
             to: "c:two".into(),
             video: false,
@@ -253,12 +253,12 @@ impl Stage {
             .map(|_| ())
     }
 
-    async fn state(&self, ringid: &str) -> String {
+    pub async fn state(&self, ringid: &str) -> String {
         let mut conn = self.app.db.conn().await.unwrap();
         value!(conn, "SELECT state FROM calls WHERE ringid = $1", ringid).unwrap()
     }
 
-    async fn entries(&self, ringid: &str, kind: &str) -> i64 {
+    pub async fn entries(&self, ringid: &str, kind: &str) -> i64 {
         let mut conn = self.app.db.conn().await.unwrap();
         value!(
             conn,
@@ -270,7 +270,7 @@ impl Stage {
     }
 
     /// A ring-media worker that is connected.
-    async fn worker(&self, worker_id: &str) {
+    pub async fn worker(&self, worker_id: &str) {
         let mut conn = self.app.db.conn().await.unwrap();
         exec!(
             conn,
@@ -282,7 +282,7 @@ impl Stage {
     }
 
     /// The types of the commands that wait for a worker, in their order.
-    async fn commands(&self, worker_id: &str) -> Vec<String> {
+    pub async fn commands(&self, worker_id: &str) -> Vec<String> {
         let mut conn = self.app.db.conn().await.unwrap();
         values!(
             conn,
@@ -292,7 +292,7 @@ impl Stage {
         .unwrap()
     }
 
-    async fn end(self) {
+    pub async fn end(self) {
         self.app.stopping.cancel();
         self.app.tasks.close();
         self.app.tasks.wait().await;
@@ -796,7 +796,7 @@ async fn call_without_livekit_explains_clearly_and_stores_nothing() {
     stage.end().await;
 }
 
-fn jwt_claims(jwt: &str) -> serde_json::Value {
+pub fn jwt_claims(jwt: &str) -> serde_json::Value {
     use base64::Engine as _;
     let payload = jwt.split('.').nth(1).expect("jwt payload");
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD

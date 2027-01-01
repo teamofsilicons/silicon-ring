@@ -90,7 +90,7 @@ Each signed-in session is one device.
   "video":false
 }
 ```
-- `video` is `true` once the call was started as a video call or anyone turned a camera on during it, and stays `true`. Who has a camera on right now is in the LiveKit room, like who is muted. Older servers send none.
+- `video` is `true` once the call was started as a video call or anyone turned a camera on during it, and stays `true`. A shared screen alone doesn't set it. Who has a camera on or shares a screen right now is in the LiveKit room, like who is muted. Older servers send none.
 - `state` is one of `ringing`, `active`, `voicemail`, `ended`.
 - `end_reason` is one of `completed`, `cancelled`, `declined`, `missed`, `busy`, `failed`, `server_restart`.
 - `direction` is `outgoing` or `incoming`, relative to the viewer.
@@ -102,9 +102,10 @@ Participants are the people who have joined. Callers join at creation; callees j
 {"account":{Account},"state":"joined","joined_at":"…","left_at":null,"invited_by":null,
  "device":{"device_id":"dev_…","name":"Shubham's iPhone","platform":"ios","app":"Ring"},
  "representative":null,
- "media_identity":"carbon:<uuid>:dev_…"}
+ "media_identity":"carbon:<uuid>:dev_…","removed":false}
 ```
 - `state` is `joined` or `left`.
+- `removed` is `true` when they are `left` because [somebody took them off the call](#post-v1callsringidremove-carbons). It is `false` again once they are back on it. Older servers send none.
 - `device` is set for carbons: it is the device that carries their audio and video, with the `app` as in [Device](#device). It is `null` until a device connects. Your own participant's `device` is how each of your devices and Interfaces knows that you are on a call, and where.
 - `representative` is set for silicons: `{"status":"starting"|"live"|"failed"|"ended","voice":"gleam"}`.
 - `media_identity` is the participant's current LiveKit identity, or `null`. Clients use it to match LiveKit speakers to accounts.
@@ -122,11 +123,18 @@ Participants are the people who have joined. Callers join at creation; callees j
 ```json
 {"url":"wss://backend.ring.teamofsilicons.com","token":"<LiveKit JWT>","room":"ring_…","identity":"carbon:<uuid>:dev_…","expires_at":"…","preroll_to":"ring:recorder","silicon_video":true}
 ```
-Connect with any LiveKit SDK using `url` and `token`. Publish exactly one microphone track, and at most one camera track (source `camera`). Subscribe to every audio track, and to the camera tracks you show. The token is valid for joining for 10 minutes.
+Connect with any LiveKit SDK using `url` and `token`. Publish exactly one microphone track, and at most one video track: a camera (source `camera`) or a screen (source `screen_share`), never both at once. Subscribe to every audio track, and to the video tracks you show. The token is valid for joining for 10 minutes.
 
-**Video.** Any carbon on any call may turn a camera on or off at any time; it needs nothing from the server. Use VP8 (every client decodes it; H.264 is also accepted) with simulcast, at most 1280×720 at 30 frames a second. Turn the camera off with the SDK's camera switch (a muted or unpublished track both mean off). Screen sharing is not allowed. Ring neither records nor transcribes video. A call in voicemail takes sound only: turn the camera off.
+**Video.** Any carbon on any call may turn a camera on or off at any time; it needs nothing from the server. Use VP8 (every client decodes it; H.264 is also accepted) with simulcast, at most 1280×720 at 30 frames a second. Turn the camera off with the SDK's camera switch (a muted or unpublished track both mean off). Ring neither records nor transcribes video. A call in voicemail takes sound only: turn the camera off.
 
-**Silicons and video.** `silicon_video` is `true` when silicons on the call see this device's camera. That takes both the server's `silicon_video` feature and an app that tells its user so: the request that returned the grant carried `X-Ring-Supports: silicon_video` (a comma-separated list; other values are ignored). The app has then said, in the notice people agree to before their first call, that OpenAI sees their video when a silicon is on the call, and its call screen shows `silicon_video` while a silicon is there. Without the header it is `false`, and the silicon only hears that person. It holds for the device's stay in the room: a rejoin or a handoff decides again.
+**Sharing a screen.** With `screen_share` in the server's `features`, any carbon on any call may share a screen in place of their camera, also without asking the server.
+- Publish it as one video track with source `screen_share`, at most 1920×1080 at 15 frames a second, in the same codecs. Its sound can't be shared: `screen_share_audio` is refused.
+- Turn the camera off first, and stop sharing before you turn it on again. The server doesn't enforce this. An app that receives both from one person shows the screen.
+- Send at least one picture a second while nothing on the screen moves. Otherwise somebody who joins then sees nothing until it changes.
+- Show somebody else's screen whole: not cropped to its tile, and never mirrored.
+- Older servers refuse the track, so offer it only where `features` has `screen_share`.
+
+**Silicons and video.** `silicon_video` is `true` when silicons on the call see this device's camera, or the screen it shares. That takes both the server's `silicon_video` feature and an app that tells its user so: the request that returned the grant carried `X-Ring-Supports: silicon_video` (a comma-separated list; other values are ignored). The app has then said, in the notice people agree to before their first call, that OpenAI sees their video (their screen too, if the app can share it) when a silicon is on the call, and its call screen shows `silicon_video` while a silicon is there. Without the header it is `false`, and the silicon only hears that person. It holds for the device's stay in the room: a rejoin or a handoff decides again. While anyone's screen is shown to a silicon, it sees the screen and no cameras, at up to 1280×720.
 
 `preroll_to` is present when the call is already in progress (an answer, or a rejoin). The device should then start its microphone as it connects. Before publishing the track, it opens a LiveKit byte stream to that identity on topic `lk.agent.pre-connect-audio-buffer`, with attributes `sampleRate` and `channels`. It streams the microphone's 16-bit little-endian PCM there, from the moment it answered until its track is first subscribed plus 0.6 s, or at most 4 s after publishing. Ring puts that audio in front of the track in the recording, the transcript and what a silicon's representative hears, so first words are not lost while the call connects. A muted device sends none.
 
@@ -142,7 +150,7 @@ Connect with any LiveKit SDK using `url` and `token`. Publish exactly one microp
 | `call_started` | `{}` |
 | `answered` | `{"after_ms":4200}` |
 | `joined` | `{}` |
-| `left` | `{}` |
+| `left` | `{}`, or `{"removed_by":Account}` when somebody took the `actor` off the call |
 | `invited` | `{"invitee":Account}` |
 | `declined` | `{"reason":…}` |
 | `missed` | `{}` |
@@ -205,9 +213,9 @@ Returns `{"status":"ok","app":"ring","version":"1.0.0"}`.
  "ringing_seconds":60,"voicemail_max_seconds":120,
  "voices":[{"id":"gleam","name":"Gleam","description":"Bright and friendly"}],"default_voice":"gleam",
  "webpush_public_key":"B…",
- "features":["video","handoff","interface_devices","webhook","silicon_video","opus_audio","recording_archive"]}
+ "features":["video","handoff","interface_devices","webhook","silicon_video","opus_audio","recording_archive","remove","join","screen_share"]}
 ```
-`features` names what this server has beyond the first v1. Older servers send none. `opus_audio` and `recording_archive` are described under [the recording](#get-v1callsringidrecording). `silicon_video` is there while the voice model silicons use can see (`RING_GPT_LIVE_MODEL`).
+`features` names what this server has beyond the first v1. Older servers send none. `opus_audio` and `recording_archive` are described under [the recording](#get-v1callsringidrecording). `silicon_video` is there while the voice model silicons use can see (`RING_GPT_LIVE_MODEL`). `remove` and `join` are the two requests of that name on a call, and `screen_share` says that a [media grant](#mediagrant) lets a device share its screen.
 
 ## Authentication
 
@@ -450,7 +458,36 @@ A call goes on while two or more people are on it, or one with an invitation sti
 
 Request: `{"to":"si:scout"}`.
 
-Any joined participant may invite. Returns `201 {"call":{Call},"invitation":{Invitation}}`.
+Any joined participant may invite. Returns `201 {"call":{Call},"invitation":{Invitation}}`. Inviting is also how somebody who was removed can come back.
+
+### `POST /v1/calls/{ringid}/remove` (carbons)
+
+Takes somebody else off the call, or stops it ringing for them.
+
+Request: `{"to":"si:scout"}`, an actor reference.
+
+Only a carbon who is on the call may ask. Whoever placed the call may remove anyone; the others only those they invited themselves. Returns `200 {"call":{Call}}`.
+- **Someone on the call** is off it at once, as if they had hung up, and everyone gets `call.updated`. Their participant has `state:"left"` and `removed:true`, and the transcript entry `left` and the Ting `ring.participantLeft` name who did it in `removed_by`. A silicon's representative stops, and the silicon gets that Ting too.
+- **Someone being rung** stops ringing: their devices get `call.ringing_stopped` with the reason `cancelled`, and the invitation becomes `cancelled`. If nobody had answered yet and nobody else is being rung, the call ends as `cancelled`, without voicemail.
+- They can come back only when somebody on the call invites them again.
+- The call then goes on or ends by the same rule as when somebody leaves.
+
+Errors: `403 forbidden` (you neither placed the call nor invited them, or you are a silicon), `403 not_participant` (you are not on the call), `400 invalid_input` (yourself: leave instead), `409 conflict` (they are neither on the call nor being rung), `409 call_ended`, `404 account_not_found`.
+
+### `POST /v1/calls/{ringid}/join` (carbons)
+
+Comes onto a call that is going on, without being invited again: for somebody who missed, declined or silenced the ring, or who was on the call and left. No body. While it is still ringing for you, this answers it.
+
+Returns `200 {"call":{Call},"media":{MediaGrant}}`, as an answer does. The transcript gets the entry `joined`, and the others `call.updated`. Your newest invitation becomes `accepted` if it was `missed`, `declined` or `busy`, so the call log no longer calls it a missed call.
+
+Everyone who was invited keeps getting `call.updated` and `call.ended` for the call, and `GET /v1/calls?state=active` lists it, so a client can show that it is going on. Offer Join when `features` has `join`, the call is `ringing` or `active`, and for this account all of these hold:
+- its participant, if there is one, is not `joined`;
+- that participant is not `removed`;
+- its newest invitation is not `cancelled`.
+
+Somebody invited again after that may join again. If a button was out of date, the answer is `403 forbidden`.
+
+Errors: `403 forbidden` (you were removed, or your ring was taken back, and nobody has invited you since; or you are a silicon, which joins by accepting an invitation), `403 not_participant` (the call is not yours to see), `409 conflict` (the call is in voicemail, or you are on it already: `POST /v1/calls/{ringid}/media` brings it to this device), `409 call_ended`.
 
 ### `POST /v1/calls/{ringid}/media` (carbons)
 
@@ -713,7 +750,7 @@ Ring sends notifications from app `ring` to silicons who enabled notifications, 
 | `ring.callTimeout` | `{ringid, to}` |
 | `ring.callWhileBusy` | `{ringid, from}`. Someone called while you were busy. |
 | `ring.callEnded` | `{ringid, reason, duration_ms}` |
-| `ring.participantLeft` | `{ringid, account}` |
+| `ring.participantLeft` | `{ringid, account}`, with `removed_by` (an account) when somebody took them off the call. The one who was removed gets it too, if it is a silicon. |
 | `ring.delegationCreated` | `{ringid, delegation_id, request, context:[entries]}` |
 | `ring.transcriptBatch` | `{ringid, from_seq, to_seq, entries:[…]}`. Split below 200 KiB. |
 | `ring.voicemailOffered` | `{ringid, reason, hint:"ring voicemail leave <ringid> --text …"}` |

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Account, MessageKind};
 
 /// The LiveKit participant attribute, `"1"`, of a device whose app tells its user that silicons on
-/// the call see their video. Representatives take no other cameras.
+/// the call see their video. Representatives take no other cameras or screens.
 pub const SILICON_VIDEO_ATTRIBUTE: &str = "silicon_video";
 
 /// One roster member as seen by a representative.

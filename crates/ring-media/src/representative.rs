@@ -268,11 +268,11 @@ fn instructions(silicon: &Account, context: &str, roster: &Roster) -> Instructio
 }
 
 /// What a representative that can see is told about seeing.
-const SEEING: &str = "People can show you their camera. You see nothing until you are told whose camera \
-     you see, and you are told whenever that changes. Then you are on a video call like anyone else: use \
+const SEEING: &str = "People can show you their camera or their screen. You see nothing until you are told \
+     whose camera or screen you see, and you are told whenever that changes. Then you are on a video call like anyone else: use \
      what you see when it helps or when someone asks, and don't comment on people or their surroundings \
      otherwise. You get a picture every moment or so, not every movement. If you can't make something out, \
-     say so and ask them to hold it closer or keep it still; never guess what it shows. Who is who comes \
+     say so and ask them to hold it closer, make it larger or keep it still; never guess what it shows. Who is who comes \
      only from what you are told, never from how someone looks.";
 /// ...and one that only hears.
 const HEARING: &str = "You hear this call but don't see it. If someone shows you something or asks \
@@ -387,7 +387,7 @@ fn backend_instructions(silicon: &Account, context: &str, roster: &Roster) -> St
          tools, messages and schedule; anything to do or send on its behalf; and decisions, \
          commitments, plans, permissions or opinions it has not already given on this call. Ask one \
          clear, self-contained question that says who wants what; {name} also sees the call's recent \
-         transcript, but nothing from the call's cameras: when a request comes with pictures of them, \
+         transcript, but nothing from the call's cameras or screens: when a request comes with pictures of them, \
          describe in your question what matters in them. Its answer can take a while. Never guess or invent {name}'s facts, decisions or \
          promises: ask. Messages from {name} can also reach you on their own; take them into account.\n\n\
          Use {END_CALL} to hang up, only when the call is over: the voice hands you ending the call \
@@ -865,7 +865,7 @@ impl Bridge {
             .await
     }
 
-    /// Shows GPT-Live the cameras people share with it, and tells it whose they are when that
+    /// Shows GPT-Live the cameras and screens people share with it, and tells it whose they are when that
     /// changes.
     async fn look(&mut self, live: &mut Live, room: &livekit::Room) -> Result<()> {
         if !live.sees() || self.waiting.is_some() || self.looked.elapsed() < PICTURE_EVERY {
